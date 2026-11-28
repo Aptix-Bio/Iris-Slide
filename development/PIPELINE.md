@@ -168,8 +168,9 @@ flowchart LR
     offline (rule 1). It keeps a file whose hash already matches and renames each download into
     place only once its hash is checked. The `decode_golden_*` and `encode_goldens` tests need it
     (a CTest fixture), so a plain `ctest` fetches first; each check is its own test, and the `ci`
-    test preset runs four at once, the runners' vCPUs. The whole AV1 encodes (`encode_goldens_full`,
-    label `full`) run on request, `ctest --preset goldens-full`. The decoded-pixel and encode pins are
+    test preset runs four at once, the vCPUs of the Linux and Windows runners, the smallest. The
+    whole AV1 encodes (`encode_goldens_full`, label `full`) run on request, `ctest --preset
+    goldens-full`. The decoded-pixel and encode pins are
     `tests/decode_goldens_pins.cmake`, apart from the download pins, so pinning a new cell's
     encodes leaves the download pins, and the cache keyed on them, unchanged. `_build.yml`
     restores the folder at the top of the job by a key of the download pins' hash and the cell,

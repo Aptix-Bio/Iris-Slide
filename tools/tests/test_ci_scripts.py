@@ -215,7 +215,6 @@ class ClangClPath(unittest.TestCase):
         self.assertEqual(run.files["GITHUB_PATH"], "")
 
 
-
 class FetchDecodeGoldens(unittest.TestCase):
     """DecodeGoldens_30 (RTM Testing_05): the goldens' fetch, against a file:// host in a temporary
     folder and a pins file of its own."""

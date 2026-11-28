@@ -1,7 +1,7 @@
 // RTM Testing_05
 // DecodeGoldens_30: the hosted decode goldens (tests/decode_goldens.cmake) read on every cell. Each
 // tile of each golden slide is decoded, JPEG through Iris-Slide's own read path and AV1 by dav1d,
-// and compared with the pixels the encoder's DICOM source reads from the golden's lossless source.
+// and each layer's decode is hashed.
 //
 // Every decode is hashed and compared with its pin (tests/decode_goldens_pins.cmake,
 // DECODE_GOLDEN_PIXELS), one value for every cell: the sources' pixels as their DICOM source reads
@@ -72,7 +72,7 @@ constexpr double CHROMA_ZERO = 128.0;
 constexpr int FULL_RANGE = 1;                    // dav1d's color_range for full range
 constexpr std::uint8_t WHITE = 0xFF;             // a derived layer's padding past the slide (D15)
 constexpr std::uint32_t STACK_PLANES = 5;        // the Z-stack goldens' focal planes
-constexpr int BLOCK = 3, CENTRE = BLOCK * BLOCK / 2;   // a tile's 3 x 3 neighbourhood and its own place in it
+constexpr int BLOCK = 3, RADIUS = BLOCK / 2, CENTRE = BLOCK * BLOCK / 2;   // a tile's 3 x 3 neighbourhood and its own place in it
 
 /// The goldens, each one row of GOLDENS.
 enum GoldenId : std::size_t { JPEG_S2, AV1_S2, Z5_S2, JPEG_S4, AV1_S4, Z5_S4 };
@@ -104,25 +104,29 @@ std::filesystem::path goldens_folder()
 #endif
 }
 
-/// Checks @p sha256 against the pin of @p key ("a|b|") in @p pins, tests/decode_goldens_pins.cmake's
-/// list @p list; with no pin, fails naming the row to add. Returns whether it is the pinned value.
-bool check_pin(std::span<const std::string_view> pins, const char* list, const std::string& key, const std::string& sha256)
+using Pins = std::span<const std::string_view>;   // a list of tests/decode_goldens_pins.cmake
+
+/// Whether @p pins holds the row @p key ("a|b|") followed by @p sha256.
+bool is_pinned(Pins pins, const std::string& key, const std::string& sha256)
+{
+    return std::find(pins.begin(), pins.end(), key + sha256) != pins.end();
+}
+
+/// Checks @p sha256 against the pin of @p key in @p pins, the list named @p list; with no pin,
+/// fails naming the row to add.
+void check_pin(Pins pins, const char* list, const std::string& key, const std::string& sha256)
 {
     const auto pin = std::find_if(pins.begin(), pins.end(), [&key](std::string_view p) { return p.starts_with(key); });
     if (pin == pins.end()) {
         FAIL_CHECK("no pin in " << list << " for: \"" << key << sha256 << "\"");
-        return false;
+        return;
     }
     INFO("got: \"" << key << sha256 << "\"");
     CHECK(pin->substr(key.size()) == sha256);
-    return pin->substr(key.size()) == sha256;
 }
 
-/// check_pin for what @p path's layer @p layer decoded to.
-bool check_pixels(std::string_view path, std::size_t layer, const std::string& sha256)
-{
-    return check_pin(DECODE_GOLDEN_PIXELS, "DECODE_GOLDEN_PIXELS", std::string(path) + "|" + std::to_string(layer) + "|", sha256);
-}
+/// The key of what @p path's layer @p layer decodes to, in DECODE_GOLDEN_PIXELS.
+std::string pixels_key(std::string_view path, std::size_t layer) { return std::string(path) + "|" + std::to_string(layer) + "|"; }
 
 /// The full-resolution source, every plane as RGB: plane-major, then tile-major in row order.
 using SourcePixels = std::vector<std::uint8_t>;
@@ -179,7 +183,7 @@ void check_source(std::string_view path, std::uint32_t planes)
 {
     sha256_test::Sha256 hash;
     hash.update(source_rgba(path, planes));
-    check_pixels(path, 0, hash.hex());
+    check_pin(DECODE_GOLDEN_PIXELS, "DECODE_GOLDEN_PIXELS", pixels_key(path, 0), hash.hex());
 }
 
 /// Channel @p c of plane @p p averaged over the @p factor x @p factor block at full-resolution (x0, y0).
@@ -302,7 +306,7 @@ std::vector<std::uint32_t> decoy_tiles(std::uint32_t t, std::uint32_t across)
     const int x = int(t % across), y = int(t / across), n = int(across);
     std::vector<std::uint32_t> out;
     for (int d = 0; d < BLOCK * BLOCK; ++d) {
-        const int nx = x + d % BLOCK - 1, ny = y + d / BLOCK - 1;
+        const int nx = x + d % BLOCK - RADIUS, ny = y + d / BLOCK - RADIUS;
         if (d != CENTRE && nx >= 0 && ny >= 0 && nx < n && ny < n) out.push_back(std::uint32_t(ny * n + nx));
     }
     if (x != y) out.push_back(std::uint32_t(x * n + y));
@@ -342,8 +346,9 @@ void check_layer(const Golden& golden, const IrisSlide::Slide& slide,
     sha256_test::Sha256 hash;
     std::vector<DecodedTile> decoded;
     for (std::uint32_t t = 0; t < tiles; ++t) decoded.push_back(decoded_tile(golden, slide, parser, std::uint32_t(layer), t, hash));
-    const bool is_pinned = check_pixels(golden.slide, layer, hash.hex());
-    if (is_pinned) return;
+    const std::string key = pixels_key(golden.slide, layer), sha256 = hash.hex();
+    check_pin(DECODE_GOLDEN_PIXELS, "DECODE_GOLDEN_PIXELS", key, sha256);
+    if (is_pinned(DECODE_GOLDEN_PIXELS, key, sha256)) return;
     const SourcePixels source = source_pixels(golden.source, golden.planes);
     const LayerView view {.source = source, .side = std::size_t(std::lround(double(FULL) * extent.scale / top.scale)),
                           .across = extent.xTiles, .top = layer + 1 == golden.layers};

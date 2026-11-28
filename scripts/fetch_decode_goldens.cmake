@@ -3,6 +3,7 @@
 # pinned hash is kept, so a folder CI restored from its cache costs no download. A download is
 # written beside its target and renamed into place once its hash is checked, so an interrupted
 # fetch leaves no file that looks complete. Any failure names the file, the URL and what differed.
+# A download is bounded in time; its size is checked once it is written, before anything reads it.
 # The host's bot protection refuses a client with no User-Agent of its own, so one is sent.
 #
 # It is the one download a CMake file makes in this repository, and it runs as a test, so a
@@ -40,7 +41,7 @@ foreach(entry IN LISTS DECODE_GOLDENS)
     file(MAKE_DIRECTORY "${folder}")
     set(partial "${target}.partial")
     file(DOWNLOAD "${DECODE_GOLDENS_URL}/${path}" "${partial}"
-         STATUS status TLS_VERIFY ON INACTIVITY_TIMEOUT 60
+         STATUS status TLS_VERIFY ON INACTIVITY_TIMEOUT 60 TIMEOUT 600
          HTTPHEADER "User-Agent: Iris-Slide-tests")
     list(GET status 0 code)
     if(NOT code EQUAL 0)
