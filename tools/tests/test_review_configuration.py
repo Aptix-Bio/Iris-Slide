@@ -47,10 +47,15 @@ SHARED_ITEMS = {
     "ClinicalIntegrity": True,
     "AgentDisclosure": True,
 }
-# Iris-Slide's own items, which follow the shared ones.
-OWN_ITEMS = {
-    "DependenciesThroughVcpkg": True,
-}
+# Iris-Slide's own items, which follow the shared ones. The bot reads them beside the plan files, so
+# the rubric holds none (a duplicate ID fails every review); each has its box in the template.
+OWN_ITEMS = [
+    "SlideLayoutThroughIfe",
+    "SlideBindingParity",
+    "SlideErrorDomain",
+    "SlideLicensedCodecBoundary",
+    "DependenciesThroughVcpkg",
+]
 # This repository's own documents, sent whole from the default branch.
 REFERENCE_FILES = [
     "development/ARCHITECTURE.md",
@@ -180,8 +185,7 @@ class Rubric(unittest.TestCase):
 
     def test_the_items_and_which_of_them_block(self) -> None:
         self.assertEqual(self.rubric["review"]["shared_items"], list(SHARED_ITEMS))
-        own = [(str(item["id"]), bool(item["blocking"])) for item in self.rubric["item"]]
-        self.assertEqual(own, list(OWN_ITEMS.items()))
+        self.assertNotIn("item", self.rubric)   # Iris-Slide's own items are read beside the plan files
         # Text added to a shared item's guidance belongs to an item the rubric selects.
         self.assertLessEqual(set(self.rubric["shared_guidance"]), set(SHARED_ITEMS))
 
@@ -220,7 +224,7 @@ class Template(unittest.TestCase):
         text = TEMPLATE.read_text(encoding="utf-8")
         section = text[text.index("<!-- review-bot:begin -->"):text.index("<!-- review-bot:end -->")]
         boxes = [line.split("**")[1] for line in section.splitlines() if line.startswith("- [ ] **")]
-        self.assertEqual(boxes, list(SHARED_ITEMS) + list(OWN_ITEMS))
+        self.assertEqual(boxes, list(SHARED_ITEMS) + OWN_ITEMS)
         self.assertIn("<!-- human-verification:begin -->", text)
         self.assertIn("<!-- human-verification:end -->", text)
 
