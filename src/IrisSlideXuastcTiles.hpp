@@ -17,16 +17,16 @@
 namespace IrisSlide {
 // RTM Encode_14
 /// The ASTC block footprint an XUASTC tile is written in: 4x4, the footprint of every UASTC
-/// tile and the one BC7 is transcoded to directly for every block (D19) *(proposed 2026-11-28;
-/// IFE's OD-T3 leaves the footprint open)*.
+/// tile and the one BC7 is transcoded to directly for every block (D19; decided 2026-11-28, D31,
+/// with another footprint left until a reader takes it; IFE's OD-T3 leaves the footprint open).
 constexpr std::uint32_t XUASTC_BLOCK_EDGE = 4;
 /// The effort an encode's EFFORT_MIN maps to on Basis Universal's XUASTC scale (0 to 10): its own
-/// default, 3, since its 0 disables subsets *(proposed 2026-11-28)*.
+/// default, 3, since its 0 disables subsets (decided 2026-11-28, D31).
 constexpr std::uint32_t XUASTC_EFFORT_OFFSET = 3;
 
 /// What encode_xuastc_tile writes: @p quality (QUALITY_MIN to QUALITY_MAX) is the DCT quality of
 /// the weight grids, with no DCT at QUALITY_MAX; @p effort is EFFORT_MIN to EFFORT_MAX, Basis
-/// Universal's XUASTC effort XUASTC_EFFORT_OFFSET + effort *(both proposed 2026-11-28)*.
+/// Universal's XUASTC effort XUASTC_EFFORT_OFFSET + effort (both decided 2026-11-28, D31).
 struct XuastcTileDesc {
     std::uint32_t quality = 0;
     Effort        effort  = EFFORT_DEFAULT;
