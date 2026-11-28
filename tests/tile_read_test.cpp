@@ -30,6 +30,7 @@ using Catch::Matchers::ContainsSubstring;
 
 namespace {
 constexpr std::uint32_t HALF_LENGTH = 128;
+constexpr std::uint32_t IFE_DEFAULT_LENGTH = 256;   // IFE's TILE_LENGTH when a file stores none or 0
 constexpr std::uint16_t STACK = 3;
 constexpr std::uint32_t ODD_SHORT = 255, ODD_LONG = 257;
 constexpr std::uint8_t GREY = 128;
@@ -225,6 +226,18 @@ TEST_CASE("A tile length above the largest read is refused before anything is al
     const Iris::Result read = IrisSlide::read_tile({.slide = slide}, pixels, info);
     REQUIRE(read.failed());
     CHECK_FALSE(pixels);   // refused before anything was allocated
+}
+
+TEST_CASE("A stored tile length of zero reads as IFE's default, so dav1d's frame size limit is never zero", "[Api_04][Decode_08]")
+{
+    // Records IFE's behaviour (0 means the 1.0 default, 256): dav1d reads a limit of 0 as no limit,
+    // so the AV1 decode relies on the length reaching it being at least 1.
+    const encoder_test::ScratchFolder folder;
+    constexpr std::uint16_t NO_LENGTH = 0;
+    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, NO_LENGTH, grey_jpeg(IFE_DEFAULT_LENGTH)));
+    IrisSlide::TileReadInfo info;
+    REQUIRE(IrisSlide::get_tile_read_info({.slide = slide}, info).succeeded());
+    CHECK(info.length == IFE_DEFAULT_LENGTH);
 }
 
 TEST_CASE("A JPEG tile whose frame claims several focal planes is refused naming the count", "[Api_04]")

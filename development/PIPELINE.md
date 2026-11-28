@@ -17,6 +17,9 @@ flowchart LR
     A[".github/actions/caches<br/>scripts/ci_caches.cmake"] --> S
     W --> A
     W --> R["scripts/cache_report.cmake"]
+    W -->|"ctest -R decode_goldens_fetch"| G["scripts/fetch_decode_goldens.cmake<br/>tests/decode_goldens.cmake"]
+    G -->|"by size and SHA-256"| H[("examples.iris.aptix.bio<br/>decode-goldens/v1/")]
+    W --> K[("the goldens cache<br/>build/ci/goldens, keyed by the pins and the cell")]
 ```
 
 ## Rules

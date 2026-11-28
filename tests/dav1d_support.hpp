@@ -16,7 +16,8 @@
 
 namespace dav1d_test {
 constexpr std::size_t SIDE = IrisSlide::RECUT_TILE;
-constexpr std::size_t CHROMA_SIDE = SIDE / 2;   // 4:2:0
+constexpr std::size_t CHROMA_STEP = 2;          // 4:2:0: one chroma sample per 2 x 2 pixels
+constexpr std::size_t CHROMA_SIDE = SIDE / CHROMA_STEP;
 
 /// What dav1d reports of one decoded plane.
 struct DecodedPlane {

@@ -647,7 +647,6 @@ Buffer Context_t::compress_image(const CompressImageInfo &info) const
                                          info.height);
             
         case IMAGE_ENCODING_AVIF:
-            
             return COMPRESS_AVIF_CPU    (info.pixelArray,
                                          info.format,
                                          info.quality,

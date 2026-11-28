@@ -239,7 +239,8 @@ std::vector<std::uint8_t> rgb_of(const dav1d_test::DecodedPlane& plane)
 {
     std::vector<std::uint8_t> out(RGB_TILE);
     for (std::size_t i = 0; i < SIDE * SIDE; ++i) {
-        const std::size_t chroma = (i / SIDE / 2) * dav1d_test::CHROMA_SIDE + (i % SIDE) / 2;
+        const std::size_t chroma = (i / SIDE / dav1d_test::CHROMA_STEP) * dav1d_test::CHROMA_SIDE +
+                                   (i % SIDE) / dav1d_test::CHROMA_STEP;
         const double luma = plane.luma[i], cb = plane.cb[chroma] - CHROMA_ZERO, cr = plane.cr[chroma] - CHROMA_ZERO;
         out[i * RGB + 0] = clamped(luma + CR_TO_R * cr);
         out[i * RGB + 1] = clamped(luma - CB_TO_G * cb - CR_TO_G * cr);

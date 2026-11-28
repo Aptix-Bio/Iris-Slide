@@ -49,7 +49,9 @@ public:
         dav1d_default_settings(&settings);
         settings.n_threads = 1;            // the caller owns the threads; a frame comes out as it goes in
         settings.max_frame_delay = 1;
-        settings.frame_size_limit = length * length;   // a stream cannot ask for a larger frame's memory
+        // A stream cannot ask for a larger frame's memory. The length is at least 1, since IFE reads a
+        // stored TILE_LENGTH of 0 as its default, and dav1d would read a limit of 0 as no limit.
+        settings.frame_size_limit = length * length;
         settings.logger.callback = nullptr;                  // a failure is thrown; nothing is printed
         const int opened = dav1d_open(&_context, &settings);
         if (opened != 0) throw std::runtime_error("AV1 tile: dav1d did not open (" + std::to_string(opened) + ")");
