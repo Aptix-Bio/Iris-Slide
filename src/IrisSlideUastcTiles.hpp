@@ -24,15 +24,15 @@ constexpr std::uint32_t UASTC_BLOCK_EDGE  = 4;
 /// The most mip levels a RECUT_TILE tile carries: its coarsest level is one block (256 >> 6 = 4).
 constexpr std::uint32_t UASTC_LEVELS_MAX  = 7;
 /// The efforts a UASTC encode takes, Basis Universal's pack levels from cPackUASTCLevelFastest (0)
-/// to cPackUASTCLevelVerySlow (4) *(proposed 2026-11-28; the maintainer to confirm)*.
+/// to cPackUASTCLevelVerySlow (4) (decided 2026-11-28, D30).
 constexpr Effort UASTC_EFFORT_MAX = 4;
-/// The Zstandard level the levels' blocks are compressed at *(proposed 2026-11-28, to measure
-/// against size and time)*.
+/// The Zstandard level the levels' blocks are compressed at (decided 2026-11-28, D30; its size and
+/// time against other levels to measure).
 constexpr int UASTC_ZSTD_LEVEL = 9;
 
 /// What encode_uastc_tile writes: @p quality (QUALITY_MIN to QUALITY_MAX) sets the rate-distortion
 /// pass's lambda, 0.05 x (QUALITY_MAX - quality), Basis Universal's default of 0.5 at quality 90
-/// and no pass at QUALITY_MAX *(proposed 2026-11-28; Encode_07's size parity to measure)*;
+/// and no pass at QUALITY_MAX (decided 2026-11-28, D30; Encode_07's size parity to measure);
 /// @p mip_levels is TILE_TABLE.MIP_LEVELS, 1 to UASTC_LEVELS_MAX; @p effort is 0 to
 /// UASTC_EFFORT_MAX.
 struct UastcTileDesc {
