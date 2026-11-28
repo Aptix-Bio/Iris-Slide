@@ -100,6 +100,9 @@ find_package(hwy CONFIG REQUIRED)
 find_package(libjpeg-turbo CONFIG REQUIRED)
 find_package(libavif CONFIG REQUIRED)
 find_package(PNG REQUIRED)
+# RTM Decode_09: dav1d decodes AV1 tiles (ARCHITECTURE D28), through the CMake config its overlay
+# port adds (ports/dav1d).
+find_package(unofficial-dav1d CONFIG REQUIRED)
 # Iris-Headers' Vulkan types (priv/IrisCoreVulkan.hpp, included by IrisSlideContext.cpp): headers only.
 find_package(VulkanHeaders CONFIG REQUIRED)
 find_package(VulkanMemoryAllocator CONFIG REQUIRED)
@@ -113,6 +116,7 @@ set (
     $<IF:$<TARGET_EXISTS:libjpeg-turbo::turbojpeg-static>,libjpeg-turbo::turbojpeg-static,libjpeg-turbo::turbojpeg>
     avif
     PNG::PNG
+    unofficial::dav1d::dav1d
 )
 set (IrisSlideEncoderDependencies ${IrisSlideDependencies} Threads::Threads)
 if (IRIS_BUILD_ENCODER)
@@ -138,6 +142,7 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideCache.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlide.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideJpegFrames.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideAv1Decode.cpp
 )
 # The Highway kernels and the reduction are optimised in every build type: at -O0 each vector
 # intrinsic is an out-of-line call, which makes a debug encode tens of times slower without making
@@ -166,6 +171,7 @@ set (
 )
 set (
     IrisSlideInclude
+    ${PROJECT_SOURCE_DIR}/include
     ${SLIDE_SOURCE_DIR}
     ${irisheaders_SOURCE_DIR}/priv
 )
@@ -189,6 +195,9 @@ add_library(
     ${IrisSlideSources}
 )
 iris_slide_compile_settings(IrisSlideLib)
+# RTM Api_04: Iris-Slide's own public headers, installed beside Iris-Headers'.
+target_sources(IrisSlideLib PUBLIC FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/include
+               FILES ${PROJECT_SOURCE_DIR}/include/IrisSlideTiles.hpp)
 set_target_properties(
     IrisSlideLib 
     PROPERTIES CXX_VISIBILITY_PRESET hidden
@@ -346,6 +355,13 @@ if(IRIS_BUILD_PYTHON)
         enable_testing()
         add_test(NAME python_encoder
                  COMMAND ${Python_EXECUTABLE} -I -m unittest discover -s ${PROJECT_SOURCE_DIR}/python/tests -v)
+        # RTM Api_04: the tile reads read the hosted decode goldens (tests/decode_goldens.cmake),
+        # fetched into this build folder as the C++ tests fetch them (PIPELINE.md rule 11).
+        add_test(NAME python_goldens_fetch
+                 COMMAND ${CMAKE_COMMAND} -DDEST=${CMAKE_BINARY_DIR}/goldens -P ${PROJECT_SOURCE_DIR}/scripts/fetch_decode_goldens.cmake)
+        set_tests_properties(python_goldens_fetch PROPERTIES FIXTURES_SETUP python_goldens)
+        set_tests_properties(python_encoder PROPERTIES FIXTURES_REQUIRED python_goldens
+                             ENVIRONMENT "IRIS_SLIDE_GOLDENS=${CMAKE_BINARY_DIR}/goldens")
     endif()
 endif()
 

@@ -11,6 +11,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "IrisTypes.hpp"
+
 namespace IrisSlide {
 /// The side of every tile the encoder makes, in pixels: Iris-Slide's tile length.
 constexpr std::uint32_t RECUT_TILE = 256;
@@ -19,6 +21,18 @@ constexpr std::size_t RGB_BYTES  = 3;
 constexpr std::size_t RGBA_BYTES = 4;
 /// The bytes of one plane of one RGBA8 tile.
 constexpr std::size_t TILE_BYTES = std::size_t{RECUT_TILE} * RECUT_TILE * RGBA_BYTES;
+/// Bytes per pixel of @p format, 0 for one that is not an 8-bit RGB or RGBA layout.
+constexpr std::size_t bytes_per_pixel (Iris::Format format) noexcept
+{
+    switch (format) {
+        case Iris::FORMAT_B8G8R8:
+        case Iris::FORMAT_R8G8B8:   return RGB_BYTES;
+        case Iris::FORMAT_B8G8R8A8:
+        case Iris::FORMAT_R8G8B8A8: return RGBA_BYTES;
+        case Iris::FORMAT_UNDEFINED: break;
+    }
+    return 0;
+}
 /// A tile's alpha: every pixel opaque. Named ALPHA_OPAQUE since <wingdi.h> defines OPAQUE as a macro.
 constexpr std::uint8_t ALPHA_OPAQUE = 0xFF;
 

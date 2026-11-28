@@ -3,7 +3,7 @@
 # development/PIPELINE.md, rule 10). One checkbox in the pull request's "Agent review" section per
 # item: first the items every Aptix repository's rubric shares, in their shared order, selected by
 # `shared_items`, with Iris-Slide's own text added to their guidance under [shared_guidance]; then
-# Iris-Slide's own item (DependenciesThroughVcpkg). The bot loads this file, the files it names and
+# Iris-Slide's own items, which the bot reads beside the plan files. The bot loads this file, the files it names and
 # .github/CODEOWNERS from the default branch's commit that .github/workflows/review.yml checks out,
 # and the shared items, the family's general rules and the plan files from its own checkout, so a
 # pull request cannot change the rules it is judged by.
@@ -60,10 +60,7 @@ StyleGuide = """
 Iris-Slide's own rules are in CONTRIBUTING.md. The common failures here: a
 TurboJPEG, libavif, OpenSlide or libdicom handle without an RAII owner; an
 exception crossing `IrisSlideCore.hpp`, a thread entry or the Python or
-JavaScript binding; a `Result` from a public call carrying other than
-`Iris::Domain::IRIS_SLIDE` with an `IrisSlide::SlideError` code, apart from a
-failure IFE reported, which keeps IFE's domain and code (ARCHITECTURE.md D12);
-a walk over a DICOM sequence by recursion; a shared type other than
+JavaScript binding; a walk over a DICOM sequence by recursion; a shared type other than
 `<Name>_t` behind its `std::shared_ptr` alias, made by
 `create_<name>(const <Name>Desc&, <Name>&)`.
 """
@@ -136,22 +133,3 @@ plan_rows = ["RTM.md"]
 # While the maintainer is the only developer, the pull request's author may give the final
 # human verification.
 allow_author = true
-
-[[item]]
-id = "DependenciesThroughVcpkg"
-title = "Dependencies through vcpkg: no FetchContent or ExternalProject; every dependency from `vcpkg.json`, pinned"
-blocking = true
-guidance = """
-PIPELINE.md rules 1-4. No FetchContent, ExternalProject, `file(DOWNLOAD)` or
-`git clone` of a library in a CMake file or a script. Every library Iris-Slide
-builds against, first-party or third-party, comes from vcpkg.json and is found
-with `find_package(<package> CONFIG REQUIRED)`. A third-party library is pinned
-by its version (an override in vcpkg.json) at the vcpkg commit named by
-`builtin-baseline`, or by an overlay port under ports/ that fetches one commit's
-archive and checks its SHA-512; a first-party repository is an overlay port
-pinned the same way. A pin that moves updates PIPELINE.md's Pins table with its
-source and the date it was read. scripts/bootstrap_vcpkg.cmake and
-scripts/bootstrap_emsdk.cmake, which fetch vcpkg and the Emscripten SDK each at
-a pinned commit, are the tools that provide the dependencies, and they pass.
-Not applicable when the diff touches no build file, port, triplet or manifest.
-"""

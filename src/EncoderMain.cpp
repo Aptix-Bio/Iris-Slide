@@ -28,7 +28,8 @@
 // RTM Encode_09
 
 namespace {
-constexpr auto PROGRESS_INTERVAL = std::chrono::milliseconds(500);
+constexpr auto PROGRESS_INTERVAL = std::chrono::milliseconds(500);   // between progress lines
+constexpr auto POLL_INTERVAL = std::chrono::milliseconds(5);          // between checks that the encode ended
 constexpr double BYTES_PER_GIB = 1024.0 * 1024.0 * 1024.0;
 constexpr std::uint64_t BYTES_PER_MIB = 1024 * 1024;
 // Exit codes: 0 done, 1 the encode failed, 2 the arguments were wrong.
@@ -127,13 +128,18 @@ int encode (const IrisSlide::EncoderDesc& desc)
 
     const auto started = std::chrono::steady_clock::now();
     IrisSlide::EncoderProgress progress;
+    auto next_line = started;   // when the next progress line is due, the first at once
     for (;;) {
         const auto read = IrisSlide::encoder_progress(encoder, progress);
         if (read.failed()) return encode_failed(read.message);
         if (progress.state != IrisSlide::EncoderState::ACTIVE) break;
-        std::cout << "\r" << std::fixed << std::setprecision(1) << progress.fraction * 100.f << "%  "
-                  << progress.resident_bytes / BYTES_PER_MIB << " MiB held" << std::flush;
-        std::this_thread::sleep_for(PROGRESS_INTERVAL);
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= next_line) {
+            std::cout << "\r" << std::fixed << std::setprecision(1) << progress.fraction * 100.f << "%  "
+                      << progress.resident_bytes / BYTES_PER_MIB << " MiB held" << std::flush;
+            next_line = now + PROGRESS_INTERVAL;
+        }
+        std::this_thread::sleep_for(POLL_INTERVAL);
     }
     if (progress.state != IrisSlide::EncoderState::DONE) return encode_failed("the encode did not complete: " + progress.error);
     const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();

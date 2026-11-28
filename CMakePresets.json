@@ -84,20 +84,23 @@
       },
       "filter": {
         "exclude": {
-          "label": "local"
+          "label": "^(local|full)$"
         }
       }
     },
     {
       "name": "ci",
-      "displayName": "CI: every test but the real-slide ones (CiRunsTests_1.5)",
+      "displayName": "CI: every test but the real-slide and the full-encode ones (CiRunsTests_1.5)",
       "configurePreset": "ci",
       "output": {
         "outputOnFailure": true
       },
+      "execution": {
+        "jobs": 4
+      },
       "filter": {
         "exclude": {
-          "label": "local"
+          "label": "^(local|full)$"
         }
       }
     },
@@ -111,6 +114,19 @@
       "filter": {
         "include": {
           "label": "local"
+        }
+      }
+    },
+    {
+      "name": "goldens-full",
+      "displayName": "The goldens' AV1 files encoded whole (label full, DecodeGoldens_30)",
+      "configurePreset": "ci",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "label": "^full$"
         }
       }
     }

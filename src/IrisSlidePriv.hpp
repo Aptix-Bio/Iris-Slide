@@ -20,11 +20,14 @@
 #include <assert.h>
 #include "IrisCore.hpp"
 #include "IrisSlideCore.hpp"
+#include "IrisSlideTiles.hpp"
 #include "IrisBuffer.hpp"
 #include "IrisQueue.hpp"
 #include "IrisAsync.hpp"
 #include "IrisFileExtension.hpp"
 #include "IrisSlidePrivTypes.hpp"
+#include "IrisSlideGeometry.hpp"
+#include "IrisSlideAv1Decode.hpp"
 #include "IrisSlideContext.hpp"
 #include "IrisSlide.hpp"
 
@@ -41,21 +44,20 @@ inline Iris::Result codec_failure (SlideError code, std::string message,
 {
     return Iris::Result::failure(Iris::Domain::IRIS_SLIDE, code, std::move(message), where);
 }
-/// Tile encodings the Iris format defines that Iris-Slide has no codec for yet: AV1
-/// (TileEncodingAv1Refused_3.6, RTM Decode_09, ARCHITECTURE Q11) and the GPU block-compressed
-/// UASTC and XUASTC (TileEncodingBlocksRefused_3.7, RTM Decode_10, ARCHITECTURE Q13, Q14), all
-/// decided 2026-11-25. A tile declared one of them is refused by name instead of reaching a
-/// decoder of another format. Returns the encoding's name, or nullptr for an encoding
+/// Tile encodings the Iris format defines that Iris-Slide has no codec for yet: the GPU
+/// block-compressed UASTC and XUASTC (TileEncodingBlocksRefused_3.7, RTM Decode_10, ARCHITECTURE
+/// Q13, Q14), decided 2026-11-25. A tile declared one of them is refused by name instead of
+/// reaching a decoder of another format. Returns the encoding's name, or nullptr for an encoding
 /// Iris-Slide encodes and decodes.
 inline const char* unbuilt_tile_encoding (Encoding encoding) noexcept
 {
     switch (encoding) {
-        case TILE_ENCODING_AV1:     return "TILE_ENCODING_AV1";
         case TILE_ENCODING_UASTC:   return "TILE_ENCODING_UASTC";
         case TILE_ENCODING_XUASTC:  return "TILE_ENCODING_XUASTC";
         case TILE_ENCODING_UNDEFINED:
         case TILE_ENCODING_IRIS:
-        case TILE_ENCODING_JPEG:    return nullptr;
+        case TILE_ENCODING_JPEG:
+        case TILE_ENCODING_AV1:     return nullptr;
     }
     return nullptr;
 }
@@ -64,15 +66,14 @@ inline const char* unbuilt_tile_encoding (Encoding encoding) noexcept
 inline std::string unbuilt_tiles_refused (const std::string& refusal, const char* encoding)
 {
     return refusal + " " + encoding + ": Iris-Slide does not encode or decode tiles in this "
-        "encoding yet (development/ARCHITECTURE.md Q11, Q13, Q14)";
+        "encoding yet (development/ARCHITECTURE.md Q13, Q14)";
 }
 // RTM Api_06
 /// A failed Result from a library Iris-Slide calls (IFE), thrown inside Iris-Slide, carrying the
 /// domain, code, message and place of the original, so a boundary that returns a Result returns
-/// IFE's FileError as it came (ARCHITECTURE D12, decided 2026-11-26). No such boundary reaches
-/// an IFE call yet: the reads that do (open, tile and image reads) return a Slide or a Buffer
-/// until CreateForm_12.2 and ReadsReturnResult_12.3, and BoundaryHelper_12.1's one helper will
-/// return it. Derived from
+/// IFE's FileError as it came (ARCHITECTURE D12, decided 2026-11-26): `read_tile` and
+/// `get_tile_read_info` do (D29); open and the image reads return a Slide or a Buffer until
+/// CreateForm_12.2 and ReadsReturnResult_12.3, and BoundaryHelper_12.1's one helper will return it. Derived from
 /// std::runtime_error so the message is copied without allocating, as an exception's must be,
 /// and so a boundary that returns no Result still reads it through what().
 class ResultFailure : public std::runtime_error {

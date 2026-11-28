@@ -17,11 +17,9 @@ if (IRIS_BUILD_ENCODER)
                    source_codec_test.cpp openjpeg_frames_test.cpp jpeg_frames_test.cpp
                    local_slides_test.cpp dicom_series_test.cpp
                    retile_test.cpp reduce_test.cpp encoder_rewrite_test.cpp
-                   dicom_frames_test.cpp dicom_source_test.cpp av1_tiles_test.cpp memory_pressure_test.cpp)
-    # RTM Encode_13: dav1d decodes the encoder's AV1 tiles back (ARCHITECTURE D22), through the
-    # CMake config its overlay port adds (ports/dav1d).
-    find_package(unofficial-dav1d CONFIG REQUIRED)
-    set(test_dependencies ${IrisSlideEncoderDependencies} unofficial::dav1d::dav1d)
+                   dicom_frames_test.cpp dicom_source_test.cpp av1_tiles_test.cpp av1_decode_test.cpp tile_read_test.cpp memory_pressure_test.cpp
+                   decode_goldens_test.cpp)
+    set(test_dependencies ${IrisSlideEncoderDependencies})
 endif()
 iris_slide_compile_settings(IrisSlideTests)
 iris_slide_optimise_kernels()
@@ -68,6 +66,55 @@ endif()
 if (IRIS_BUILD_ENCODER)
     add_test(NAME local_slides COMMAND IrisSlideTests "[local]")
     set_tests_properties(local_slides PROPERTIES LABELS local)
+endif()
+# RTM Testing_05, Encode_12
+# DecodeGoldens_30: the hosted decode goldens (decode_goldens.cmake), fetched into the build folder
+# by the `decode_goldens_fetch` test, which every test reading them needs (FIXTURES_REQUIRED), so a
+# plain `ctest` fetches first and a folder CI restored from its cache costs no download. The
+# `decode_golden_*` tests read every golden ([.goldens], hidden from the discovered tests, as
+# [.local] is); `encode_goldens` compares this build's JPEG encodes of the goldens' sources with
+# their pins, and `encode_goldens_full` (label `full`) the four AV1 encodes.
+if (IRIS_BUILD_ENCODER)
+    set(IRIS_SLIDE_GOLDENS "${CMAKE_BINARY_DIR}/goldens")
+    target_compile_definitions(IrisSlideTests PRIVATE IRIS_SLIDE_GOLDENS="${IRIS_SLIDE_GOLDENS}")
+    # The decoded-pixel pins, generated from decode_goldens_pins.cmake so they are written once.
+    include(${CMAKE_CURRENT_SOURCE_DIR}/decode_goldens_pins.cmake)
+    set(pin_header "// Generated from tests/decode_goldens_pins.cmake; edit that file.\n#pragma once\n#include <array>\n#include <string_view>\n")
+    foreach(list DECODE_GOLDEN_PIXELS DECODE_GOLDEN_TILE_ENCODES)
+        set(rows "")
+        list(LENGTH ${list} count)
+        foreach(pin IN LISTS ${list})
+            string(APPEND rows "    \"${pin}\",\n")
+        endforeach()
+        string(APPEND pin_header "inline constexpr std::array<std::string_view, ${count}> ${list} {\n${rows}};\n")
+    endforeach()
+    file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/decode_goldens_pins.hpp CONTENT "${pin_header}")
+    set(IRIS_SLIDE_PLATFORM "${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}-${CMAKE_CXX_COMPILER_ID}")
+    target_compile_definitions(IrisSlideTests PRIVATE IRIS_SLIDE_PLATFORM="${IRIS_SLIDE_PLATFORM}")
+    target_include_directories(IrisSlideTests PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(NAME decode_goldens_fetch
+             COMMAND ${CMAKE_COMMAND} -DDEST=${IRIS_SLIDE_GOLDENS} -P ${PROJECT_SOURCE_DIR}/scripts/fetch_decode_goldens.cmake)
+    set_tests_properties(decode_goldens_fetch PROPERTIES FIXTURES_SETUP decode_goldens)
+    # One test per check, so a parallel ctest runs them side by side.
+    foreach(check source_single source_z5 jpeg_s2 av1_s2 z5_s2 jpeg_s4 av1_s4 z5_s4 av1_tiles z5_tiles)
+        add_test(NAME decode_golden_${check} COMMAND IrisSlideTests "[golden_${check}]")
+        set_tests_properties(decode_golden_${check} PROPERTIES FIXTURES_REQUIRED decode_goldens LABELS Testing_05)
+    endforeach()
+    set_tests_properties(decode_golden_av1_tiles decode_golden_z5_tiles PROPERTIES LABELS Encode_12)
+    # The whole files: JPEG on every run, AV1 (real encoding time) on request, label `full`
+    # (`ctest --preset goldens-full`); the sampled tiles above keep the AV1 encoder checked between.
+    foreach(encodes jpeg av1)
+        set(name encode_goldens)
+        if(encodes STREQUAL av1)
+            set(name encode_goldens_full)
+        endif()
+        add_test(NAME ${name}
+                 COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:IrisSlideEncoder> -DGOLDENS=${IRIS_SLIDE_GOLDENS}
+                         -DOUT=${CMAKE_CURRENT_BINARY_DIR}/${name} -DPLATFORM=${IRIS_SLIDE_PLATFORM}
+                         -DENCODES=${encodes} -P ${CMAKE_CURRENT_SOURCE_DIR}/encode_goldens_case.cmake)
+        set_tests_properties(${name} PROPERTIES FIXTURES_REQUIRED decode_goldens LABELS Encode_12)
+    endforeach()
+    set_tests_properties(encode_goldens_full PROPERTIES LABELS "Encode_12;full")
 endif()
 # RTM Testing_01
 # LocalSlideInputs_22.6: the folder of the maintainer's own slides the local-slide

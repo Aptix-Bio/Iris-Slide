@@ -3,6 +3,7 @@
 #ifndef IrisSlideTestEncoderSupport_hpp
 #define IrisSlideTestEncoderSupport_hpp
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <random>
 #include <string>
@@ -14,6 +15,15 @@
 #include "IrisSlideCore.hpp"
 
 namespace encoder_test {
+/// The PSNR a peak of 255 gives at @p squared_error summed over @p samples, and IDENTICAL_DB when
+/// they are equal, so the tests that compare decoded pixels share one formula (DecodeGoldens_30).
+constexpr double IDENTICAL_DB = 99.0;
+inline double psnr_db(double squared_error, double samples)
+{
+    constexpr double PEAK = 255.0;
+    return squared_error == 0 ? IDENTICAL_DB : 10.0 * std::log10(PEAK * PEAK * samples / squared_error);
+}
+
 /// How often a test reads an encoder's progress.
 constexpr auto POLL = std::chrono::milliseconds(20);
 

@@ -17,6 +17,9 @@ flowchart LR
     A[".github/actions/caches<br/>scripts/ci_caches.cmake"] --> S
     W --> A
     W --> R["scripts/cache_report.cmake"]
+    W -->|"ctest -R decode_goldens_fetch"| G["scripts/fetch_decode_goldens.cmake<br/>tests/decode_goldens.cmake"]
+    G -->|"by size and SHA-256"| H[("examples.iris.aptix.bio<br/>decode-goldens/")]
+    W --> K[("the goldens cache<br/>build/ci/goldens, keyed by the pins and the cell")]
 ```
 
 ## Rules
@@ -25,7 +28,8 @@ flowchart LR
    third-party, comes from `vcpkg.json` and is found with
    `find_package(<package> CONFIG REQUIRED)`. Nothing is fetched at configure:
    no FetchContent, no ExternalProject, no download in a CMake file
-   (`tools/workflow_lint.py` refuses `ExternalProject_Add`). The library, the
+   (`tools/workflow_lint.py` refuses `ExternalProject_Add`); the one `file(DOWNLOAD)`
+   is the test goldens' (rule 11). The library, the
    encoder, the Python modules and the JavaScript module share it; a CMake
    option selects a manifest feature (`library`, `encoder`,
    `python`, `tests`).
@@ -110,9 +114,9 @@ flowchart LR
     `code-review` check on a failed blocking item. The trigger is
     `pull_request_target`, so GitHub runs the workflow, and the bot reads the
     rubric, its reference files and `.github/CODEOWNERS`, as the default branch
-    holds them, and the shared items, the family's general rules and the plans,
-    which are kept privately, from its own checkout: a pull request cannot
-    change the rules it is judged by. The rubric names those by file name alone
+    holds them, and the shared items, the family's general rules, the plans and
+    Iris-Slide's own review items, which are kept privately, from its own
+    checkout: a pull request cannot change the rules it is judged by. The rubric names those by file name alone
     (`cmake/check_review_configuration.cmake` holds this). Since
     that trigger gives the run the repository's secrets and a token that can
     write, each job checks out only the default branch's commit and the bot's
@@ -161,6 +165,25 @@ flowchart LR
         C -->|"boxes · comment · check"| PR
     ```
 
+11. **The decode goldens are a test's download.** `tests/decode_goldens.cmake` pins the hosted
+    goldens (ARCHITECTURE D27) by size and SHA-256; `scripts/fetch_decode_goldens.cmake` fetches
+    them into `build/<preset>/goldens` as the `decode_goldens_fetch` test, so a configure stays
+    offline (rule 1). It keeps a file whose hash already matches and renames each download into
+    place only once its hash is checked. The `decode_golden_*` and `encode_goldens` tests need it
+    (a CTest fixture), so a plain `ctest` fetches first; each check is its own test, and the `ci`
+    test preset runs four at once, the vCPUs of the Linux and Windows runners, the smallest. The
+    whole AV1 encodes (`encode_goldens_full`, label `full`) run on request, `ctest --preset
+    goldens-full`, which `_build.yml` runs on a `ci` run started by hand. The decoded-pixel and encode pins are
+    `tests/decode_goldens_pins.cmake`, apart from the download pins, so pinning a new cell's
+    encodes leaves the download pins, and the cache keyed on them, unchanged. `_build.yml`
+    restores the folder at the top of the job by a key of the download pins' hash and the cell,
+    runs the fetch test as its own step and saves the folder straight after it, before the suite
+    can fail. The host refuses a client that sends no User-Agent of its own, so the fetch sends
+    one. A cell whose build and CPU path has no encode pins fails `encode_goldens` and the sampled
+    tile tests naming the hashes its encode gave, which are pinned from that run. A regenerated
+    set replaces the hosted files under `decode-goldens/`, and its pins change in the same commit,
+    so the cache key moves with them.
+
 ## Pins
 
 Read 2026-11-24 from vcpkg's registry at the baseline (`versions/`,
@@ -175,7 +198,7 @@ and from each upstream's release.
 | libavif | 1.4.2#1, feature `aom` (aom from the overlay below, libyuv 1916 from the baseline) | v1.4.2 | vcpkg baseline; the source build used aom and libyuv too |
 | libaom | 3.15.3 (overlay `ports/aom`: vcpkg's own port at microsoft/vcpkg `dee3416740`, 2026-11-02, unchanged; feature `encoder`), its source pinned by git commit `b141d9c45db236335351c8a4b2a14b3ade27c937` (tag v3.15.3), a content-addressed pin, through `vcpkg_from_git`, since aomedia.googlesource.com serves no fixed archive to hash; compiled on Windows by Visual Studio's clang-cl (`triplets/x64-windows-static-md.cmake`, rule 5) | — | D22; the baseline carries 3.15.2 and no vcpkg release carries 3.15.3 yet (latest 2026.10.16, read 2026-11-27); BSD-2-Clause AND BSD-3-Clause AND MIT AND ISC, as the port declares for libaom and the third-party code it bundles, with the AOM Patent License 1.0; the overlay goes once a release carries 3.15.3 |
 | libyuv | 1916 (override, feature `encoder`) | — | vcpkg baseline; converts AV1 tiles to 4:2:0 (D22) |
-| dav1d | 1.5.4 (override, feature `tests`; overlay `ports/dav1d`: vcpkg's port plus a CMake config, `unofficial::dav1d::dav1d`, as libdicom's) | — | vcpkg baseline; BSD-2-Clause and ISC; decodes the encoder's AV1 tiles back in the tests (D22) |
+| dav1d | 1.5.4 (override, feature `library` since 2026-11-28, `tests` before; overlay `ports/dav1d`: vcpkg's port plus a CMake config, `unofficial::dav1d::dav1d`, as libdicom's) | — | vcpkg baseline; BSD-2-Clause and ISC; decodes AV1 tiles (D28) and, in the tests, every frame the encoder writes (D22) |
 | libpng | 1.6.50 (override) | v1.6.50 | vcpkg `versions/l-/libpng.json` (baseline 1.6.59) |
 | zlib | 1.3.2#2 (baseline; libpng's dependency) | zlib-ng 2.3.3 | **differs**: vcpkg's libpng depends on the `zlib` port; zlib-ng's port builds its zlib-compatible library only when a triplet sets `ZLIB_COMPAT`, and the `zlib` port would still be installed for libpng. Ends with libpng (PngRemoved_4) |
 | libdicom | 1.3.0#1 (overlay: vcpkg's port plus a CMake config) | v1.3.0 | vcpkg baseline |
@@ -185,8 +208,8 @@ and from each upstream's release.
 | GLM | 1.0.3 (override) | 1.0.3 | vcpkg baseline |
 | pybind11 | 3.1.0 (overlay: vcpkg's port without its python3 dependency) | v3.1.0 | vcpkg baseline; the archive's SHA-512 is vcpkg's |
 | Catch2 | 3.15.1 (override, feature `tests`) | 3.15.1 | vcpkg `versions/c-/catch2.json` (baseline 3.16.0) |
-| Iris-Headers | `fb73e7de4636d79a45e1d985fa2862f3e1394a88` (main, moved 2026-11-28 from `9ca5b91` on the paired branch `feature/Av1TileEncode_27`) | — | the merge of Aptix-Bio/Iris-Headers#15 (`EncoderDesc::effort`), https://github.com/Aptix-Bio/Iris-Headers/commit/fb73e7de4636d79a45e1d985fa2862f3e1394a88, the archive's SHA-512 computed 2026-11-28 (PortsPinMain_17.6) |
-| Iris-File-Extension | `b31a788dd29f74edfb827dbb3a20ac5887ca7676` (main, moved 2026-11-27 from `06ec6f2`) | — | IFE's read calls return a `Result` and write their value through a reference (IFE R-8, decided 2026-11-25), https://github.com/Aptix-Bio/Iris-File-Extension/commit/b31a788dd29f74edfb827dbb3a20ac5887ca7676, the archive's SHA-512 computed 2026-11-27 (PortsPinMain_17.6) |
+| Iris-Headers | `ee71b896763f8103eda224342237fb1049795c23` (main, the merge of Aptix-Bio/Iris-Headers#18, moved 2026-11-28 from main's `fb73e7d` through the paired branch's `c7a9c11`) | — | `SlideError::TILE_UNREADABLE`, https://github.com/Aptix-Bio/Iris-Headers/commit/ee71b896763f8103eda224342237fb1049795c23, the archive's SHA-512 computed 2026-11-28 (PortsPinMain_17.6) |
+| Iris-File-Extension | `19f4930c02e42e605edb6332acbf9bbd24c6d28d` (main, the merge of Aptix-Bio/Iris-File-Extension#15, moved 2026-11-28 from `b31a788`) | — | the 1.1 file header of 46 bytes with `SUMMARY_OFFSET`, a file declaring 1.1 with the 38-byte header refused; the decode goldens regenerated for it, https://github.com/Aptix-Bio/Iris-File-Extension/commit/19f4930c02e42e605edb6332acbf9bbd24c6d28d, the archive's SHA-512 computed 2026-11-28 (PortsPinMain_17.6) |
 | Emscripten SDK | 6.0.13, `35659964bc2762fffec0d257997fb61475f765b7` | — | https://github.com/emscripten-core/emsdk/releases/tag/6.0.13 |
 | sccache | v0.19.0 | — | through mozilla-actions/sccache-action v0.0.11 |
 

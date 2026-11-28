@@ -1,9 +1,7 @@
 // RTM Decode_09, Decode_10
-// TileEncodingAv1Refused_3.6. Decided 2026-11-25: tile encoding 3 is
-// TILE_ENCODING_AV1, a bare AV1 sequence in the Low Overhead Bitstream Format, and the AVIF
-// tile encoding is removed. Iris-Slide neither decodes nor encodes AV1 tiles yet
-// (development/ARCHITECTURE.md Q11), so a tile table that declares it is refused with an error
-// naming the encoding, instead of handing the stream to a decoder of another format.
+// Decided 2026-11-25: tile encoding 3 is TILE_ENCODING_AV1, a bare AV1 sequence in the Low Overhead
+// Bitstream Format, and the AVIF tile encoding is removed. The codec context decodes it
+// (Av1TileDecode_5.4; av1_decode_test.cpp covers the decode) and leaves its encode to the encoder.
 #include <array>
 #include <cstdint>
 
@@ -17,14 +15,13 @@ using Catch::Matchers::ContainsSubstring;
 
 namespace {
 // An AV1 temporal delimiter OBU: header byte 0x12 (obu_type 2, obu_has_size_field set) and
-// obu_size 0. The refusal comes before the stream is read, so its content only has to be
-// non-empty.
+// obu_size 0: a stream that is valid so far and holds no frame.
 constexpr std::array<std::uint8_t, 2> AV1_TEMPORAL_DELIMITER {0x12, 0x00};
 constexpr std::uint32_t TILE_SIDE = 256;
 constexpr std::uint32_t RGBA_BYTES = 4;
 }
 
-TEST_CASE("A tile declared TILE_ENCODING_AV1 is refused on decode, naming the encoding",
+TEST_CASE("A tile declared TILE_ENCODING_AV1 reaches the AV1 decoder, which refuses a stream with no frame",
           "[Decode][Decode_09]")
 {
     const IrisSlide::Context_t context {IrisSlide::ContextCreateInfo {}};
@@ -35,7 +32,7 @@ TEST_CASE("A tile declared TILE_ENCODING_AV1 is refused on decode, naming the en
                             .desiredFormat  = Iris::FORMAT_R8G8B8A8,
                             .encoding       = IrisSlide::TILE_ENCODING_AV1,
                         }),
-                        ContainsSubstring("TILE_ENCODING_AV1"));
+                        ContainsSubstring("AV1 tile") && ContainsSubstring("0 frames"));
 }
 
 TEST_CASE("A tile requested as TILE_ENCODING_AV1 is refused on encode, naming the encoding",
@@ -54,7 +51,7 @@ TEST_CASE("A tile requested as TILE_ENCODING_AV1 is refused on encode, naming th
 // TileEncodingBlocksRefused_3.7. Decided 2026-11-25: tile encodings 4 and 5 are the GPU
 // block-compressed TILE_ENCODING_UASTC and TILE_ENCODING_XUASTC. Iris-Slide neither transcodes
 // nor encodes them yet (development/ARCHITECTURE.md Q13, Q14), so a tile table that declares
-// one is refused with an error naming it, as AV1 is.
+// one is refused with an error naming it.
 namespace {
 struct BlockEncoding {
     IrisSlide::Encoding encoding;

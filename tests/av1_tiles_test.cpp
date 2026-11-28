@@ -11,7 +11,6 @@
 #include <random>
 #include <thread>
 #include <cstdint>
-#include <cstring>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -26,11 +25,14 @@
 #include "IrisSlideEncoder.hpp"
 #include "IrisSlideEncoderOptions.hpp"
 #include "IrisFileExtension.hpp"
+#include "dav1d_support.hpp"
 #include "encoder_test_support.hpp"
 
 using Catch::Matchers::ContainsSubstring;
 using encoder_test::ScratchFolder;
 using encoder_test::wait_for;
+using dav1d_test::DecodedPlane;
+using dav1d_test::decode;
 
 namespace {
 constexpr std::size_t SIDE = IrisSlide::RECUT_TILE;
@@ -128,88 +130,11 @@ std::vector<Obu> obus_of(std::span<const std::uint8_t> stream)
     return out;
 }
 
-/// What dav1d reports of one decoded plane.
-struct DecodedPlane {
-    Dav1dSequenceHeader  sequence {};
-    Dav1dFrameType       frame_type {};
-    Dav1dPixelLayout     layout {};
-    int                  q_index = 0;   // the frame's base quantiser index (AV1 specification 5.9.12)
-    std::vector<std::uint8_t> luma;   // SIDE × SIDE
-};
-/// A dav1d decoder, a data buffer and a picture, each released when its owner leaves scope, a
-/// failed REQUIRE included.
-struct Dav1dDecoder {
-    Dav1dContext* context = nullptr;
-    Dav1dDecoder() = default;
-    Dav1dDecoder(const Dav1dDecoder&) = delete;
-    Dav1dDecoder& operator=(const Dav1dDecoder&) = delete;
-    ~Dav1dDecoder() { if (context) dav1d_close(&context); }
-};
-struct Dav1dBytes {
-    Dav1dData data {};
-    Dav1dBytes() = default;
-    Dav1dBytes(const Dav1dBytes&) = delete;
-    Dav1dBytes& operator=(const Dav1dBytes&) = delete;
-    ~Dav1dBytes() { dav1d_data_unref(&data); }
-};
-struct Dav1dFrame {
-    Dav1dPicture picture {};
-    Dav1dFrame() = default;
-    Dav1dFrame(const Dav1dFrame&) = delete;
-    Dav1dFrame& operator=(const Dav1dFrame&) = delete;
-    ~Dav1dFrame() { dav1d_picture_unref(&picture); }
-};
-/// @p picture's headers and luma.
-DecodedPlane plane_of(const Dav1dPicture& picture)
-{
-    DecodedPlane plane {.sequence = *picture.seq_hdr, .frame_type = picture.frame_hdr->frame_type, .layout = picture.p.layout,
-                        .q_index = picture.frame_hdr->quant.yac};
-    REQUIRE(picture.p.w == int(SIDE));
-    REQUIRE(picture.p.h == int(SIDE));
-    for (std::size_t y = 0; y < SIDE; ++y) {
-        const auto* row = static_cast<const std::uint8_t*>(picture.data[0]) + std::ptrdiff_t(y) * picture.stride[0];
-        plane.luma.insert(plane.luma.end(), row, row + SIDE);
-    }
-    return plane;
-}
-/// Every plane dav1d decodes from @p stream, in order; one decoder thread, so planes come out as they go in.
-std::vector<DecodedPlane> decode(std::span<const std::uint8_t> stream)
-{
-    Dav1dSettings settings;
-    dav1d_default_settings(&settings);
-    settings.n_threads = 1;
-    settings.max_frame_delay = 1;
-    Dav1dDecoder decoder;
-    REQUIRE(dav1d_open(&decoder.context, &settings) == 0);
-    Dav1dBytes bytes;
-    std::uint8_t* const buffer = dav1d_data_create(&bytes.data, stream.size());
-    REQUIRE(buffer != nullptr);   // dav1d_data_create returns null when it cannot allocate
-    std::memcpy(buffer, stream.data(), stream.size());
-    std::vector<DecodedPlane> planes;
-    const auto take_pictures = [&decoder, &planes] {
-        for (;;) {
-            Dav1dFrame frame;
-            const int got = dav1d_get_picture(decoder.context, &frame.picture);
-            if (got == DAV1D_ERR(EAGAIN)) return;
-            REQUIRE(got == 0);
-            planes.push_back(plane_of(frame.picture));
-        }
-    };
-    while (bytes.data.sz > 0) {
-        const int sent = dav1d_send_data(decoder.context, &bytes.data);
-        REQUIRE((sent == 0 || sent == DAV1D_ERR(EAGAIN)));
-        take_pictures();
-    }
-    take_pictures();   // the frames still held
-    return planes;
-}
-
 double luma_psnr(std::span<const std::uint8_t> a, std::span<const std::uint8_t> b)
 {
     double squared = 0;
     for (std::size_t i = 0; i < SIDE * SIDE; ++i) squared += (double(a[i]) - double(b[i])) * (double(a[i]) - double(b[i]));
-    const double mse = squared / double(SIDE * SIDE);
-    return mse == 0 ? 99.0 : 10.0 * std::log10(255.0 * 255.0 / mse);
+    return encoder_test::psnr_db(squared, double(SIDE * SIDE));
 }
 
 /// A slide whose every tile is the in-focus pattern shifted by its position, white past its

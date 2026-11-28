@@ -1,10 +1,12 @@
-"""The CI's CMake scripts: scripts/ci_caches.cmake, scripts/cache_report.cmake and scripts/clang_cl_path.cmake.
+"""The CI's CMake scripts: scripts/ci_caches.cmake, scripts/cache_report.cmake, scripts/clang_cl_path.cmake
+and scripts/fetch_decode_goldens.cmake.
 
 VcpkgCaching_2 (OneReusableBuild_2.5; RTM Build_06). Each case runs the script with `cmake -P` as a job
 would, with the environment GitHub Actions gives it, and reads the files it writes.
 Run: python3 -m unittest discover -s tools/tests
 """
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -17,6 +19,7 @@ _ROOT = Path(__file__).resolve().parent.parent.parent
 _CACHES = _ROOT / "scripts" / "ci_caches.cmake"
 _REPORT = _ROOT / "scripts" / "cache_report.cmake"
 _CLANG_CL = _ROOT / "scripts" / "clang_cl_path.cmake"
+_FETCH = _ROOT / "scripts" / "fetch_decode_goldens.cmake"
 _PROVIDER = "projects/1/locations/global/workloadIdentityPools/pool/providers/provider"
 # Placeholders for the repository variables that name the cache bucket and its two service
 # accounts: a public file names none of them (PublicNames in test_review_configuration.py).
@@ -210,6 +213,55 @@ class ClangClPath(unittest.TestCase):
         self.assertIn("Tools/Llvm/x64/bin", run.output)
         self.assertIn("nor on PATH", run.output)
         self.assertEqual(run.files["GITHUB_PATH"], "")
+
+
+class FetchDecodeGoldens(unittest.TestCase):
+    """DecodeGoldens_30 (RTM Testing_05): the goldens' fetch, against a file:// host in a temporary
+    folder and a pins file of its own."""
+
+    _GOOD = b"golden bytes"
+
+    def setUp(self) -> None:
+        self._folder = tempfile.TemporaryDirectory()
+        root = Path(self._folder.name)
+        self.host, self.dest = root / "host", root / "dest"
+        (self.host / "iris").mkdir(parents=True)
+        (self.host / "iris" / "a.iris").write_bytes(self._GOOD)
+        digest = hashlib.sha256(self._GOOD).hexdigest()
+        self.pins = root / "pins.cmake"
+        self.pins.write_text(f'set(DECODE_GOLDENS_URL "unused")\nset(DECODE_GOLDENS "iris/a.iris|{len(self._GOOD)}|{digest}")\n')
+
+    def tearDown(self) -> None:
+        self._folder.cleanup()
+
+    def _fetch(self, host: Path) -> Run:
+        return _run(_FETCH, {"DEST": str(self.dest), "PINS": str(self.pins), "URL": host.as_uri()}, {})
+
+    def test_a_pinned_file_is_fetched_into_place(self) -> None:
+        run = self._fetch(self.host)
+        self.assertEqual(run.code, 0, run.output)
+        self.assertEqual((self.dest / "iris" / "a.iris").read_bytes(), self._GOOD)
+        self.assertFalse((self.dest / "iris" / "a.iris.partial").exists())
+
+    def test_a_file_with_its_pinned_hash_is_kept_without_a_download(self) -> None:
+        self.assertEqual(self._fetch(self.host).code, 0)
+        run = self._fetch(self.host / "absent")   # any download would fail
+        self.assertEqual(run.code, 0, run.output)
+        self.assertEqual((self.dest / "iris" / "a.iris").read_bytes(), self._GOOD)
+
+    def test_a_download_that_differs_from_its_pin_is_refused_and_removed(self) -> None:
+        (self.host / "iris" / "a.iris").write_bytes(b"other bytes!")
+        run = self._fetch(self.host)
+        self.assertNotEqual(run.code, 0)
+        self.assertIn("iris/a.iris: 12 bytes, SHA-256", run.output)
+        self.assertIn(f"where {len(self._GOOD)} bytes", run.output)
+        self.assertFalse((self.dest / "iris" / "a.iris").exists())
+        self.assertFalse((self.dest / "iris" / "a.iris.partial").exists())
+
+    def test_a_missing_file_fails_naming_its_url(self) -> None:
+        run = self._fetch(self.host / "absent")
+        self.assertNotEqual(run.code, 0)
+        self.assertIn("iris/a.iris: " + (self.host / "absent").as_uri() + "/iris/a.iris did not download", run.output)
 
 
 if __name__ == "__main__":
