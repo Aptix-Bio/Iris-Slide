@@ -15,6 +15,13 @@ set(DECODE_GOLDEN_ENCODES
     "Darwin-arm64-AppleClang|iris/step4/grid_8x8.jpeg.iris|a8d46ec1244bfa0fa3f3c4ea7a9b48ef95f40c997c9712e0ccaafeedef6b1287"
     "Darwin-arm64-AppleClang|iris/step4/grid_8x8.av1.iris|5568df606762935ae932a9cd13a247a631a7ec917456be31395368b41e792b09"
     "Darwin-arm64-AppleClang|iris/step4/grid_8x8_z5.av1.iris|2577641cae65ef042cb3a23f7745797f94f577b7e296a461678fdc3fbc8eef89"
+    # Pinned from pull request 11's first CI run (2026-11-28): the JPEG files byte for byte macOS arm64's.
+    "Linux-x86_64-GNU|iris/grid_8x8.jpeg.iris|4838d1ebb0aac9cca3384a8fbdca15996b5d7cd794591ee95750e756f587fba8"
+    "Linux-x86_64-GNU|iris/step4/grid_8x8.jpeg.iris|a8d46ec1244bfa0fa3f3c4ea7a9b48ef95f40c997c9712e0ccaafeedef6b1287"
+    "Linux-x86_64-Clang|iris/grid_8x8.jpeg.iris|4838d1ebb0aac9cca3384a8fbdca15996b5d7cd794591ee95750e756f587fba8"
+    "Linux-x86_64-Clang|iris/step4/grid_8x8.jpeg.iris|a8d46ec1244bfa0fa3f3c4ea7a9b48ef95f40c997c9712e0ccaafeedef6b1287"
+    "Linux-aarch64-Clang|iris/grid_8x8.jpeg.iris|4838d1ebb0aac9cca3384a8fbdca15996b5d7cd794591ee95750e756f587fba8"
+    "Linux-aarch64-Clang|iris/step4/grid_8x8.jpeg.iris|a8d46ec1244bfa0fa3f3c4ea7a9b48ef95f40c997c9712e0ccaafeedef6b1287"
 )
 
 # This build's AV1 tile streams of the sampled full-resolution source tiles (tiles 0, 27, 36 and 63),
@@ -23,6 +30,14 @@ set(DECODE_GOLDEN_ENCODES
 set(DECODE_GOLDEN_TILE_ENCODES
     "Darwin-arm64-AppleClang|iris/grid_8x8.av1.iris|a0b6927636bedc33b66c7f6319036da73dab9908e91b90d8b606456b052d0763"
     "Darwin-arm64-AppleClang|iris/grid_8x8_z5.av1.iris|f113f324b61dd22ac53b7e08ea028b75fcc3e8eefae00c29f2b1f4f430441799"
+    # Pinned from pull request 11's first CI run (2026-11-28): x86_64 and arm64 write the sampled tiles'
+    # streams byte for byte as macOS arm64 does (Av1CrossArchitecture_27.6).
+    "Linux-x86_64-GNU|iris/grid_8x8.av1.iris|a0b6927636bedc33b66c7f6319036da73dab9908e91b90d8b606456b052d0763"
+    "Linux-x86_64-GNU|iris/grid_8x8_z5.av1.iris|f113f324b61dd22ac53b7e08ea028b75fcc3e8eefae00c29f2b1f4f430441799"
+    "Linux-x86_64-Clang|iris/grid_8x8.av1.iris|a0b6927636bedc33b66c7f6319036da73dab9908e91b90d8b606456b052d0763"
+    "Linux-x86_64-Clang|iris/grid_8x8_z5.av1.iris|f113f324b61dd22ac53b7e08ea028b75fcc3e8eefae00c29f2b1f4f430441799"
+    "Linux-aarch64-Clang|iris/grid_8x8.av1.iris|a0b6927636bedc33b66c7f6319036da73dab9908e91b90d8b606456b052d0763"
+    "Linux-aarch64-Clang|iris/grid_8x8_z5.av1.iris|f113f324b61dd22ac53b7e08ea028b75fcc3e8eefae00c29f2b1f4f430441799"
 )
 
 # What the goldens decode to, the same on every cell (ARCHITECTURE D27): AV1's decoding process is
