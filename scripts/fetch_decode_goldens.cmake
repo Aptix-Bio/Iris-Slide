@@ -6,7 +6,7 @@
 # A download is bounded in time; its size is checked once it is written, before anything reads it.
 # The host's bot protection refuses a client with no User-Agent of its own, so one is sent.
 #
-# It is the one download a CMake file makes in this repository, and it runs as a test, so a
+# It is the one `file(DOWNLOAD)` in this repository, and it runs as a test, so a
 # configure stays offline (PIPELINE.md rule 1 and rule 11).
 #
 # Usage: cmake -DDEST=<folder> [-DPINS=<pins file>] [-DURL=<base URL>] -P scripts/fetch_decode_goldens.cmake

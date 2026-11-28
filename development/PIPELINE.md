@@ -25,8 +25,8 @@ flowchart LR
    third-party, comes from `vcpkg.json` and is found with
    `find_package(<package> CONFIG REQUIRED)`. Nothing is fetched at configure:
    no FetchContent, no ExternalProject, no download in a CMake file
-   (`tools/workflow_lint.py` refuses `ExternalProject_Add`); the one download a
-   CMake file makes is the test goldens' (rule 11). The library, the
+   (`tools/workflow_lint.py` refuses `ExternalProject_Add`); the one `file(DOWNLOAD)`
+   is the test goldens' (rule 11). The library, the
    encoder, the Python modules and the JavaScript module share it; a CMake
    option selects a manifest feature (`library`, `encoder`,
    `python`, `tests`).
@@ -203,7 +203,7 @@ and from each upstream's release.
 | GLM | 1.0.3 (override) | 1.0.3 | vcpkg baseline |
 | pybind11 | 3.1.0 (overlay: vcpkg's port without its python3 dependency) | v3.1.0 | vcpkg baseline; the archive's SHA-512 is vcpkg's |
 | Catch2 | 3.15.1 (override, feature `tests`) | 3.15.1 | vcpkg `versions/c-/catch2.json` (baseline 3.16.0) |
-| Iris-Headers | `c7a9c11c8ecac7d4e6549ead867ea442e4a23536` (the paired branch `feature/DecodeGoldens_30`, moved 2026-11-28 from main's `fb73e7d`; to main's merge of it before this repository's pull request merges) | — | `SlideError::TILE_UNREADABLE` on main `2c5e990`, https://github.com/Aptix-Bio/Iris-Headers/commit/c7a9c11c8ecac7d4e6549ead867ea442e4a23536, the archive's SHA-512 computed 2026-11-28 (PortsPinMain_17.6) |
+| Iris-Headers | `c7a9c11c8ecac7d4e6549ead867ea442e4a23536` (the paired branch `feature/DecodeGoldens_30`, moved 2026-11-28 from main's `fb73e7d`; to main's merge of it before this repository's pull request merges) | — | `SlideError::TILE_UNREADABLE`, one commit on top of main's `2c5e990`, https://github.com/Aptix-Bio/Iris-Headers/commit/c7a9c11c8ecac7d4e6549ead867ea442e4a23536, the archive's SHA-512 computed 2026-11-28 (PortsPinMain_17.6) |
 | Iris-File-Extension | `b31a788dd29f74edfb827dbb3a20ac5887ca7676` (main, moved 2026-11-27 from `06ec6f2`) | — | IFE's read calls return a `Result` and write their value through a reference (IFE R-8, decided 2026-11-25), https://github.com/Aptix-Bio/Iris-File-Extension/commit/b31a788dd29f74edfb827dbb3a20ac5887ca7676, the archive's SHA-512 computed 2026-11-27 (PortsPinMain_17.6) |
 | Emscripten SDK | 6.0.13, `35659964bc2762fffec0d257997fb61475f765b7` | — | https://github.com/emscripten-core/emsdk/releases/tag/6.0.13 |
 | sccache | v0.19.0 | — | through mozilla-actions/sccache-action v0.0.11 |

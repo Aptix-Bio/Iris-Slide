@@ -1,6 +1,6 @@
 # VcpkgCaching_2 (FirstPartyPorts_2.7; RTM Build_01): Iris-Headers at a commit, verified by the
 # archive's SHA-512, in place of FetchContent at the tip of a branch. The commit is the paired branch
-# feature/DecodeGoldens_30 (SlideError::TILE_UNREADABLE, Iris-Headers' SlideTileError_5.8), on main
+# feature/DecodeGoldens_30 (SlideError::TILE_UNREADABLE), one commit on top of Iris-Headers' main
 # 2c5e990; the pin moves to main's merge of it before Iris-Slide's pull request merges
 # (PortsPinMain_17.6).
 set(VCPKG_BUILD_TYPE release)   # headers and sources only: nothing is compiled here
