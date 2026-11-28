@@ -88,6 +88,8 @@ jobs:
         with:
           path: build/${{ inputs.preset }}/goldens
           key: decode-goldens-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cxx }}-${{ hashFiles('tests/decode_goldens.cmake') }}
+          # An earlier set restored in part: the fetch keeps each file whose hash still matches.
+          restore-keys: decode-goldens-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cxx }}-
       # The system tools vcpkg's ports need and cannot fetch on these hosts: NASM for aom on x64
       # Linux ("Could not find nasm", PR #2's first run), Ninja on arm64 Linux, pkg-config and
       # Ninja on macOS.

@@ -86,10 +86,12 @@ file, and each of its findings names the rule it applies.
 
 ## Tests and data
 
-- **A test builds the slide it reads** (RTM Testing_03). No real slide file, patient data, slide
-  label or binary blob enters the repository.
+- **A test builds the slide it reads** (RTM Testing_03), except the hosted decode goldens
+  (ARCHITECTURE D27), which a test downloads by size and SHA-256. No real slide file, patient
+  data, slide label or binary blob enters the repository.
 - **Every dependency comes through vcpkg** (PIPELINE.md rules 1-5): no FetchContent,
-  ExternalProject or download in a CMake file.
+  ExternalProject or download of a library in a CMake file; the one `file(DOWNLOAD)` fetches the
+  test goldens (PIPELINE.md rule 11).
 
 ## Running the checks
 
