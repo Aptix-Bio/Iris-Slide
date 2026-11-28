@@ -8,7 +8,7 @@ import numpy.typing
 import typing
 from .iris_core import Format, Result, Version, Extent
 
-__all__ = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'Context', 'Encoding', 'Metadata', 'MetadataType', 'Slide', 'SlideInfo', 'get_codec_version', 'open_slide', 'validate_slide_path']
+__all__ = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'Context', 'Encoding', 'Metadata', 'MetadataType', 'Slide', 'SlideInfo', 'TileReadInfo', 'get_codec_version', 'open_slide', 'validate_slide_path']
 class AssociatedImageEncoding:
     """
     Members:
@@ -232,6 +232,10 @@ class Slide:
         """
         Return image information about an associated image such as label or thumbnail
         """
+    def get_tile_read_info(self, layer: int = 0, tile: int = 0, z_plane: int | None = None) -> TileReadInfo:
+        """
+        What read_tile would write, with nothing decoded
+        """
     def get_info(self) -> tuple[Result, SlideInfo]:
         ...
     def read_associated_image(self, image_label: str) -> numpy.typing.NDArray[numpy.uint8]:
@@ -244,9 +248,13 @@ class Slide:
     @typing.overload
     def read_slide_tile(self, layer_index: int = 0, x_tile_index: int = 0, y_tile_index: int = 0) -> numpy.typing.NDArray[numpy.uint8]:
         ...
+    def read_tile(self, layer: int = 0, tile: int = 0, z_plane: int | None = None) -> tuple[numpy.typing.NDArray[numpy.uint8], TileReadInfo]:
+        """
+        Decode one tile: its [length, length, 4] RGBA array and what the read wrote (TileReadInfo). z_plane names the focal plane, in Z order from 0; left out, the plane Iris-Slide shows. A tile that is not encoded gives an empty array and z_planes 0. Raises RuntimeError when the tile cannot be read.
+        """
     def read_slide_tile_channels(self, layer_index: int = 0, tile_index: int = 0) -> numpy.typing.NDArray[numpy.uint8]:
         """
-        Returns slide tile pixel data in the form of a [4,256,256] numpy array with each major
+        The tile's red, green and blue as a [3, length, length] numpy array, length the slide's tile length
         """
 class SlideInfo:
     """
@@ -263,6 +271,50 @@ class SlideInfo:
     @property
     def metadata(self) -> Metadata:
         ...
+class TileReadInfo:
+    """
+    What a read of one tile wrote
+    """
+    @property
+    def bytes(self) -> int:
+        """
+        The bytes of the pixels; 0 for a tile that is not encoded
+        """
+    @property
+    def encoding(self) -> Encoding:
+        """
+        The tile byte-stream's encoding
+        """
+    @property
+    def format(self) -> Format:
+        """
+        The pixels' layout
+        """
+    @property
+    def global_index(self) -> int:
+        """
+        The global tile index
+        """
+    @property
+    def length(self) -> int:
+        """
+        The tile length: pixels across and down
+        """
+    @property
+    def scale(self) -> float:
+        """
+        The layer's scale; layer 0's is the base
+        """
+    @property
+    def z_plane(self) -> int:
+        """
+        The focal plane read
+        """
+    @property
+    def z_planes(self) -> int:
+        """
+        The focal planes the tile carries; 0 for a tile that is not encoded
+        """
 def get_codec_version() -> Version:
     """
     Get version of the Iris Slide module specifically, which is distinct from the overall Iris version (Iris.Core.get_version())

@@ -17,7 +17,6 @@
 
 namespace IrisSlide {
 namespace {
-constexpr std::size_t SIDE = RECUT_TILE;
 constexpr int BIT_DEPTH = 8;
 constexpr int FULL_RANGE = 1;   // dav1d's color_range for full range
 
@@ -43,13 +42,14 @@ Layout layout_of (Iris::Format format)
 class Decoder {
     Dav1dContext* _context = nullptr;
 public:
-    Decoder ()
+    /// @p length: the tile length, the largest frame the stream may hold.
+    explicit Decoder (std::uint32_t length)
     {
         Dav1dSettings settings;
         dav1d_default_settings(&settings);
         settings.n_threads = 1;            // the caller owns the threads; a frame comes out as it goes in
         settings.max_frame_delay = 1;
-        settings.frame_size_limit = unsigned(SIDE * SIDE);   // a stream cannot ask for a larger frame's memory
+        settings.frame_size_limit = length * length;   // a stream cannot ask for a larger frame's memory
         settings.logger.callback = nullptr;                  // a failure is thrown; nothing is printed
         const int opened = dav1d_open(&_context, &settings);
         if (opened != 0) throw std::runtime_error("AV1 tile: dav1d did not open (" + std::to_string(opened) + ")");
@@ -75,11 +75,11 @@ struct Picture {
 };
 
 /// Refuses a frame that is not what D22 writes, naming what it is.
-void check_frame (const Dav1dPicture& picture)
+void check_frame (const Dav1dPicture& picture, std::uint32_t length)
 {
     const std::string size = std::to_string(picture.p.w) + " x " + std::to_string(picture.p.h);
-    if (picture.p.w != int(SIDE) || picture.p.h != int(SIDE))
-        throw std::runtime_error("AV1 tile: a frame of " + size + " where the tile is " + std::to_string(SIDE) + " x " + std::to_string(SIDE));
+    if (picture.p.w != int(length) || picture.p.h != int(length))
+        throw std::runtime_error("AV1 tile: a frame of " + size + " where the tile length is " + std::to_string(length));
     if (picture.p.layout != DAV1D_PIXEL_LAYOUT_I420 || picture.p.bpc != BIT_DEPTH)
         throw std::runtime_error("AV1 tile: " + std::to_string(picture.p.bpc) + "-bit, dav1d pixel layout " +
                                  std::to_string(int(picture.p.layout)) + ", where 8-bit 4:2:0 is read");
@@ -89,16 +89,16 @@ void check_frame (const Dav1dPicture& picture)
                                  ") at full range (" + std::to_string(FULL_RANGE) + ") is read");
 }
 
-void convert (const Dav1dPicture& picture, const Layout& layout, std::uint8_t* out) noexcept
+void convert (const Dav1dPicture& picture, std::uint32_t length, const Layout& layout, std::uint8_t* out) noexcept
 {
-    // Pre: check_frame passed @p picture; @p out holds SIDE² pixels of @p layout.
+    // Pre: check_frame passed @p picture; @p out holds length x length pixels of @p layout.
     const auto* luma = static_cast<const std::uint8_t*>(picture.data[0]);
     const auto* blue = static_cast<const std::uint8_t*>(picture.data[1]);
     const auto* red  = static_cast<const std::uint8_t*>(picture.data[2]);
-    for (std::size_t y = 0; y < SIDE; ++y) {
+    for (std::size_t y = 0; y < length; ++y) {
         const std::uint8_t* row = luma + std::ptrdiff_t(y) * picture.stride[0];
         const std::ptrdiff_t chroma = std::ptrdiff_t(y / CHROMA_STEP) * picture.stride[1];
-        for (std::size_t x = 0; x < SIDE; ++x, out += layout.channels) {
+        for (std::size_t x = 0; x < length; ++x, out += layout.channels) {
             const std::ptrdiff_t at = chroma + std::ptrdiff_t(x / CHROMA_STEP);
             const std::array<std::uint8_t, RGB_BYTES> rgb = rgb_of_ycbcr(row[x], blue[at], red[at]);
             if (layout.channels == RGBA_BYTES) out[RGB_BYTES] = ALPHA_OPAQUE;
@@ -110,16 +110,17 @@ void convert (const Dav1dPicture& picture, const Layout& layout, std::uint8_t* o
 }
 } // namespace
 
-void decode_av1_tile (std::span<const std::uint8_t> stream, std::uint16_t plane, Iris::Format format, std::span<std::uint8_t> pixels)
+void decode_av1_tile (std::span<const std::uint8_t> stream, std::uint16_t plane, std::uint32_t length,
+                      Iris::Format format, std::span<std::uint8_t> pixels)
 {
     // Pre: none; every argument is checked here before dav1d sees the stream.
     const Layout layout = layout_of(format);
-    const std::size_t needed = SIDE * SIDE * layout.channels;
+    const std::size_t needed = std::size_t{length} * length * layout.channels;
     if (pixels.size() < needed)
         throw std::runtime_error("AV1 tile: " + std::to_string(pixels.size()) + " bytes were given for the " + std::to_string(needed) + " it decodes to");
     if (stream.empty()) throw std::runtime_error("AV1 tile: the stream is empty");
 
-    const Decoder decoder;   // declared first, so it closes after the stream and pictures that came from it
+    const Decoder decoder(length);   // declared first, so it closes after the stream and pictures that came from it
     Stream use;
     const int wrapped = dav1d_data_wrap(&use.data, stream.data(), stream.size(), [](const std::uint8_t*, void*) {}, nullptr);   // the caller keeps its bytes
     if (wrapped != 0) throw std::runtime_error("AV1 tile: dav1d did not take the stream (" + std::to_string(wrapped) + ")");
@@ -136,8 +137,8 @@ void decode_av1_tile (std::span<const std::uint8_t> stream, std::uint16_t plane,
             throw std::runtime_error("AV1 tile: plane " + std::to_string(plane) + " was asked of a stream of " + std::to_string(frames) + " frames");
         if (got != 0)
             throw std::runtime_error("AV1 tile: dav1d failed at frame " + std::to_string(frames) + " (" + std::to_string(got) + ")");
-        check_frame(decoded.picture);
-        if (frames++ == plane) return convert(decoded.picture, layout, pixels.data());
+        check_frame(decoded.picture, length);
+        if (frames++ == plane) return convert(decoded.picture, length, layout, pixels.data());
     }
 }
 } // namespace IrisSlide

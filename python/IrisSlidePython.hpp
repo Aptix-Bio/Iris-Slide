@@ -43,81 +43,70 @@ inline std::tuple<Result, SlideInfo> _get_info (const Slide& slide)
     return std::tuple<Result,SlideInfo>
         (get_slide_info(slide, info),info);
 }
+constexpr size_t RGBA_CHANNELS = 4;
 struct SlideTile {
     Buffer          data;
 };
+// RTM Api_04, Bindings_01
+/// A failed Result raised as RuntimeError with its message.
+inline void raise_if_failed (const Iris::Result& result)
+{
+    if (result.failed()) throw std::runtime_error(result.message);
+}
+inline TileReadDesc tile_read_desc (const Slide& slide, unsigned layer, unsigned tile, std::optional<std::uint16_t> z_plane)
+{
+    return {.slide = slide, .layer = layer, .tile = tile, .z_plane = z_plane.value_or(Z_PLANE_SHOWN)};
+}
+inline TileReadInfo _get_tile_read_info (const Slide& slide, unsigned layer, unsigned tile, std::optional<std::uint16_t> z_plane)
+{
+    TileReadInfo info;
+    raise_if_failed(get_tile_read_info(tile_read_desc(slide, layer, tile, z_plane), info));
+    return info;
+}
+/// The tile as a [length, length, 4] RGBA array, and what the read wrote; a tile that is not encoded
+/// (NULL_TILE) gives an empty array. The interpreter lock is released while the tile decodes.
+inline std::pair<py::array_t<uint8_t>, TileReadInfo> _read_tile (const Slide& slide, unsigned layer, unsigned tile,
+                                                                std::optional<std::uint16_t> z_plane)
+{
+    const TileReadDesc desc = tile_read_desc(slide, layer, tile, z_plane);
+    TileReadInfo info = _get_tile_read_info(slide, layer, tile, z_plane);
+    if (!info.z_planes) return {py::array_t<uint8_t>(), info};
+    auto array  = py::array_t<uint8_t>(std::vector<size_t>{info.length, info.length, RGBA_CHANNELS});
+    auto pixels = Iris::Wrap_weak_buffer_fom_data(array.mutable_data(0), array.size());
+    Iris::Result read;
+    {
+        const py::gil_scoped_release released;
+        read = read_tile(desc, pixels, info);
+    }
+    raise_if_failed(read);
+    return {array, info};
+}
 inline py::array_t<uint8_t> _read_slide_tile (const Slide& __sl, const unsigned __li, const unsigned __ti)
 {
-    auto shape  = std::vector<size_t>{TILE_PIX_LENGTH,TILE_PIX_LENGTH,4};
-    auto array  = py::array_t<uint8_t>(shape);
-    auto buffer = Iris::Wrap_weak_buffer_fom_data(array.data(0), array.size());
-    auto pixels = read_slide_tile( SlideTileReadInfo {
-        .slide                  = __sl,
-        .layerIndex             = __li,
-        .tileIndex              = __ti,
-        .optionalDestination    = buffer,
-        .desiredFormat          = Iris::FORMAT_R8G8B8A8
-    });
-    if (buffer != pixels) {
-        printf("Failed to read slide pixel values into destination buffer; buffer was insuffiently sized");
-        return py::array_t<uint8_t>();
-    }
-    return array;
+    return _read_tile(__sl, __li, __ti, std::nullopt).first;
 }
 inline py::array_t<uint8_t> _read_slide_tile_coords (const Slide& __sl, const unsigned __li, const unsigned __xi, const unsigned __yi)
 {
-    auto shape  = std::vector<size_t>{TILE_PIX_LENGTH,TILE_PIX_LENGTH,4};
-    auto array  = py::array_t<uint8_t>(shape);
-    auto buffer = Iris::Wrap_weak_buffer_fom_data(array.data(0), array.size());
-    auto extent = __sl->get_slide_info().extent;
-    if (__li >= extent.layers.size()) { printf
-        ("read_slide_tile error: layer index (%u) out of bounds", __li);
-        return array;
-    }
-    auto& layer = extent.layers[__li];
-    if (__xi >= layer.xTiles || __yi >= layer.yTiles) {printf
-        ("read_slide_tile error: tile index (%u, %u) out of layer bounds (%u,%u)",
-         __xi, __yi, layer.xTiles, layer.yTiles);
-        return array;
-    }
-    
-    auto __ti = __yi * layer.xTiles + __xi;
-    auto pixels = read_slide_tile( SlideTileReadInfo {
-        .slide                  = __sl,
-        .layerIndex             = __li,
-        .tileIndex              = __ti,
-        .optionalDestination    = buffer,
-        .desiredFormat          = Iris::FORMAT_R8G8B8A8
-    });
-    if (buffer != pixels) {
-        printf("Failed to read slide pixel values into destination buffer; buffer was insuffiently sized");
-        return py::array_t<uint8_t>();
-    }
-    return array;
+    const auto extent = __sl->get_slide_info().extent;
+    if (__li >= extent.layers.size()) throw std::runtime_error
+        ("layer " + std::to_string(__li) + " is outside the slide's " + std::to_string(extent.layers.size()) + " layers");
+    const auto& layer = extent.layers[__li];
+    if (__xi >= layer.xTiles || __yi >= layer.yTiles) throw std::runtime_error
+        ("tile (" + std::to_string(__xi) + ", " + std::to_string(__yi) + ") is outside layer " + std::to_string(__li) + "'s " +
+         std::to_string(layer.xTiles) + " x " + std::to_string(layer.yTiles) + " tiles");
+    return _read_slide_tile(__sl, __li, __yi * layer.xTiles + __xi);
 }
+/// The tile's red, green and blue as a [3, length, length] array.
 inline py::array_t<uint8_t> _read_slide_tile_channels (const Slide& __sl, const unsigned __li, const unsigned __ti)
 {
-    auto buffer = read_slide_tile( SlideTileReadInfo {
-        .slide          = __sl,
-        .layerIndex     = __li,
-        .tileIndex      = __ti,
-        .desiredFormat  = FORMAT_R8G8B8A8
-    });
-    if (!buffer) return py::array_t<uint8_t>();
-    std::vector<size_t> array_shape {3,TILE_PIX_LENGTH,TILE_PIX_LENGTH};
-    auto array = py::array_t<uint8_t>(array_shape);
-    auto ptr_0 = const_cast<BYTE*>(array.data(0));
-    auto ptr_1 = const_cast<BYTE*>(array.data(1));
-    auto ptr_2 = const_cast<BYTE*>(array.data(2));
-    auto src   = static_cast<uint32_t*>(buffer->data());
-    // TODO: SIMD INSTRUCTIONS
-    int compiler_warning_reminder_add_simd = 0;
-    for (int p_i = 0; p_i < TILE_PIX_AREA; ++p_i) {
-        uint32_t val    = src[p_i];
-        ptr_0[p_i]      = (val>> 0) & 0xFF;
-        ptr_1[p_i]      = (val>> 8) & 0xFF;
-        ptr_2[p_i]      = (val>>16) & 0xFF;
-    }
+    const auto [rgba, info] = _read_tile(__sl, __li, __ti, std::nullopt);
+    if (!info.z_planes) return rgba;
+    constexpr size_t COLOURS = RGBA_CHANNELS - 1;
+    auto array = py::array_t<uint8_t>(std::vector<size_t>{COLOURS, info.length, info.length});
+    const uint8_t* from = rgba.data(0);
+    const size_t pixels = size_t(info.length) * info.length;
+    for (size_t c = 0; c < COLOURS; ++c)
+        for (size_t i = 0; i < pixels; ++i) array.mutable_data(0)[c * pixels + i] = from[i * RGBA_CHANNELS + c];
     return array;
 }
 inline std::tuple<Result,AssociatedImageInfo> _get_associated_image_info (const Slide& __sl, const std::string& label)
@@ -357,6 +346,17 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .def_readonly("source_format",      &AssociatedImageInfo::sourceFormat);
 //        .def_readonly("orientation",        &AssociatedImageInfo::orientation);
     
+    py::class_<TileReadInfo>                                (m, "TileReadInfo")
+        .def_readonly("length",             &TileReadInfo::length,       "The tile length: pixels across and down")
+        .def_readonly("bytes",              &TileReadInfo::bytes,        "The bytes of the pixels; 0 for a tile that is not encoded")
+        .def_readonly("format",             &TileReadInfo::format,       "The pixels' layout")
+        .def_readonly("encoding",           &TileReadInfo::encoding,     "The tile byte-stream's encoding")
+        .def_readonly("z_plane",            &TileReadInfo::z_plane,      "The focal plane read")
+        .def_readonly("z_planes",           &TileReadInfo::z_planes,     "The focal planes the tile carries; 0 for a tile that is not encoded")
+        .def_readonly("scale",              &TileReadInfo::scale,        "The layer's scale; layer 0's is the base")
+        .def_readonly("global_index",       &TileReadInfo::global_index, "The global tile index")
+        .doc() = "What a read of one tile wrote";
+
     py::class_<IrisSlide::Context_t,  IrisSlide::Context> (m, "Context")
         .doc() = "Iris Slide Context helper class used for access to GPU encoding and decoding methods. Use of a context is most beneficial when encoding or decoding multiple files as it can optimize and orchistrate an encoding queue.";
     
@@ -369,8 +369,18 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
              py::arg("layer_index") = 0,
              py::arg("x_tile_index")= 0,
              py::arg("y_tile_index")= 0)
+        .def("read_tile",                   &_read_tile,
+             "Decode one tile: its [length, length, 4] RGBA array and what the read wrote (TileReadInfo). z_plane names the focal plane, in Z order from 0; left out, the plane Iris-Slide shows. A tile that is not encoded gives an empty array and z_planes 0. Raises RuntimeError when the tile cannot be read.",
+             py::arg("layer") = 0,
+             py::arg("tile") = 0,
+             py::arg("z_plane") = py::none())
+        .def("get_tile_read_info",          &_get_tile_read_info,
+             "What read_tile would write, with nothing decoded",
+             py::arg("layer") = 0,
+             py::arg("tile") = 0,
+             py::arg("z_plane") = py::none())
         .def("read_slide_tile_channels",    &_read_slide_tile_channels,
-             "Returns slide tile pixel data in the form of a [4,256,256] numpy array with each major",
+             "The tile's red, green and blue as a [3, length, length] numpy array, length the slide's tile length",
              py::arg("layer_index") = 0,
              py::arg("tile_index")  = 0)
         .def("get_associated_image_info",   &_get_associated_image_info,

@@ -5,6 +5,7 @@
 //  Created by Ryan Landvater on 1/9/24.
 //
 #include <assert.h>
+#include <concepts>
 #include "IrisSlidePriv.hpp"
 
 namespace IrisSlide {
@@ -94,6 +95,39 @@ Buffer read_slide_tile(const SlideTileReadInfo &info) noexcept
                     << "]: " << e.what() << "\n";
         return NULL;
     }   return NULL;
+}
+// RTM Api_04
+/// The tile reads' boundary: @p read's failure as a Result, IFE's own kept (ARCHITECTURE D12), any
+/// other as TILE_UNREADABLE naming the tile.
+template <std::invocable<const Slide_t&> Read>
+static Result tile_boundary(const TileReadDesc& desc, Read&& read) noexcept
+{
+    const auto unreadable = [&desc](const std::string& why) {
+        return codec_failure(SlideError::TILE_UNREADABLE, "layer " + std::to_string(desc.layer) + ", tile " +
+                             std::to_string(desc.tile) + " was not read: " + why);
+    };
+    try {
+        if (!desc.slide) return unreadable("no slide was given");
+        read(*desc.slide);
+        return Iris::Result::success();
+    } catch (const ResultFailure& failure) {
+        return failure.result();
+    } catch (const std::exception& e) {
+        return unreadable(e.what());
+    } catch (...) {
+        return unreadable("an exception of an unknown type");
+    }
+}
+Result get_tile_read_info(const TileReadDesc& desc, TileReadInfo& info) noexcept
+{
+    return tile_boundary(desc, [&desc, &info](const Slide_t& slide) { info = slide.tile_read_info(desc); });
+}
+Result read_tile(const TileReadDesc& desc, Buffer& pixels, TileReadInfo& info) noexcept
+{
+    return tile_boundary(desc, [&desc, &pixels, &info](const Slide_t& slide) {
+        info = slide.tile_read_info(desc);
+        slide.read_tile(desc, info, pixels);
+    });
 }
 Result get_associated_image_info(const Slide &slide, AssociatedImageInfo &info) noexcept
 {
@@ -191,55 +225,66 @@ Buffer Slide_t::get_slide_tile_entry(uint32_t layer, uint32_t tile_indx) const
     throw_if_failed(_parser.tile(layer, tile_indx, stream));
     return Iris::Copy_strong_buffer_from_data(stream.data(), stream.size());
 }
+// RTM Api_04, Decode_08
+TileReadInfo Slide_t::tile_read_info(const TileReadDesc& desc) const
+{
+    const auto& table = _abstraction->tileTable;
+    if (table.tileLength > TILE_LENGTH_MAX) throw std::runtime_error
+        ("the file's tile length is " + std::to_string(table.tileLength) + " pixels; at most " +
+         std::to_string(TILE_LENGTH_MAX) + " is read");
+    uint16_t planes = 0;   // refuses a layer or tile the slide does not have, as IFE's own failure
+    throw_if_failed(_parser.tile_planes(desc.layer, desc.tile, planes));
+    const size_t channels = bytes_per_pixel(desc.format);
+    if (!channels) throw std::runtime_error
+        ("pixel format " + std::to_string(int(desc.format)) + " is not 8-bit RGB, BGR, RGBA or BGRA");
+    const uint16_t plane = desc.z_plane == Z_PLANE_SHOWN ? shown_plane(planes) : desc.z_plane;
+    if (planes && plane >= planes) throw std::runtime_error
+        ("focal plane " + std::to_string(plane) + " was asked of a tile that carries " + std::to_string(planes));
+    uint64_t global_index = desc.tile;   // IFE's global tile indexing: the tiles of every layer before this one
+    for (uint32_t layer = 0; layer < desc.layer; ++layer)
+        global_index += uint64_t(table.extent.layers[layer].xTiles) * table.extent.layers[layer].yTiles;
+    return {
+        .length         = table.tileLength,
+        .bytes          = planes ? size_t(table.tileLength) * table.tileLength * channels : 0,
+        .format         = desc.format,
+        .encoding       = table.encoding,
+        .z_plane        = plane,
+        .z_planes       = planes,
+        .scale          = table.extent.layers[desc.layer].scale,
+        .global_index   = global_index,
+    };
+}
+void Slide_t::read_tile(const TileReadDesc& desc, const TileReadInfo& info, Buffer& pixels) const
+{
+    if (!info.z_planes) { pixels = nullptr; return; }   // NULL_TILE: the tile is not encoded
+    if (pixels && pixels->capacity() < info.bytes) throw std::runtime_error
+        ("a buffer of " + std::to_string(pixels->capacity()) + " bytes was given for the " +
+         std::to_string(info.bytes) + " the tile decodes to");
+    if (!pixels) pixels = Iris::Create_strong_buffer(info.bytes);
+    std::span<const Iris::BYTE> stream;
+    throw_if_failed(_parser.tile(desc.layer, desc.tile, stream));
+    const Buffer decoded = _context->decompress_tile({
+        .compressed             = Iris::Wrap_weak_buffer_fom_data (stream.data(), stream.size()),
+        .optionalDestination    = pixels,
+        .desiredFormat          = info.format,
+        .encoding               = info.encoding,
+        .plane                  = info.z_plane,
+        .length                 = info.length,
+    });
+    if (decoded != pixels) throw std::runtime_error("the decoder wrote to another buffer than the one given");
+}
 Buffer Slide_t::read_slide_tile(const SlideTileReadInfo &info) const
 {
-    std::span<const Iris::BYTE> stream;
-    throw_if_failed(_parser.tile(info.layerIndex, info.tileIndex, stream));
-    if (stream.empty()) throw std::runtime_error
+    const TileReadDesc desc {.slide = info.slide, .layer = info.layerIndex, .tile = info.tileIndex, .format = info.desiredFormat};
+    const TileReadInfo read = tile_read_info(desc);
+    if (!read.z_planes) throw std::runtime_error
         ("no tile at layer " + std::to_string(info.layerIndex) +
          ", tile " + std::to_string(info.tileIndex) + " (NULL_TILE)");
-    Buffer src      = Iris::Wrap_weak_buffer_fom_data (stream.data(), stream.size());
-    
-    // Initialize the write destination
-    Buffer dst_buffer   = nullptr;
-    size_t dst_size     = 0;
-    switch (info.desiredFormat) {
-        case FORMAT_UNDEFINED: throw std::runtime_error
-            ("desired format in SLideTileReadInfo is undefined");
-        case Iris::FORMAT_B8G8R8:
-        case Iris::FORMAT_R8G8B8:
-            dst_size = TILE_PIX_AREA * 3;
-            break;
-        case Iris::FORMAT_B8G8R8A8:
-        case Iris::FORMAT_R8G8B8A8:
-            dst_size = TILE_PIX_AREA * 4;
-            break;
-    } if (!dst_size) throw std::runtime_error
-        ("invalid desired slide format in SlideTileReadInfo");
-    
-    // Check to see if there is a destination provided to write into, and if that
-    // destination buffer is sufficiently large to hold the unpacked data.
-    if (info.optionalDestination && info.optionalDestination->capacity() >= dst_size)
-            dst_buffer = info.optionalDestination;
-    else    dst_buffer = Iris::Create_strong_buffer(dst_size);
-    
-    // RTM Decode_09: a Z-stacked tile is read at the plane shown when none is named (D28).
-    const bool is_av1 = _abstraction->tileTable.encoding == TILE_ENCODING_AV1;   // alone carries a Z-stack (D9)
-    uint16_t planes = 1;
-    if (is_av1) throw_if_failed(_parser.tile_planes(info.layerIndex, info.tileIndex, planes));
-
-    // Return the decompressed file structure
-    dst_buffer = _context->decompress_tile({
-        .compressed             = src,
-        .optionalDestination    = dst_buffer,
-        .desiredFormat          = info.desiredFormat,
-        .encoding               = _abstraction->tileTable.encoding,
-        .plane                  = shown_plane(planes),
-    });
-    if (!dst_buffer) throw std::runtime_error
-        ("Failed to decompress slide tile");
-    
-    return dst_buffer;
+    // This call's destination is used when it is large enough and replaced by a new buffer otherwise.
+    const bool is_large_enough = info.optionalDestination && info.optionalDestination->capacity() >= read.bytes;
+    Buffer pixels = is_large_enough ? info.optionalDestination : nullptr;
+    read_tile(desc, read, pixels);
+    return pixels;
 }
 AssociatedImageInfo Slide_t::get_assoc_image_info (const std::string &image_label) const
 {
@@ -266,21 +311,9 @@ Buffer Slide_t::read_assc_image (const AssociatedImageReadInfo &info) const
     
     // Initialize the write destination
     Buffer dst_buffer   = nullptr;
-    size_t image_pixels = image.width * image.height;
-    size_t dst_size     = 0;
-    switch (info.desiredFormat) {
-        case FORMAT_UNDEFINED: throw std::runtime_error
-            ("desired format in SLideTileReadInfo is undefined");
-        case Iris::FORMAT_B8G8R8:
-        case Iris::FORMAT_R8G8B8:
-            dst_size = image_pixels * 3; // 3 bytes per pixel format
-            break;
-        case Iris::FORMAT_B8G8R8A8:
-        case Iris::FORMAT_R8G8B8A8:
-            dst_size = image_pixels * 4; // 4 bytes per pixel format
-            break;
-    } if (!dst_size) throw std::runtime_error
-        ("invalid desired slide format in SlideTileReadInfo");
+    const size_t dst_size = size_t(image.width) * image.height * bytes_per_pixel(info.desiredFormat);
+    if (!dst_size) throw std::runtime_error
+        ("pixel format " + std::to_string(int(info.desiredFormat)) + " is not 8-bit RGB, BGR, RGBA or BGRA");
     
     // Check to see if there is a destination provided to write into, and if that
     // destination buffer is sufficiently large to hold the unpacked data.

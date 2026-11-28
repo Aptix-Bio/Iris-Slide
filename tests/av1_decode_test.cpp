@@ -5,15 +5,12 @@
 // (dav1d_support.hpp), converted here by the formula in exact ratios.
 #include <algorithm>
 #include <array>
-#include <memory>
 #include <cmath>
 #include <cstdint>
 #include <span>
 #include <string>
 #include <vector>
 
-#include <aom/aom_encoder.h>
-#include <aom/aomcx.h>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_exception.hpp>
@@ -21,6 +18,7 @@
 
 #include "IrisSlideAv1Decode.hpp"
 #include "IrisSlideAv1Tiles.hpp"
+#include "aom_support.hpp"
 #include "dav1d_support.hpp"
 
 using Catch::Matchers::ContainsSubstring;
@@ -55,7 +53,7 @@ std::vector<std::uint8_t> stream_of(std::uint16_t planes)
 std::vector<std::uint8_t> decoded(std::span<const std::uint8_t> stream, std::uint16_t plane, Iris::Format format, std::size_t channels)
 {
     std::vector<std::uint8_t> out(SIDE * SIDE * channels);
-    IrisSlide::decode_av1_tile(stream, plane, format, out);
+    IrisSlide::decode_av1_tile(stream, plane, IrisSlide::RECUT_TILE, format, out);
     return out;
 }
 /// floor(@p n / @p d + 1/2) for d > 0: the exact quotient rounded half up.
@@ -73,45 +71,8 @@ std::array<std::uint8_t, RGB> exact(int y, int cb, int cr)
     return {byte_of(y + half_up(701 * (cr - 128), 500)), byte_of(y + half_up(-CB_GREEN * (cb - 128) - CR_GREEN * (cr - 128), GREEN)),
             byte_of(y + half_up(443 * (cb - 128), 250))};
 }
-/// A stream Iris-Slide's encoder does not write, and what its refusal names.
-struct Foreign {
-    const char*                  what;
-    unsigned                     side;
-    aom_img_fmt_t                layout;
-    unsigned                     profile;   // AV1 specification 6.4.1: 0 is Main (4:2:0), 1 is High (4:4:4)
-    aom_matrix_coefficients_t    matrix;
-    aom_color_range_t            range;
-    const char*                  named;
-};
-/// One grey key frame of @p foreign, by libaom.
-std::vector<std::uint8_t> foreign_stream(const Foreign& foreign)
-{
-    constexpr unsigned ALIGNMENT = 16;
-    aom_codec_enc_cfg_t config;
-    REQUIRE(aom_codec_enc_config_default(aom_codec_av1_cx(), &config, AOM_USAGE_GOOD_QUALITY) == AOM_CODEC_OK);
-    config.g_w = config.g_h = foreign.side;
-    config.g_profile = foreign.profile;
-    config.g_lag_in_frames = 0;
-    aom_codec_ctx_t codec {};
-    REQUIRE(aom_codec_enc_init(&codec, aom_codec_av1_cx(), &config, 0) == AOM_CODEC_OK);
-    const std::unique_ptr<aom_codec_ctx_t, decltype(&aom_codec_destroy)> owned(&codec, &aom_codec_destroy);
-    REQUIRE(aom_codec_control(&codec, AV1E_SET_MATRIX_COEFFICIENTS, int(foreign.matrix)) == AOM_CODEC_OK);
-    REQUIRE(aom_codec_control(&codec, AV1E_SET_COLOR_RANGE, int(foreign.range)) == AOM_CODEC_OK);
-    const std::unique_ptr<aom_image_t, decltype(&aom_img_free)> image(aom_img_alloc(nullptr, foreign.layout, foreign.side, foreign.side, ALIGNMENT), &aom_img_free);
-    REQUIRE(image);
-    std::fill_n(image->img_data, image->sz, std::uint8_t{128});
-    image->mc = foreign.matrix;
-    image->range = foreign.range;
-    REQUIRE(aom_codec_encode(&codec, image.get(), 0, 1, AOM_EFLAG_FORCE_KF) == AOM_CODEC_OK);
-    std::vector<std::uint8_t> out;
-    aom_codec_iter_t at = nullptr;
-    for (const aom_codec_cx_pkt_t* packet = aom_codec_get_cx_data(&codec, &at); packet; packet = aom_codec_get_cx_data(&codec, &at)) {
-        const auto* bytes = static_cast<const std::uint8_t*>(packet->data.frame.buf);
-        out.insert(out.end(), bytes, bytes + packet->data.frame.sz);
-    }
-    REQUIRE_FALSE(out.empty());
-    return out;
-}
+using aom_test::Foreign;
+using aom_test::foreign_stream;
 } // namespace
 
 TEST_CASE("An AV1 tile of another size, chroma or colour is refused, naming what it is", "[Decode_09]")
@@ -125,7 +86,7 @@ TEST_CASE("An AV1 tile of another size, chroma or colour is refused, naming what
     INFO(foreign.what);
     const auto stream = foreign_stream(foreign);
     std::vector<std::uint8_t> out(SIDE * SIDE * RGB);
-    CHECK_THROWS_MATCHES(IrisSlide::decode_av1_tile(stream, 0, Iris::FORMAT_R8G8B8, out), std::runtime_error,
+    CHECK_THROWS_MATCHES(IrisSlide::decode_av1_tile(stream, 0, IrisSlide::RECUT_TILE, Iris::FORMAT_R8G8B8, out), std::runtime_error,
                          MessageMatches(ContainsSubstring(foreign.named)));
 }
 
@@ -186,7 +147,7 @@ TEST_CASE("An AV1 tile the decode cannot give whole is refused, naming what diff
     const auto stream = stream_of(2);
     std::vector<std::uint8_t> out(SIDE * SIDE * RGB);
     const auto decode = [&out](std::span<const std::uint8_t> bytes, std::uint16_t plane) {
-        IrisSlide::decode_av1_tile(bytes, plane, Iris::FORMAT_R8G8B8, out);
+        IrisSlide::decode_av1_tile(bytes, plane, IrisSlide::RECUT_TILE, Iris::FORMAT_R8G8B8, out);
     };
     CHECK_THROWS_MATCHES(decode(stream, 2), std::runtime_error, MessageMatches(ContainsSubstring("plane 2") && ContainsSubstring("2 frames")));
     CHECK_THROWS_MATCHES(decode(std::span(stream).first(stream.size() / 8), 0), std::runtime_error, MessageMatches(ContainsSubstring("AV1")));
@@ -194,7 +155,7 @@ TEST_CASE("An AV1 tile the decode cannot give whole is refused, naming what diff
     const std::vector<std::uint8_t> noise(1024, 0xA5);
     CHECK_THROWS_MATCHES(decode(noise, 0), std::runtime_error, MessageMatches(ContainsSubstring("AV1")));
     std::vector<std::uint8_t> small(out.size() - 1);
-    CHECK_THROWS_MATCHES(IrisSlide::decode_av1_tile(stream, 0, Iris::FORMAT_R8G8B8, small), std::runtime_error,
+    CHECK_THROWS_MATCHES(IrisSlide::decode_av1_tile(stream, 0, IrisSlide::RECUT_TILE, Iris::FORMAT_R8G8B8, small), std::runtime_error,
                          MessageMatches(ContainsSubstring(std::to_string(small.size())) && ContainsSubstring(std::to_string(out.size()))));
 }
 
@@ -206,7 +167,7 @@ TEST_CASE("An AV1 tile cut short or with a byte flipped, sampled along the strea
     std::size_t decodes = 0, refusals = 0;
     const auto attempt = [&out, &decodes, &refusals](std::span<const std::uint8_t> bytes) {
         try {
-            IrisSlide::decode_av1_tile(bytes, 1, Iris::FORMAT_R8G8B8, out);
+            IrisSlide::decode_av1_tile(bytes, 1, IrisSlide::RECUT_TILE, Iris::FORMAT_R8G8B8, out);
             ++decodes;
         } catch (const std::runtime_error&) {
             ++refusals;

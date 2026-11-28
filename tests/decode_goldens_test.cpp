@@ -53,6 +53,7 @@
 #include "IrisSlideAv1Tiles.hpp"
 #include "IrisSlideCore.hpp"
 #include "IrisSlideSource.hpp"
+#include "IrisSlideTiles.hpp"
 #include "dav1d_support.hpp"
 #include "decode_goldens_pins.hpp"
 #include "encoder_test_support.hpp"
@@ -344,6 +345,13 @@ void check_layer(const Golden& golden, const IrisSlide::Slide& slide,
     const auto& top = table.extent.layers.back();
     const auto& extent = table.extent.layers[layer];
     const std::uint32_t tiles = extent.xTiles * extent.yTiles;
+    // RTM Api_04: IFE's global tile index counts the tiles of every layer before this one.
+    std::uint64_t base = 0;
+    for (std::size_t below = 0; below < layer; ++below) base += std::uint64_t{table.extent.layers[below].xTiles} * table.extent.layers[below].yTiles;
+    IrisSlide::TileReadInfo last;
+    REQUIRE(IrisSlide::get_tile_read_info({.slide = slide, .layer = std::uint32_t(layer), .tile = tiles - 1}, last).succeeded());
+    CHECK(last.global_index == base + tiles - 1);
+    CHECK(last.scale == extent.scale);
     LayerHash hash;
     std::vector<DecodedTile> decoded;
     for (std::uint32_t t = 0; t < tiles; ++t) decoded.push_back(decoded_tile(golden, slide, parser, std::uint32_t(layer), t, hash));

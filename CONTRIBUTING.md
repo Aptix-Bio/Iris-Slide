@@ -37,7 +37,7 @@ file, and each of its findings names the rule it applies.
 
 ## The public boundary
 
-- **A boundary returns `Iris::Result`.** The boundaries are the public API in `IrisSlideCore.hpp`,
+- **A boundary returns `Iris::Result`.** The boundaries are the public API in `IrisSlideCore.hpp` and `IrisSlideTiles.hpp`,
   each thread's entry, and the Python and JavaScript bindings. Inside, a failure is thrown where
   it happens and RAII unwinds it; the boundary catches by type and returns a `Result` carrying
   `Iris::Domain::IRIS_SLIDE`, an `IrisSlide::SlideError` code, the offending value, the vendor's

@@ -171,6 +171,7 @@ set (
 )
 set (
     IrisSlideInclude
+    ${PROJECT_SOURCE_DIR}/include
     ${SLIDE_SOURCE_DIR}
     ${irisheaders_SOURCE_DIR}/priv
 )
@@ -194,6 +195,9 @@ add_library(
     ${IrisSlideSources}
 )
 iris_slide_compile_settings(IrisSlideLib)
+# RTM Api_04: Iris-Slide's own public headers, installed beside Iris-Headers'.
+target_sources(IrisSlideLib PUBLIC FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/include
+               FILES ${PROJECT_SOURCE_DIR}/include/IrisSlideTiles.hpp)
 set_target_properties(
     IrisSlideLib 
     PROPERTIES CXX_VISIBILITY_PRESET hidden

@@ -30,6 +30,10 @@ public:
     const Iris::File::Abstraction::File& abstraction          () const;
     // Get the compressed slide tile entry
     Buffer              get_slide_tile_entry    (uint32_t layer, uint32_t tile_indx) const;
+    // What a read of the tile writes, nothing decoded (RTM Api_04)
+    TileReadInfo        tile_read_info          (const TileReadDesc&) const;
+    // Decode the tile into pixels, the caller's buffer or a new one, as info (tile_read_info's) says
+    void                read_tile               (const TileReadDesc&, const TileReadInfo& info, Buffer& pixels) const;
     // Read the slide tile entry to return a decompressed tile
     Buffer              read_slide_tile         (const SlideTileReadInfo&) const;
     // Get information about an associated image

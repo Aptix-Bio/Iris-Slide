@@ -23,14 +23,13 @@ namespace IrisSlide {
 /// a better choice (the plane measured sharpest) changes no caller (decided 2026-11-28).
 constexpr std::uint16_t shown_plane (std::uint16_t planes) noexcept { return planes / 2; }
 
-/// Focal plane @p plane (Z order, the stream's frame order) of the AV1 tile @p stream, written to
-/// @p pixels as RECUT_TILE² pixels of @p format (256: the file's TILE_LENGTH is not read yet,
-/// ARCHITECTURE E3, as for JPEG). The frames before it are decoded, since they
+/// Focal plane @p plane (Z order, the stream's frame order) of the AV1 tile @p stream, whose tile
+/// length is @p length, written to @p pixels as length x length pixels of @p format. The frames before it are decoded, since they
 /// predict it, and those after it are not. Each chroma sample covers its 2 × 2 pixels. Throws
 /// std::runtime_error naming the value for an empty stream, one dav1d refuses, a frame that is not
-/// RECUT_TILE square, 8-bit 4:2:0 and BT.601 at full range (D22), fewer frames than @p plane needs,
+/// @p length square, 8-bit 4:2:0 and BT.601 at full range (D22), fewer frames than @p plane needs,
 /// a format that is not one of the four 8-bit layouts, or @p pixels too small.
-void decode_av1_tile (std::span<const std::uint8_t> stream, std::uint16_t plane, Iris::Format format,
+void decode_av1_tile (std::span<const std::uint8_t> stream, std::uint16_t plane, std::uint32_t length, Iris::Format format,
                       std::span<std::uint8_t> pixels);
 
 /// One pixel's R, G and B from 8-bit Y, Cb and Cr by ITU-T T.871 (BT.601 at full range), the exact

@@ -16,6 +16,7 @@ Metadata = _slide_module.Metadata
 MetadataType = _slide_module.MetadataType
 Slide = _slide_module.Slide
 SlideInfo = _slide_module.SlideInfo
+TileReadInfo = _slide_module.TileReadInfo
 get_codec_version = _slide_module.get_codec_version
 open_slide = _slide_module.open_slide
 validate_slide_path = _slide_module.validate_slide_path
@@ -30,6 +31,7 @@ __all__ = [
     'MetadataType',
     'Slide',
     'SlideInfo',
+    'TileReadInfo',
     'get_codec_version',
     'open_slide',
     'validate_slide_path'

@@ -52,20 +52,6 @@ inline Quality CHECK_QUALITY_BOUNDS (Quality quality)
         return 100;
     } return quality;
 }
-inline int BITS_PER_PIXEL (Format format)
-{
-    switch (format) {
-        case Iris::FORMAT_UNDEFINED:
-        std::cerr << "Undefined format provided. Returning 0 bpp\n";
-            return 0;
-        case Iris::FORMAT_B8G8R8:
-        case Iris::FORMAT_R8G8B8:       return 3;
-        case Iris::FORMAT_B8G8R8A8:
-        case Iris::FORMAT_R8G8B8A8:     return 4;
-    }
-    std::cerr << "Invalid format provided. Returning 0 bpp\n";
-    return 0;
-}
 inline int BIT_DEPTH (Format format)
 {
     switch (format) {
@@ -425,7 +411,7 @@ inline Buffer DECOMPRESS_JPEG (const Buffer &compressed,
                                uint32_t width,
                                uint32_t height)
 {
-    const size_t buffer_size = size_t(width) * height * BITS_PER_PIXEL(desired_format);
+    const size_t buffer_size = size_t(width) * height * bytes_per_pixel(desired_format);
     if (!buffer_size) throw std::runtime_error
         ("DECOMPRESS_JPEG failed due to undefined destination pixel format " + std::to_string(int(desired_format)));
     if (!dst_buffer || buffer_size > dst_buffer->capacity())
@@ -442,12 +428,13 @@ inline Buffer DECOMPRESS_JPEG (const Buffer &compressed,
 inline Buffer DECOMPRESS_AV1 (const Buffer &compressed,
                               Buffer dst_buffer,
                               Format desired_format,
-                              uint16_t plane)
+                              uint16_t plane,
+                              uint32_t length)
 {
-    const size_t buffer_size = size_t(TILE_PIX_AREA) * BITS_PER_PIXEL(desired_format);
+    const size_t buffer_size = size_t(length) * length * bytes_per_pixel(desired_format);
     if (!dst_buffer || buffer_size > dst_buffer->capacity())
         dst_buffer = Create_strong_buffer(buffer_size);
-    decode_av1_tile({static_cast<const std::uint8_t*>(compressed->data()), compressed->size()}, plane, desired_format,
+    decode_av1_tile({static_cast<const std::uint8_t*>(compressed->data()), compressed->size()}, plane, length, desired_format,
                     {static_cast<std::uint8_t*>(dst_buffer->data()), buffer_size});
     dst_buffer->set_size(buffer_size);
     return dst_buffer;
@@ -479,7 +466,7 @@ inline Buffer COMPRESS_AVIF_CPU (const Buffer &src_buffer,
         rgb.format      = CONVERT_TO_AVIF_RGBFORMAT(format);
         rgb.maxThreads  = 1;
         rgb.pixels      = (uint8_t*)src_buffer->data();
-        rgb.rowBytes    = width * BITS_PER_PIXEL(format);
+        rgb.rowBytes    = width * bytes_per_pixel(format);
         
         auto result = avifImageRGBToYUV(image, &rgb);
         if (result != AVIF_RESULT_OK) throw std::runtime_error
@@ -529,7 +516,7 @@ inline Buffer DECOMPRESS_AVIF_CPU (const Buffer &compressed,
 {
     auto&           src_buffer  = compressed;
     avifDecoder*    decoder     = NULL;
-    size_t          buffer_size = width*height*BITS_PER_PIXEL(desired_format);
+    size_t          buffer_size = width*height*bytes_per_pixel(desired_format);
     
     // Reallocate buffer if insufficient space provided
     if (!dst_buffer || dst_buffer->size() < buffer_size)
@@ -538,7 +525,7 @@ inline Buffer DECOMPRESS_AVIF_CPU (const Buffer &compressed,
     try {
         avifRGBImage rgb    = AVIF_RGB_BLANK_IMAGE;
         rgb.format          = CONVERT_TO_AVIF_RGBFORMAT(desired_format);
-        rgb.rowBytes        = width * BITS_PER_PIXEL(desired_format);
+        rgb.rowBytes        = width * bytes_per_pixel(desired_format);
         rgb.depth           = BIT_DEPTH(desired_format);
         rgb.pixels          = (uint8_t*)dst_buffer->data();
         
@@ -624,13 +611,14 @@ Buffer Context_t::decompress_tile(const DecompressTileInfo &info) const
             return DECOMPRESS_JPEG      (info.compressed,
                                          info.optionalDestination,
                                          info.desiredFormat,
-                                         TILE_PIX_LENGTH,
-                                         TILE_PIX_LENGTH);
+                                         info.length,
+                                         info.length);
         case TILE_ENCODING_AV1:
             return DECOMPRESS_AV1       (info.compressed,
                                          info.optionalDestination,
                                          info.desiredFormat,
-                                         info.plane);
+                                         info.plane,
+                                         info.length);
         case TILE_ENCODING_UASTC:
         case TILE_ENCODING_XUASTC: throw std::runtime_error
             (unbuilt_tiles_refused("decompress_tile refused", unbuilt_tile_encoding(info.encoding)));

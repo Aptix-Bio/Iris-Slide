@@ -312,7 +312,7 @@ print(progress.state, progress.file, progress.error)
 
 ### Encoding Options Reference
 
-**Tile encodings:** JPEG and AV1 (BT.601 at full range, 8-bit 4:2:0) are encoded and decoded; a Z-stacked tile is read at its middle focal plane. The UASTC and XUASTC tile encodings are neither encoded nor decoded; reading a slide whose tiles declare one fails with an error naming the encoding.
+**Tile encodings:** JPEG and AV1 (BT.601 at full range, 8-bit 4:2:0) are encoded and decoded; a Z-stacked tile is read at its middle focal plane unless `read_tile(layer, tile, z_plane)` names another. `read_tile` also returns a `TileReadInfo` (tile length, focal plane and their count, layer scale, global tile index), and raises `RuntimeError` when a tile cannot be read, as `read_slide_tile` now does. The UASTC and XUASTC tile encodings are neither encoded nor decoded; reading a slide whose tiles declare one fails with an error naming the encoding.
 
 **Identity:** from the DICOM source only the pixel spacing, magnification, ICC profile and, for a Z-stack, the focal-plane spacing (DistanceBetweenFocalPlanes, written as MICRONS_PLANE) are carried. The caller's `i2s_attributes` (with `i2s_version`, `major << 8 | minor`) are the slide's only attributes.
 
@@ -320,7 +320,7 @@ print(progress.state, progress.file, progress.error)
 
 ### Channel-Separated Data with PyTorch
 
-Iris provides `read_slide_tile_channels` which returns data in `[4,256,256]` format with separate channel arrays, useful for advanced image processing:
+Iris provides `read_slide_tile_channels` which returns data in `[3, length, length]` format, `length` the slide's tile length, with separate channel arrays, useful for advanced image processing:
 
 ```python
 import numpy as np
