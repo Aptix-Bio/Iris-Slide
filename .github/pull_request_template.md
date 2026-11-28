@@ -102,7 +102,7 @@ surface; and, for a coordinated change, each sibling pull request and the order 
 - [ ] **ClinicalIntegrity** — decode, colour, tile geometry and identity changes listed under Clinical impact
 - [ ] **AgentDisclosure** — AI authorship disclosed and specific
 - [ ] **SlideLayoutThroughIfe** — blocks written with IFE's Builder and read with its Parser or generated readers
-- [ ] **SlideBindingParity** — a public call added to `IrisSlideCore.hpp` gains its Python binding and stub, and its JavaScript binding where exposed
+- [ ] **SlideBindingParity** — a public call added to a public header (`IrisSlideCore.hpp`, `IrisSlideTiles.hpp`) gains its Python binding and stub, and its JavaScript binding where exposed
 - [ ] **SlideErrorDomain** — a public `Result` carries `IRIS_SLIDE` and a `SlideError`; an IFE failure keeps IFE's
 - [ ] **SlideLicensedCodecBoundary** — the licensed codec reached only through its run-time load interface
 - [ ] **DependenciesThroughVcpkg** — every dependency from `vcpkg.json`, pinned
