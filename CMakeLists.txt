@@ -355,6 +355,13 @@ if(IRIS_BUILD_PYTHON)
         enable_testing()
         add_test(NAME python_encoder
                  COMMAND ${Python_EXECUTABLE} -I -m unittest discover -s ${PROJECT_SOURCE_DIR}/python/tests -v)
+        # RTM Api_04: the tile reads read the hosted decode goldens (tests/decode_goldens.cmake),
+        # fetched into this build folder as the C++ tests fetch them (PIPELINE.md rule 11).
+        add_test(NAME python_goldens_fetch
+                 COMMAND ${CMAKE_COMMAND} -DDEST=${CMAKE_BINARY_DIR}/goldens -P ${PROJECT_SOURCE_DIR}/scripts/fetch_decode_goldens.cmake)
+        set_tests_properties(python_goldens_fetch PROPERTIES FIXTURES_SETUP python_goldens)
+        set_tests_properties(python_encoder PROPERTIES FIXTURES_REQUIRED python_goldens
+                             ENVIRONMENT "IRIS_SLIDE_GOLDENS=${CMAKE_BINARY_DIR}/goldens")
     endif()
 endif()
 

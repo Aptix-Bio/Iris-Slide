@@ -328,7 +328,10 @@ char* GPU_DST;
 
 // We will write in R8G8B8A8 format for simplicity
 Iris::Format format = Iris::FORMAT_R8G8B8A8;
-size_t tile_bytes = 256*256*4; 
+// get_tile_read_info says how many bytes the tile decodes to (here, 4 bytes a pixel)
+TileReadInfo info;
+get_tile_read_info({.slide = slide, .layer = 0, .tile = 0}, info);
+size_t tile_bytes = info.bytes;
 Iris::Buffer wrapper = Wrap_weak_buffer_from_data(GPU_DST, tile_bytes);
 
 // Read the data

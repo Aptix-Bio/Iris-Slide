@@ -240,6 +240,11 @@ TileReadInfo Slide_t::tile_read_info(const TileReadDesc& desc) const
     const uint16_t plane = desc.z_plane == Z_PLANE_SHOWN ? shown_plane(planes) : desc.z_plane;
     if (planes && plane >= planes) throw std::runtime_error
         ("focal plane " + std::to_string(plane) + " was asked of a tile that carries " + std::to_string(planes));
+    // AV1 alone codes several planes in one stream (D9); a frame claiming more under another encoding
+    // would otherwise give one image for every plane.
+    if (planes > 1 && table.encoding != TILE_ENCODING_AV1) throw std::runtime_error
+        ("the tile's frame records " + std::to_string(planes) + " focal planes, which tile encoding " +
+         std::to_string(int(table.encoding)) + " does not carry: one stream is one plane");
     uint64_t global_index = desc.tile;   // IFE's global tile indexing: the tiles of every layer before this one
     for (uint32_t layer = 0; layer < desc.layer; ++layer)
         global_index += uint64_t(table.extent.layers[layer].xTiles) * table.extent.layers[layer].yTiles;
@@ -261,6 +266,8 @@ void Slide_t::read_tile(const TileReadDesc& desc, const TileReadInfo& info, Buff
         ("a buffer of " + std::to_string(pixels->capacity()) + " bytes was given for the " +
          std::to_string(info.bytes) + " the tile decodes to");
     if (!pixels) pixels = Iris::Create_strong_buffer(info.bytes);
+    if (!pixels || !pixels->data()) throw std::runtime_error
+        ("the " + std::to_string(info.bytes) + " bytes the tile decodes to could not be allocated");
     std::span<const Iris::BYTE> stream;
     throw_if_failed(_parser.tile(desc.layer, desc.tile, stream));
     const Buffer decoded = _context->decompress_tile({

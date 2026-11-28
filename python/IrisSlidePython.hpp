@@ -43,7 +43,6 @@ inline std::tuple<Result, SlideInfo> _get_info (const Slide& slide)
     return std::tuple<Result,SlideInfo>
         (get_slide_info(slide, info),info);
 }
-constexpr size_t RGBA_CHANNELS = 4;
 struct SlideTile {
     Buffer          data;
 };
@@ -71,7 +70,7 @@ inline std::pair<py::array_t<uint8_t>, TileReadInfo> _read_tile (const Slide& sl
     const TileReadDesc desc = tile_read_desc(slide, layer, tile, z_plane);
     TileReadInfo info = _get_tile_read_info(slide, layer, tile, z_plane);
     if (!info.z_planes) return {py::array_t<uint8_t>(), info};
-    auto array  = py::array_t<uint8_t>(std::vector<size_t>{info.length, info.length, RGBA_CHANNELS});
+    auto array  = py::array_t<uint8_t>(std::vector<size_t>{info.length, info.length, RGBA_BYTES});
     auto pixels = Iris::Wrap_weak_buffer_fom_data(array.mutable_data(0), array.size());
     Iris::Result read;
     {
@@ -101,12 +100,12 @@ inline py::array_t<uint8_t> _read_slide_tile_channels (const Slide& __sl, const 
 {
     const auto [rgba, info] = _read_tile(__sl, __li, __ti, std::nullopt);
     if (!info.z_planes) return rgba;
-    constexpr size_t COLOURS = RGBA_CHANNELS - 1;
-    auto array = py::array_t<uint8_t>(std::vector<size_t>{COLOURS, info.length, info.length});
+    auto array = py::array_t<uint8_t>(std::vector<size_t>{RGB_BYTES, info.length, info.length});
     const uint8_t* from = rgba.data(0);
+    uint8_t* to = array.mutable_data(0);
     const size_t pixels = size_t(info.length) * info.length;
-    for (size_t c = 0; c < COLOURS; ++c)
-        for (size_t i = 0; i < pixels; ++i) array.mutable_data(0)[c * pixels + i] = from[i * RGBA_CHANNELS + c];
+    for (size_t c = 0; c < RGB_BYTES; ++c)
+        for (size_t i = 0; i < pixels; ++i) to[c * pixels + i] = from[i * RGBA_BYTES + c];
     return array;
 }
 inline std::tuple<Result,AssociatedImageInfo> _get_associated_image_info (const Slide& __sl, const std::string& label)
@@ -351,9 +350,9 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .def_readonly("bytes",              &TileReadInfo::bytes,        "The bytes of the pixels; 0 for a tile that is not encoded")
         .def_readonly("format",             &TileReadInfo::format,       "The pixels' layout")
         .def_readonly("encoding",           &TileReadInfo::encoding,     "The tile byte-stream's encoding")
-        .def_readonly("z_plane",            &TileReadInfo::z_plane,      "The focal plane read")
+        .def_readonly("z_plane",            &TileReadInfo::z_plane,      "The focal plane read (asked for, for a tile not encoded)")
         .def_readonly("z_planes",           &TileReadInfo::z_planes,     "The focal planes the tile carries; 0 for a tile that is not encoded")
-        .def_readonly("scale",              &TileReadInfo::scale,        "The layer's scale; layer 0's is the base")
+        .def_readonly("scale",              &TileReadInfo::scale,        "The layer's SCALE as the file records it")
         .def_readonly("global_index",       &TileReadInfo::global_index, "The global tile index")
         .doc() = "What a read of one tile wrote";
 
@@ -370,7 +369,7 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
              py::arg("x_tile_index")= 0,
              py::arg("y_tile_index")= 0)
         .def("read_tile",                   &_read_tile,
-             "Decode one tile: its [length, length, 4] RGBA array and what the read wrote (TileReadInfo). z_plane names the focal plane, in Z order from 0; left out, the plane Iris-Slide shows. A tile that is not encoded gives an empty array and z_planes 0. Raises RuntimeError when the tile cannot be read.",
+             "Decode one tile: its [length, length, 4] RGBA array and what the read wrote (TileReadInfo). z_plane names the focal plane, the AV1 stream's shown frame from 0 (Iris-Slide's encoder writes them in Z order); left out, the plane Iris-Slide shows. A tile that is not encoded gives an empty array and z_planes 0. Raises RuntimeError when the tile cannot be read.",
              py::arg("layer") = 0,
              py::arg("tile") = 0,
              py::arg("z_plane") = py::none())

@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <span>
 #include <string>
@@ -30,6 +31,7 @@ using Catch::Matchers::ContainsSubstring;
 namespace {
 constexpr std::uint32_t HALF_LENGTH = 128;
 constexpr std::uint16_t STACK = 3;
+constexpr std::uint32_t ODD_SHORT = 255, ODD_LONG = 257;
 constexpr std::uint8_t GREY = 128;
 constexpr int GREY_LOSS = 2;   // a flat grey through either codec
 using Stream = std::vector<std::uint8_t>;
@@ -97,7 +99,8 @@ const std::uint8_t* bytes_of(const Iris::Buffer& pixels) { return static_cast<co
 TEST_CASE("A tile is read at the file's tile length, JPEG and AV1, and the call says what it wrote", "[Api_04][Decode_08]")
 {
     const auto encoding = GENERATE(Iris::TILE_ENCODING_JPEG, Iris::TILE_ENCODING_AV1);
-    const auto length = GENERATE(HALF_LENGTH, IrisSlide::RECUT_TILE);
+    // Odd lengths too: 4:2:0 chroma is then (length + 1) / 2 samples across.
+    const auto length = GENERATE(HALF_LENGTH, ODD_SHORT, IrisSlide::RECUT_TILE, ODD_LONG);
     const encoder_test::ScratchFolder folder;
     const auto slide = open(write_slide(folder.path, encoding, std::uint16_t(length),
                                         encoding == Iris::TILE_ENCODING_JPEG ? grey_jpeg(length) : grey_av1(length)));
@@ -218,4 +221,44 @@ TEST_CASE("A tile length above the largest read is refused before anything is al
     const Iris::Result refused = IrisSlide::get_tile_read_info({.slide = slide}, info);
     REQUIRE(refused.failed());
     CHECK_THAT(refused.message, ContainsSubstring(std::to_string(HUGE_LENGTH)) && ContainsSubstring(std::to_string(IrisSlide::TILE_LENGTH_MAX)));
+    Iris::Buffer pixels;
+    const Iris::Result read = IrisSlide::read_tile({.slide = slide}, pixels, info);
+    REQUIRE(read.failed());
+    CHECK_FALSE(pixels);   // refused before anything was allocated
+}
+
+TEST_CASE("A JPEG tile whose frame claims several focal planes is refused naming the count", "[Api_04]")
+{
+    const encoder_test::ScratchFolder folder;
+    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, HALF_LENGTH, grey_jpeg(HALF_LENGTH), STACK));
+    IrisSlide::TileReadInfo info;
+    const Iris::Result refused = IrisSlide::get_tile_read_info({.slide = slide, .z_plane = 1}, info);
+    REQUIRE(refused.failed());
+    CHECK_THAT(refused.message, ContainsSubstring("3 focal planes") && ContainsSubstring("one stream is one plane"));
+}
+
+TEST_CASE("Tiles read from several threads at once give what one thread reads", "[Api_04]")
+{
+    constexpr int THREADS = 8, ROUNDS = 16;
+    const encoder_test::ScratchFolder folder;
+    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_AV1, IrisSlide::RECUT_TILE, stack_av1(), STACK));
+    const auto read = [&slide](std::uint16_t plane) {
+        Iris::Buffer pixels;
+        IrisSlide::TileReadInfo info;
+        const Iris::Result result = IrisSlide::read_tile({.slide = slide, .z_plane = plane}, pixels, info);
+        return result.succeeded() ? std::vector<std::uint8_t>(bytes_of(pixels), bytes_of(pixels) + info.bytes) : std::vector<std::uint8_t> {};
+    };
+    std::array<std::vector<std::uint8_t>, STACK> alone;
+    for (std::uint16_t p = 0; p < STACK; ++p) alone[p] = read(p);
+    std::vector<std::future<int>> threads;
+    for (int t = 0; t < THREADS; ++t)
+        threads.push_back(std::async(std::launch::async, [&read, &alone, t] {
+            int differ = 0;
+            for (int r = 0; r < ROUNDS; ++r) differ += read(std::uint16_t((t + r) % STACK)) != alone[std::size_t((t + r) % STACK)];
+            return differ;
+        }));
+    int differ = 0;
+    for (auto& thread : threads) differ += thread.get();
+    CHECK_FALSE(alone[0].empty());
+    CHECK(differ == 0);
 }

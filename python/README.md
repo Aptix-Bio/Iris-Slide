@@ -179,7 +179,7 @@ tile_index = 0   # First tile
 
 # Get tile as NumPy array (RGBA format)
 tile_array = slide.read_slide_tile(layer_index, tile_index)
-print(f"Tile shape: {tile_array.shape}")  # Should be (256, 256, 4)
+print(f"Tile shape: {tile_array.shape}")  # (length, length, 4), length the slide's tile length: 256 unless the file says otherwise
 print(f"Tile dtype: {tile_array.dtype}")  # Should be uint8
 
 # Convert to PIL Image for display/processing
@@ -215,7 +215,7 @@ def create_layer_composite(slide, layer_index=0):
     composite = Image.new('RGBA', (composite_width, composite_height))
     
     # Stitch tiles together
-    tile_size = 256  # Iris tiles are always 256x256
+    tile_size = slide.get_tile_read_info(layer_index, 0).length  # the slide's tile length
     for y in range(layer.y_tiles):
         for x in range(layer.x_tiles):
             tile_index = y * layer.x_tiles + x
@@ -343,19 +343,17 @@ def create_channel_separated_dataset(slide_path, layer_index=0):
     
     # Read first tile using channel-separated format
     tile_channels = slide.read_slide_tile_channels(layer_index, tile_index=0)
-    print(f"Channel-separated shape: {tile_channels.shape}")  # Should be [4, 256, 256]
+    print(f"Channel-separated shape: {tile_channels.shape}")  # [3, length, length]
     
     # Convert to PyTorch tensor
     tensor = torch.from_numpy(tile_channels).float()
     
     # Access individual channels
-    red_channel = tensor[0]      # Red channel [256, 256]
-    green_channel = tensor[1]    # Green channel [256, 256] 
-    blue_channel = tensor[2]     # Blue channel [256, 256]
-    alpha_channel = tensor[3]    # Alpha channel [256, 256]
+    red_channel = tensor[0]      # Red channel [length, length]
+    green_channel = tensor[1]    # Green channel [length, length]
+    blue_channel = tensor[2]     # Blue channel [length, length]
     
     print(f"Red channel shape: {red_channel.shape}")
-    print(f"Alpha channel mean: {alpha_channel.mean():.2f}")
     
     # Example: Create a custom RGB combination
     # Emphasize red channel, reduce blue
@@ -369,8 +367,8 @@ def create_channel_separated_dataset(slide_path, layer_index=0):
 
 # Usage example
 enhanced_rgb, original_tensor = create_channel_separated_dataset('slide.iris', layer_index=1)
-print(f"Enhanced RGB shape: {enhanced_rgb.shape}")  # [3, 256, 256]
-print(f"Original RGBA shape: {original_tensor.shape}")  # [4, 256, 256]
+print(f"Enhanced RGB shape: {enhanced_rgb.shape}")  # [3, length, length]
+print(f"Original RGB shape: {original_tensor.shape}")  # [3, length, length]
 ```
 
 This channel-separated format is particularly useful for:

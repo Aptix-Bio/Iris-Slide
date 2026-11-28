@@ -595,8 +595,7 @@ Buffer Context_t::compress_tile(const CompressTileInfo &info) const
         case TILE_ENCODING_UASTC:
         case TILE_ENCODING_XUASTC: throw std::runtime_error
             (unbuilt_tiles_refused("compress_tile refused", unbuilt_tile_encoding(info.encoding)));
-        case TILE_ENCODING_IRIS:
-            assert(false && "IMPLEMENTATION NOT YET BUILT");
+        case TILE_ENCODING_IRIS:   // the licensed codec, loaded at run time (D5): refused by the throw below
             break;
     } throw std::runtime_error("compress_tile failed with nonsense encoding format in CompressTileInfo");
 }
@@ -622,8 +621,7 @@ Buffer Context_t::decompress_tile(const DecompressTileInfo &info) const
         case TILE_ENCODING_UASTC:
         case TILE_ENCODING_XUASTC: throw std::runtime_error
             (unbuilt_tiles_refused("decompress_tile refused", unbuilt_tile_encoding(info.encoding)));
-        case TILE_ENCODING_IRIS:
-            assert(false && "IMPLEMENTATION NOT YET BUILT");
+        case TILE_ENCODING_IRIS:   // the licensed codec, loaded at run time (D5): refused by the throw below
             break;
     } throw std::runtime_error("decompress_tile failed with nonsense encoding format in DecompressTileInfo");
 }
@@ -649,9 +647,7 @@ Buffer Context_t::compress_image(const CompressImageInfo &info) const
                                          info.height);
             
         case IMAGE_ENCODING_AVIF:
-            if (_gpuAV1Decode) {
-                assert(false && "HARDWARE ENCODER AV1 IMPLEMENTATION NOT YET BUILT");
-            }
+            
             return COMPRESS_AVIF_CPU    (info.pixelArray,
                                          info.format,
                                          info.quality,
@@ -681,9 +677,7 @@ Buffer Context_t::decompress_image(const DecompressImageInfo &info) const
                                          info.height);
             
         case IMAGE_ENCODING_AVIF:
-            if (_gpuAV1Decode) {
-                assert(false && "HARDWARE ENCODER AV1 IMPLEMENTATION NOT YET BUILT");
-            } return DECOMPRESS_AVIF_CPU (info.compressed,
+            return DECOMPRESS_AVIF_CPU (info.compressed,
                                           info.optionalDestination,
                                           info.desiredFormat,
                                           info.width,

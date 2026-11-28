@@ -4,8 +4,11 @@
  *
  * The terms are the Iris File Extension specification's (Definitions, Terms): a slide tile is a
  * square whose edge is the tile length (TILE_TABLE.TILE_LENGTH, one for the whole slide), layer 0
- * is the lowest resolution, a tile of a Z-stacked layer carries several focal (Z) planes, and a
- * NULL_TILE entry is a tile that is not encoded.
+ * is the lowest resolution, a tile of a Z-stacked layer carries up to the layer's Z_PLANES focal
+ * planes, its own count in its tile frame, and a NULL_TILE entry is a tile that is not encoded.
+ * A focal plane is numbered by the AV1 stream's shown frames, in decode order; the specification
+ * leaves how they map to focal depth open, and Iris-Slide's encoder writes them in Z order (its
+ * ARCHITECTURE Q24).
  */
 #ifndef IrisSlideTiles_hpp
 #define IrisSlideTiles_hpp
@@ -22,7 +25,7 @@ namespace IrisSlide {
 /// better choice changes no caller, and TileReadInfo::z_plane says which plane was read.
 constexpr std::uint16_t Z_PLANE_SHOWN = 0xFFFF;
 /// The greatest tile length read: a file declaring more is refused before anything is allocated
-/// (TILE_LENGTH is 16-bit, and a tile of 65535 pixels would be 16 GiB).
+/// (TILE_LENGTH is 16-bit, and a tile of 65535 RGBA pixels square would be 16 GiB).
 constexpr std::uint32_t TILE_LENGTH_MAX = 4096;
 
 /// Which tile to read, and how.
@@ -30,7 +33,7 @@ struct TileReadDesc {
     Slide         slide   = nullptr;
     std::uint32_t layer   = 0;                        ///< from the lowest resolution, layer 0
     std::uint32_t tile    = 0;                        ///< within the layer, row-major from the upper left
-    std::uint16_t z_plane = Z_PLANE_SHOWN;            ///< the focal plane, in Z order from 0
+    std::uint16_t z_plane = Z_PLANE_SHOWN;            ///< the focal plane: the stream's shown frame, from 0
     Iris::Format  format  = Iris::FORMAT_R8G8B8A8;    ///< the pixels' layout: 8-bit RGB, BGR, RGBA or BGRA
 };
 
@@ -40,9 +43,9 @@ struct TileReadInfo {
     std::size_t    bytes        = 0;                            ///< length x length pixels of format; 0 for a tile not encoded
     Iris::Format   format       = Iris::FORMAT_UNDEFINED;       ///< the pixels' layout, as asked
     Iris::Encoding encoding     = Iris::TILE_ENCODING_UNDEFINED; ///< the tile byte-stream's encoding
-    std::uint16_t  z_plane      = 0;                            ///< the focal plane read
+    std::uint16_t  z_plane      = 0;                            ///< the focal plane read (asked for, for a tile not encoded)
     std::uint16_t  z_planes     = 0;                            ///< the focal planes the tile carries; 0 for a tile not encoded
-    float          scale        = 0.f;                          ///< the layer's scale; layer 0's is the base
+    float          scale        = 0.f;                          ///< the layer's SCALE as the file records it
     std::uint64_t  global_index = 0;                            ///< the global tile index
     bool operator== (const TileReadInfo&) const = default;
 };

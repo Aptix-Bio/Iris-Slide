@@ -22,15 +22,15 @@ constexpr int FULL_RANGE = 1;   // dav1d's color_range for full range
 
 constexpr std::size_t CHROMA_STEP = 2;   // 4:2:0: a chroma sample covers 2 x 2 pixels
 
-/// Where each channel sits in a pixel of a format.
+/// Where red, green and blue sit in a pixel of a format, and its bytes per pixel.
 struct Layout { std::size_t channels, red, green, blue; };
 Layout layout_of (Iris::Format format)
 {
     switch (format) {
-        case Iris::FORMAT_R8G8B8:   return {RGB_BYTES, 0, 1, 2};
-        case Iris::FORMAT_B8G8R8:   return {RGB_BYTES, 2, 1, 0};
-        case Iris::FORMAT_R8G8B8A8: return {RGBA_BYTES, 0, 1, 2};
-        case Iris::FORMAT_B8G8R8A8: return {RGBA_BYTES, 2, 1, 0};
+        case Iris::FORMAT_R8G8B8:
+        case Iris::FORMAT_R8G8B8A8: return {bytes_per_pixel(format), 0, 1, 2};
+        case Iris::FORMAT_B8G8R8:
+        case Iris::FORMAT_B8G8R8A8: return {bytes_per_pixel(format), 2, 1, 0};
         case Iris::FORMAT_UNDEFINED: break;
     }
     throw std::runtime_error("AV1 tile: pixel format " + std::to_string(int(format)) + " is not an 8-bit RGB or RGBA layout");

@@ -230,12 +230,12 @@ class Slide:
         """
         Return image information about an associated image such as label or thumbnail
         """
+    def get_info(self) -> tuple[Iris.Iris.Result, SlideInfo]:
+        ...
     def get_tile_read_info(self, layer: int = 0, tile: int = 0, z_plane: int | None = None) -> TileReadInfo:
         """
         What read_tile would write, with nothing decoded
         """
-    def get_info(self) -> tuple[Iris.Iris.Result, SlideInfo]:
-        ...
     def read_associated_image(self, image_label: str) -> numpy.typing.NDArray[numpy.uint8]:
         """
         Return a pixel array containing an associated image such as a label or thubnail in R8G8B8A8 format [width,height,4] numpy array
@@ -246,13 +246,13 @@ class Slide:
     @typing.overload
     def read_slide_tile(self, layer_index: int = 0, x_tile_index: int = 0, y_tile_index: int = 0) -> numpy.typing.NDArray[numpy.uint8]:
         ...
-    def read_tile(self, layer: int = 0, tile: int = 0, z_plane: int | None = None) -> tuple[numpy.typing.NDArray[numpy.uint8], TileReadInfo]:
-        """
-        Decode one tile: its [length, length, 4] RGBA array and what the read wrote (TileReadInfo). z_plane names the focal plane, in Z order from 0; left out, the plane Iris-Slide shows. A tile that is not encoded gives an empty array and z_planes 0. Raises RuntimeError when the tile cannot be read.
-        """
     def read_slide_tile_channels(self, layer_index: int = 0, tile_index: int = 0) -> numpy.typing.NDArray[numpy.uint8]:
         """
         The tile's red, green and blue as a [3, length, length] numpy array, length the slide's tile length
+        """
+    def read_tile(self, layer: int = 0, tile: int = 0, z_plane: int | None = None) -> tuple[numpy.typing.NDArray[numpy.uint8], TileReadInfo]:
+        """
+        Decode one tile: its [length, length, 4] RGBA array and what the read wrote (TileReadInfo). z_plane names the focal plane, the AV1 stream's shown frame from 0 (Iris-Slide's encoder writes them in Z order); left out, the plane Iris-Slide shows. A tile that is not encoded gives an empty array and z_planes 0. Raises RuntimeError when the tile cannot be read.
         """
 class SlideInfo:
     """
@@ -301,12 +301,12 @@ class TileReadInfo:
     @property
     def scale(self) -> float:
         """
-        The layer's scale; layer 0's is the base
+        The layer's SCALE as the file records it
         """
     @property
     def z_plane(self) -> int:
         """
-        The focal plane read
+        The focal plane read (asked for, for a tile not encoded)
         """
     @property
     def z_planes(self) -> int:

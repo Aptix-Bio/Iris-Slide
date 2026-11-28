@@ -111,9 +111,9 @@ flowchart LR
     `code-review` check on a failed blocking item. The trigger is
     `pull_request_target`, so GitHub runs the workflow, and the bot reads the
     rubric, its reference files and `.github/CODEOWNERS`, as the default branch
-    holds them, and the shared items, the family's general rules and the plans,
-    which are kept privately, from its own checkout: a pull request cannot
-    change the rules it is judged by. The rubric names those by file name alone
+    holds them, and the shared items, the family's general rules, the plans and
+    Iris-Slide's own review items, which are kept privately, from its own
+    checkout: a pull request cannot change the rules it is judged by. The rubric names those by file name alone
     (`cmake/check_review_configuration.cmake` holds this). Since
     that trigger gives the run the repository's secrets and a token that can
     write, each job checks out only the default branch's commit and the bot's
