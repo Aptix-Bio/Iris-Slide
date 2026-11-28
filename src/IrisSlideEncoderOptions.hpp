@@ -29,11 +29,12 @@ struct EncodingName {
     std::string_view name;
     Encoding         encoding;
 };
-/// Every tile encoding the encoder writes; adding one (UASTC, XUASTC) is a row here and a case in
-/// the encoder's compress_tile.
-constexpr std::array<EncodingName, 2> ENCODING_NAMES {{
-    {"jpeg", TILE_ENCODING_JPEG},
-    {"av1",  TILE_ENCODING_AV1},    // D22, Av1TileEncode_27
+/// Every tile encoding the encoder writes; adding one (XUASTC) is a row here and a case in the
+/// encoder's compress_tile.
+constexpr std::array<EncodingName, 3> ENCODING_NAMES {{
+    {"jpeg",  TILE_ENCODING_JPEG},
+    {"av1",   TILE_ENCODING_AV1},     // D22, Av1TileEncode_27
+    {"uastc", TILE_ENCODING_UASTC},   // D30, BlockTileEncode_28
 }};
 
 /// The encoding @p text names; throws std::invalid_argument naming the text otherwise.
@@ -41,7 +42,7 @@ inline Encoding encoding_of (std::string_view text)
 {
     for (const auto& row : ENCODING_NAMES)
         if (row.name == text) return row.encoding;
-    throw std::invalid_argument("encoding \"" + std::string(text) + "\" is not jpeg or av1");
+    throw std::invalid_argument("encoding \"" + std::string(text) + "\" is not jpeg, av1 or uastc");
 }
 
 /// A chroma subsampling and the name callers type for it.
@@ -83,10 +84,13 @@ inline std::string_view encoding_word (Encoding encoding)
 }
 
 /// The subsampling an encode of @p encoding takes when the caller names none: the encoder's
-/// default for JPEG, and 4:2:0 for AV1, the only chroma its tiles carry (D22).
+/// default for JPEG, 4:2:0 for AV1, the only chroma its tiles carry (D22), and 4:4:4 for UASTC,
+/// whose blocks hold every pixel's colour (D30).
 inline Subsampling default_subsampling (Encoding encoding) noexcept
 {
-    return encoding == TILE_ENCODING_AV1 ? SUBSAMPLE_420 : SUBSAMPLE_DEFAULT;
+    if (encoding == TILE_ENCODING_AV1) return SUBSAMPLE_420;
+    if (encoding == TILE_ENCODING_UASTC) return SUBSAMPLE_444;
+    return SUBSAMPLE_DEFAULT;
 }
 
 /// @p value as T, refused naming @p what when T cannot hold it, so a large number is never

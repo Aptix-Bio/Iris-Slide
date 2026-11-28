@@ -17,7 +17,9 @@
 
 #include "IrisSlideUastcTiles.hpp"
 #include "IrisSlideEncoderOptions.hpp"
+#include "IrisFileExtension.hpp"
 #include "encoder_test_support.hpp"
+#include "stack_source_support.hpp"
 
 using Catch::Matchers::ContainsSubstring;
 
@@ -28,20 +30,7 @@ constexpr std::uint32_t QUALITY = 90;
 constexpr double PSNR_FLOOR_DB = 35.0;   // UASTC LDR 4x4 on a smooth pattern
 constexpr std::uint32_t STEP_TWO_LEVELS = 2, STEP_FOUR_LEVELS = 3;
 
-/// A smooth tile with fine texture, as a stained slide's in-focus plane might look.
-std::vector<std::uint8_t> textured_tile()
-{
-    std::vector<std::uint8_t> rgba(SIDE * SIDE * RGBA);
-    for (std::size_t y = 0; y < SIDE; ++y)
-        for (std::size_t x = 0; x < SIDE; ++x) {
-            auto* px = &rgba[(y * SIDE + x) * RGBA];
-            px[0] = static_cast<std::uint8_t>(64 + (x / 16 + y / 32) % 128 + ((x ^ y) & 7));
-            px[1] = static_cast<std::uint8_t>(32 + (y * 3 / 64) % 160);
-            px[2] = static_cast<std::uint8_t>(96 + (x * 5 / 128) % 96);
-            px[3] = 255;
-        }
-    return rgba;
-}
+using stack_test::in_focus_tile;
 
 /// The Zstandard frame's content, inflated; fails the test unless @p stream is exactly one frame
 /// whose header records its content size.
@@ -84,7 +73,7 @@ double level_psnr(const std::vector<std::uint8_t>& blocks, std::size_t offset, s
 
 TEST_CASE("A UASTC tile is one Zstandard frame of its levels' blocks, finest first", "[Encode_14]")
 {
-    const auto tile = textured_tile();
+    const auto tile = in_focus_tile();
     const auto stream = IrisSlide::encode_uastc_tile(tile, {.quality = QUALITY, .mip_levels = STEP_FOUR_LEVELS});
     const auto blocks = inflate(stream);
     // 64², 32² and 16² blocks of 16 bytes: IFE's level sizes for a 256-pixel tile.
@@ -104,7 +93,7 @@ TEST_CASE("A UASTC tile is one Zstandard frame of its levels' blocks, finest fir
 
 TEST_CASE("A tile's lower levels are D15's bicubic reduction of the level above, its edges clamped", "[Encode_14]")
 {
-    const auto tile = textured_tile();
+    const auto tile = in_focus_tile();
     const auto levels = IrisSlide::uastc_tile_levels(tile, STEP_FOUR_LEVELS);
     REQUIRE(levels.size() == STEP_FOUR_LEVELS);
     CHECK(levels[0] == tile);
@@ -123,14 +112,14 @@ TEST_CASE("A tile's lower levels are D15's bicubic reduction of the level above,
 
 TEST_CASE("The same tile and options give the same UASTC stream", "[Encode_12][Encode_14]")
 {
-    const auto tile = textured_tile();
+    const auto tile = in_focus_tile();
     const IrisSlide::UastcTileDesc desc{.quality = QUALITY, .mip_levels = STEP_TWO_LEVELS};
     CHECK(IrisSlide::encode_uastc_tile(tile, desc) == IrisSlide::encode_uastc_tile(tile, desc));
 }
 
 TEST_CASE("Quality below the maximum runs the rate-distortion pass, which makes the stream smaller", "[Encode_14]")
 {
-    const auto tile = textured_tile();
+    const auto tile = in_focus_tile();
     const auto lossiest = IrisSlide::encode_uastc_tile(tile, {.quality = QUALITY, .mip_levels = 1});
     const auto finest   = IrisSlide::encode_uastc_tile(tile, {.quality = IrisSlide::QUALITY_MAX, .mip_levels = 1});
     CHECK(lossiest.size() < finest.size());
@@ -139,7 +128,7 @@ TEST_CASE("Quality below the maximum runs the rate-distortion pass, which makes 
 
 TEST_CASE("A UASTC tile is refused for a wrong-sized tile, a level count or an effort it cannot take", "[Encode_14]")
 {
-    const auto tile = textured_tile();
+    const auto tile = in_focus_tile();
     CHECK_THROWS_WITH(IrisSlide::encode_uastc_tile(std::span(tile).first(16), {.quality = QUALITY, .mip_levels = 1}),
                       ContainsSubstring("16 bytes"));
     // An eighth level is 256 >> 7 = 2 pixels, under one 4-pixel block (IFE's MIP_LEVELS rule).
@@ -155,4 +144,55 @@ TEST_CASE("The default mip levels are what the layer step needs", "[Encode_08][E
     CHECK(IrisSlide::default_mip_levels(2) == STEP_TWO_LEVELS);
     CHECK(IrisSlide::default_mip_levels(4) == STEP_FOUR_LEVELS);
     CHECK(IrisSlide::default_mip_levels(8) == 4);
+}
+
+TEST_CASE("A UASTC slide the encoder writes records its mip levels, and every tile is their one frame", "[Encode_14][Encode_08]")
+{
+    const encoder_test::ScratchFolder folder;
+    IrisSlide::EncoderProgress progress;
+    const auto created = stack_test::encode_stack(folder, 1, IrisSlide::TILE_ENCODING_UASTC, progress);
+    INFO(created.message << progress.error);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    Iris::File::Parser parser;
+    REQUIRE(Iris::File::create_parser({.filepath = progress.file}, parser).succeeded());
+    const Iris::File::Abstraction::File* file = nullptr;
+    REQUIRE(parser.abstraction(file).succeeded());
+    CHECK(file->tileTable.encoding == IrisSlide::TILE_ENCODING_UASTC);
+    REQUIRE(file->tileTable.mipLevels == STEP_TWO_LEVELS);   // the default layer step's count
+    const std::size_t content = IrisSlide::uastc_level_bytes(std::uint32_t(SIDE), 0) + IrisSlide::uastc_level_bytes(std::uint32_t(SIDE), 1);
+    std::size_t tiles = 0;
+    for (std::uint32_t layer = 0; layer < file->tileTable.layers.size(); ++layer)
+        for (std::uint32_t tile = 0; tile < file->tileTable.layers[layer].size(); ++tile) {
+            INFO("layer " << layer << ", tile " << tile);
+            std::span<const std::uint8_t> stream;
+            REQUIRE(parser.tile(layer, tile, stream).succeeded());
+            const auto blocks = inflate(std::vector<std::uint8_t>(stream.begin(), stream.end()));
+            CHECK(blocks.size() == content);
+            ++tiles;
+        }
+    CHECK(tiles == 3 * 3 + 2 * 2 + 1);
+    // The highest-resolution layer's first tile is the source's own tile 0, within the floor.
+    std::span<const std::uint8_t> first;
+    REQUIRE(parser.tile(std::uint32_t(file->tileTable.layers.size() - 1), 0, first).succeeded());
+    stack_test::StackSource source(stack_test::SLIDE, 1);
+    std::vector<std::uint8_t> pixels(SIDE * SIDE * RGBA);
+    source.read_tile(0, 0, pixels);
+    CHECK(level_psnr(inflate(std::vector<std::uint8_t>(first.begin(), first.end())), 0, std::uint32_t(SIDE), pixels) > PSNR_FLOOR_DB);
+}
+
+TEST_CASE("A UASTC encode takes 4:4:4 when no subsampling is named, and refuses another and an effort above Basis Universal's", "[Encode_09][Encode_14]")
+{
+    CHECK(IrisSlide::default_subsampling(IrisSlide::TILE_ENCODING_UASTC) == IrisSlide::SUBSAMPLE_444);
+    const encoder_test::ScratchFolder folder;
+    IrisSlide::EncoderProgress progress;
+    const auto effort = stack_test::encode_stack(folder, 1, IrisSlide::TILE_ENCODING_UASTC, progress, IrisSlide::UASTC_EFFORT_MAX + 1);
+    REQUIRE(effort.failed());
+    CHECK_THAT(effort.message, ContainsSubstring("effort 5"));
+    IrisSlide::EncoderDesc desc {.source = folder.path / "stack.dcm", .destination = folder.path};
+    desc.encoding = IrisSlide::TILE_ENCODING_UASTC;
+    desc.subsampling = IrisSlide::SUBSAMPLE_420;
+    IrisSlide::Encoder encoder;
+    const auto chroma = IrisSlide::create_encoder(desc, std::make_unique<stack_test::StackSource>(stack_test::SLIDE, 1), encoder);
+    REQUIRE(chroma.failed());
+    CHECK_THAT(chroma.message, ContainsSubstring("4:4:4"));
 }

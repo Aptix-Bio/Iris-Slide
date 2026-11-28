@@ -119,8 +119,10 @@ TEST_CASE("The output is named for its source and tile encoding", "[Encode_09]")
     CHECK(name == "synthetic.jpeg.iris");
     REQUIRE(IrisSlide::encoder_output_name("slides/synthetic.dcm", IrisSlide::TILE_ENCODING_AV1, name).succeeded());
     CHECK(name == "synthetic.av1.iris");
-    CHECK_THAT(IrisSlide::encoder_output_name("slides/synthetic.dcm", IrisSlide::TILE_ENCODING_UASTC, name).message,
-               ContainsSubstring("TILE_ENCODING_UASTC"));
+    REQUIRE(IrisSlide::encoder_output_name("slides/synthetic.dcm", IrisSlide::TILE_ENCODING_UASTC, name).succeeded());
+    CHECK(name == "synthetic.uastc.iris");
+    CHECK_THAT(IrisSlide::encoder_output_name("slides/synthetic.dcm", IrisSlide::TILE_ENCODING_XUASTC, name).message,
+               ContainsSubstring("TILE_ENCODING_XUASTC"));
 }
 
 TEST_CASE("Each subsampling name reads as its enumerator and back", "[Encode_09]")
@@ -138,8 +140,8 @@ TEST_CASE("create_encoder refuses what it cannot encode, naming the value", "[En
     IrisSlide::Encoder encoder;
     const auto source = [] { return std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 600, .height = 600}); };
     IrisSlide::EncoderDesc desc {.source = folder.path / "s.dcm", .destination = folder.path};
-    desc.encoding = IrisSlide::TILE_ENCODING_UASTC;
-    CHECK_THAT(IrisSlide::create_encoder(desc, source(), encoder).message, ContainsSubstring("TILE_ENCODING_UASTC"));
+    desc.encoding = IrisSlide::TILE_ENCODING_XUASTC;
+    CHECK_THAT(IrisSlide::create_encoder(desc, source(), encoder).message, ContainsSubstring("TILE_ENCODING_XUASTC"));
     desc.encoding = IrisSlide::TILE_ENCODING_JPEG;
     desc.quality = 0;
     CHECK_THAT(IrisSlide::create_encoder(desc, source(), encoder).message, ContainsSubstring("quality 0"));

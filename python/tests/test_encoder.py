@@ -17,6 +17,7 @@ class EncoderBindingTest(unittest.TestCase):
     def test_output_name_is_the_source_stem_and_encoding(self) -> None:
         self.assertEqual(encoder_output_name("slides/synthetic.dcm"), "synthetic.jpeg.iris")
         self.assertEqual(encoder_output_name("slides/synthetic.dcm", "av1"), "synthetic.av1.iris")
+        self.assertEqual(encoder_output_name("slides/synthetic.dcm", "uastc"), "synthetic.uastc.iris")
 
     # RTM Encode_13
     def test_unknown_encoding_is_a_value_error_naming_it(self) -> None:

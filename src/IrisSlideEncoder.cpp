@@ -44,6 +44,7 @@
 #include "IrisSlideReduce.hpp"
 #include "IrisSlideEncoderOptions.hpp"
 #include "IrisSlideAv1Tiles.hpp"
+#include "IrisSlideUastcTiles.hpp"
 
 namespace IrisSlide {
 namespace {
@@ -103,7 +104,7 @@ std::string file_name (const std::filesystem::path& source, Encoding encoding)
 /// case here (JPEG: libjpeg-turbo through the codec context, one plane; AV1: libaom, every plane
 /// in Z order, IrisSlideAv1Tiles.hpp).
 Buffer compress_tile (const Context& context, Encoding encoding, const std::vector<std::uint8_t>& rgba,
-                      std::uint32_t planes, Quality quality, Subsampling subsampling, Effort effort)
+                      std::uint32_t planes, Quality quality, Subsampling subsampling, Effort effort, std::uint32_t mip_levels)
 {
     switch (encoding) {
         case TILE_ENCODING_JPEG:
@@ -121,9 +122,14 @@ Buffer compress_tile (const Context& context, Encoding encoding, const std::vect
             const std::vector<std::uint8_t> stream = encode_av1_tile(ordered, quality, effort);
             return Iris::Copy_strong_buffer_from_data(stream.data(), stream.size());
         }
+        case TILE_ENCODING_UASTC: {
+            // RTM Encode_14: one plane's levels as one Zstandard frame of UASTC blocks (D30).
+            const std::vector<std::uint8_t> stream =
+                encode_uastc_tile(rgba, {.quality = quality, .mip_levels = mip_levels, .effort = effort});
+            return Iris::Copy_strong_buffer_from_data(stream.data(), stream.size());
+        }
         case TILE_ENCODING_UNDEFINED:
         case TILE_ENCODING_IRIS:
-        case TILE_ENCODING_UASTC:
         case TILE_ENCODING_XUASTC:
             break;
     }
@@ -308,6 +314,8 @@ private:
     /// The plane count IFE records for a layer and a stream: 0, which IFE reads as one plane, for
     /// a single plane, and the Z-stack's count otherwise.
     std::uint16_t z_planes () const noexcept { return _planes > 1 ? static_cast<std::uint16_t>(_planes) : 0; }
+    /// A UASTC tile's mip levels: what the layer step needs (D11, TileMipLevels_28.4).
+    std::uint32_t mip_levels () const { return default_mip_levels(_desc.layer_step); }
     void fail (const std::string& why) noexcept;
     void charge (std::int64_t bytes) noexcept;
     /// What a row of layer @p depth charges when it starts: its tiles' pixels and, for a written
@@ -594,7 +602,8 @@ void Encoder_t::work_tile (std::uint32_t depth, std::uint32_t r, std::uint32_t x
             }
         }
         if (!_layers[depth].written) { tile_done(depth, r); return; }   // only reduced from, never stored
-        row.streams[x] = compress_tile(_context, _desc.encoding, row.pixels[x], _planes, _desc.quality, _desc.subsampling, _desc.effort);
+        row.streams[x] = compress_tile(_context, _desc.encoding, row.pixels[x], _planes, _desc.quality, _desc.subsampling, _desc.effort,
+                                       mip_levels());
         if (!row.streams[x]) throw std::runtime_error("tile (" + std::to_string(x) + ", " + std::to_string(r) +
                                                       ") of layer " + std::to_string(depth) + " did not compress");
         charge(std::int64_t(row.streams[x]->size()) - std::int64_t(_tile_bytes));   // the allowance settled to the stream
@@ -675,7 +684,9 @@ void Encoder_t::finish ()
         .LAYER_EXTENTS_OFFSET = extents_at,
         .X_EXTENT             = static_cast<std::uint32_t>(_layers.back().size.width),
         .Y_EXTENT             = static_cast<std::uint32_t>(_layers.back().size.height),
-        .TILE_LENGTH          = RECUT_TILE});
+        .TILE_LENGTH          = RECUT_TILE,
+        // RTM Encode_14: written under UASTC alone; IFE has every other encoding write zero.
+        .MIP_LEVELS           = static_cast<std::uint16_t>(_desc.encoding == TILE_ENCODING_UASTC ? mip_levels() : 0)});
     const Offset metadata_at = _builder->claim(METADATA::header_size);
     const Offset icc_at = measured.icc_profile.empty() ? NULL_OFFSET :
         _builder->append(IccProfileCreateInfo{.bytes = reinterpret_cast<const BYTE*>(measured.icc_profile.data()),
@@ -790,9 +801,17 @@ void check_desc (const EncoderDesc& desc)
     if (desc.effort > EFFORT_MAX)
         throw std::runtime_error("effort " + std::to_string(int(desc.effort)) + " is outside " + std::to_string(int(EFFORT_MIN)) +
                                  "-" + std::to_string(int(EFFORT_MAX)));
-    if (desc.effort != EFFORT_MIN && desc.encoding != TILE_ENCODING_AV1)
+    if (desc.effort != EFFORT_MIN && desc.encoding == TILE_ENCODING_JPEG)
         throw std::runtime_error("effort " + std::to_string(int(desc.effort)) + " is refused for " + encoding_name(desc.encoding) +
-                                 ", whose encode sets nothing an effort changes today; only AV1 tiles take an effort above " + std::to_string(int(EFFORT_MIN)));
+                                 ", whose encode sets nothing an effort changes today; only AV1 and UASTC tiles take an effort above " + std::to_string(int(EFFORT_MIN)));
+    // RTM Encode_14: UASTC's efforts are Basis Universal's pack levels (D30), and its blocks hold every
+    // pixel's colour, so a chroma subsampling is refused before it could be read as applied.
+    if (desc.encoding == TILE_ENCODING_UASTC && desc.effort > UASTC_EFFORT_MAX)
+        throw std::runtime_error("effort " + std::to_string(int(desc.effort)) + " is refused for UASTC tiles, which take " +
+                                 std::to_string(int(EFFORT_MIN)) + "-" + std::to_string(int(UASTC_EFFORT_MAX)) + ", Basis Universal's pack levels");
+    if (desc.encoding == TILE_ENCODING_UASTC && desc.subsampling != SUBSAMPLE_444)
+        throw std::runtime_error("UASTC tiles are 4:4:4 (subsampling 444); subsampling " +
+                                 std::string(subsampling_name(desc.subsampling)) + " is refused");
     // RTM Encode_13: AV1 tiles are 4:2:0 alone (D22), so another chroma is refused before it could
     // be written as something else.
     if (desc.encoding == TILE_ENCODING_AV1 && desc.subsampling != SUBSAMPLE_420)
