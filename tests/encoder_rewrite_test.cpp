@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "IrisSlidePriv.hpp"
@@ -92,7 +93,7 @@ IrisSlide::EncoderProgress encode(IrisSlide::LayerSize size, const std::filesyst
     IrisSlide::EncoderDesc desc {.source = folder / "pattern.dcm", .destination = folder,
                                  .memory_budget = budget, .concurrency = concurrency, .layer_step = layer_step};
     desc.encoding = encoding;
-    if (encoding == IrisSlide::TILE_ENCODING_AV1) desc.subsampling = IrisSlide::SUBSAMPLE_420;   // AV1 is 4:2:0 alone (D22)
+    desc.subsampling = IrisSlide::default_subsampling(encoding);   // AV1 is 4:2:0 alone (D22), UASTC and XUASTC 4:4:4
     const auto created = IrisSlide::create_encoder(desc, std::make_unique<PatternSource>(size), encoder);
     INFO(created.message);
     REQUIRE(created.succeeded());
@@ -221,6 +222,21 @@ TEST_CASE("An AV1 slide is written, and the same source gives the same bytes at 
     const auto a = encode(size, first.path, 0, 1, 2, IrisSlide::TILE_ENCODING_AV1);
     const auto b = encode(size, second.path, 0, 4, 2, IrisSlide::TILE_ENCODING_AV1);
     CHECK(a.file.filename() == "pattern.av1.iris");
+    const auto bytes_a = bytes_of(a.file), bytes_b = bytes_of(b.file);
+    REQUIRE_FALSE(bytes_a.empty());
+    CHECK(bytes_a == bytes_b);
+}
+
+TEST_CASE("A UASTC or XUASTC slide is the same bytes at any concurrency, at layer steps 2 and 4", "[Encode_12][Encode_14]")
+{
+    // RTM Encode_12: BlockByteIdentical_28.5 (D24, D30, D31); a step of 4 gives UASTC three levels.
+    const auto encoding = GENERATE(IrisSlide::TILE_ENCODING_UASTC, IrisSlide::TILE_ENCODING_XUASTC);
+    const auto step = GENERATE(2u, 4u);
+    INFO("encoding " << int(encoding) << ", layer step " << step);
+    const ScratchFolder first, second;
+    const IrisSlide::LayerSize size {.width = 600, .height = 520};
+    const auto a = encode(size, first.path, 0, 1, step, encoding);
+    const auto b = encode(size, second.path, 0, 4, step, encoding);
     const auto bytes_a = bytes_of(a.file), bytes_b = bytes_of(b.file);
     REQUIRE_FALSE(bytes_a.empty());
     CHECK(bytes_a == bytes_b);
