@@ -41,6 +41,10 @@ struct UastcTileDesc {
     Effort        effort     = EFFORT_DEFAULT;
 };
 
+/// Builds Basis Universal's encoder and transcoder tables, once per process, before a UASTC or
+/// XUASTC tile is encoded; throws std::runtime_error when they fail to build.
+void initialise_basis_universal ();
+
 /// The mip levels the layer step needs and the encoder writes unless its caller names another
 /// count: round(log2(step)) + 1, so a viewer between two layers has levels down to the coarser
 /// layer's resolution (D11; TileMipLevels_28.4). @p layer_step is a power of two from 2 (D20).

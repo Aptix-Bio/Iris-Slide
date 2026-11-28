@@ -25,15 +25,6 @@ constexpr std::size_t BLOCK_PIXELS = UASTC_BLOCK_EDGE * UASTC_BLOCK_EDGE;
 /// The rate-distortion lambda per point of quality below QUALITY_MAX (UastcTileDesc).
 constexpr float LAMBDA_PER_QUALITY = 0.05f;
 
-/// Basis Universal's tables, built once per process before the first block is packed.
-void initialise_basis()
-{
-    static std::once_flag once;
-    std::call_once(once, [] {
-        if (!basisu::basisu_encoder_init()) throw std::runtime_error("Basis Universal's encoder failed to initialise");
-    });
-}
-
 /// The pixels of block (bx, by) of a @p length-pixel RGBA8 level, the edge pixel repeated where
 /// the block passes the level's edge (a level of 4 pixels or more fills its blocks exactly).
 void block_pixels(std::span<const std::uint8_t> level, std::uint32_t length, std::uint32_t bx, std::uint32_t by,
@@ -73,6 +64,14 @@ void pack_level(std::span<const std::uint8_t> level, std::uint32_t length, std::
     std::memcpy(out.data(), packed.data(), blocks * UASTC_BLOCK_BYTES);
 }
 } // namespace
+
+void initialise_basis_universal ()
+{
+    static std::once_flag once;
+    std::call_once(once, [] {
+        if (!basisu::basisu_encoder_init()) throw std::runtime_error("Basis Universal's encoder failed to initialise");
+    });
+}
 
 std::uint32_t default_mip_levels (std::uint32_t layer_step)
 {
@@ -130,7 +129,7 @@ std::vector<std::uint8_t> encode_uastc_tile (std::span<const std::uint8_t> rgba,
         throw std::invalid_argument("effort " + std::to_string(desc.effort) + ": a UASTC encode takes 0 to " +
                                     std::to_string(UASTC_EFFORT_MAX) + ", Basis Universal's pack levels");
     const auto levels = uastc_tile_levels(rgba, desc.mip_levels);
-    initialise_basis();
+    initialise_basis_universal();
     const std::uint32_t flags = desc.effort;   // cPackUASTCLevelFastest (0) to cPackUASTCLevelVerySlow (4)
     const float lambda = LAMBDA_PER_QUALITY * static_cast<float>(QUALITY_MAX - static_cast<int>(desc.quality));
 

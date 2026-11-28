@@ -173,6 +173,7 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideReduce.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideAv1Tiles.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideUastcTiles.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideXuastcTiles.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideMemoryPressure.cpp
 )
 set (

@@ -29,12 +29,13 @@ struct EncodingName {
     std::string_view name;
     Encoding         encoding;
 };
-/// Every tile encoding the encoder writes; adding one (XUASTC) is a row here and a case in the
-/// encoder's compress_tile.
-constexpr std::array<EncodingName, 3> ENCODING_NAMES {{
-    {"jpeg",  TILE_ENCODING_JPEG},
-    {"av1",   TILE_ENCODING_AV1},     // D22, Av1TileEncode_27
-    {"uastc", TILE_ENCODING_UASTC},   // D30, BlockTileEncode_28
+/// Every tile encoding the encoder writes; adding one is a row here and a case in the encoder's
+/// compress_tile.
+constexpr std::array<EncodingName, 4> ENCODING_NAMES {{
+    {"jpeg",   TILE_ENCODING_JPEG},
+    {"av1",    TILE_ENCODING_AV1},      // D22, Av1TileEncode_27
+    {"uastc",  TILE_ENCODING_UASTC},    // D30, BlockTileEncode_28
+    {"xuastc", TILE_ENCODING_XUASTC},   // D31, BlockTileEncode_28
 }};
 
 /// The encoding @p text names; throws std::invalid_argument naming the text otherwise.
@@ -42,7 +43,7 @@ inline Encoding encoding_of (std::string_view text)
 {
     for (const auto& row : ENCODING_NAMES)
         if (row.name == text) return row.encoding;
-    throw std::invalid_argument("encoding \"" + std::string(text) + "\" is not jpeg, av1 or uastc");
+    throw std::invalid_argument("encoding \"" + std::string(text) + "\" is not jpeg, av1, uastc or xuastc");
 }
 
 /// A chroma subsampling and the name callers type for it.
@@ -84,12 +85,12 @@ inline std::string_view encoding_word (Encoding encoding)
 }
 
 /// The subsampling an encode of @p encoding takes when the caller names none: the encoder's
-/// default for JPEG, 4:2:0 for AV1, the only chroma its tiles carry (D22), and 4:4:4 for UASTC,
-/// whose blocks hold every pixel's colour (D30).
+/// default for JPEG, 4:2:0 for AV1, the only chroma its tiles carry (D22), and 4:4:4 for UASTC and
+/// XUASTC, whose blocks hold every pixel's colour (D30, D31).
 inline Subsampling default_subsampling (Encoding encoding) noexcept
 {
     if (encoding == TILE_ENCODING_AV1) return SUBSAMPLE_420;
-    if (encoding == TILE_ENCODING_UASTC) return SUBSAMPLE_444;
+    if (encoding == TILE_ENCODING_UASTC || encoding == TILE_ENCODING_XUASTC) return SUBSAMPLE_444;
     return SUBSAMPLE_DEFAULT;
 }
 

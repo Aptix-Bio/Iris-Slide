@@ -275,7 +275,7 @@ Efficient patterns for large-scale analysis:
 
 ## Encoding API
 
-The Python module encodes a DICOM whole-slide image (its highest-resolution instance; JPEG, JPEG 2000 or HTJ2K frames) as an Iris slide, `<source stem>.jpeg.iris`, `<source stem>.av1.iris` with `encoding='av1'`, or `<source stem>.uastc.iris` with `encoding='uastc'`. Every lower layer is derived by a 2x bicubic reduction, down to the first that fits one tile. Every failure raises `RuntimeError` naming what failed.
+The Python module encodes a DICOM whole-slide image (its highest-resolution instance; JPEG, JPEG 2000 or HTJ2K frames) as an Iris slide, `<source stem>.jpeg.iris`, `<source stem>.av1.iris` with `encoding='av1'`, `<source stem>.uastc.iris` with `encoding='uastc'`, or `<source stem>.xuastc.iris` with `encoding='xuastc'`. Every lower layer is derived by a 2x bicubic reduction, down to the first that fits one tile. Every failure raises `RuntimeError` naming what failed.
 
 ### Encoding
 
@@ -312,7 +312,7 @@ print(progress.state, progress.file, progress.error)
 
 ### Encoding Options Reference
 
-**Tile encodings:** JPEG and AV1 (BT.601 at full range, 8-bit 4:2:0) are encoded and decoded; a Z-stacked tile is read at its middle focal plane unless `read_tile(layer, tile, z_plane)` names another. `read_tile` also returns a `TileReadInfo` (tile length, focal plane and their count, layer scale, global tile index), and raises `RuntimeError` when a tile cannot be read, as `read_slide_tile` now does. UASTC tiles are encoded (Basis Universal's UASTC LDR 4x4 blocks, the tile's mip levels in one Zstandard frame) and not yet decoded, and XUASTC is neither; reading a slide whose tiles declare either fails with an error naming the encoding.
+**Tile encodings:** JPEG and AV1 (BT.601 at full range, 8-bit 4:2:0) are encoded and decoded; a Z-stacked tile is read at its middle focal plane unless `read_tile(layer, tile, z_plane)` names another. `read_tile` also returns a `TileReadInfo` (tile length, focal plane and their count, layer scale, global tile index), and raises `RuntimeError` when a tile cannot be read, as `read_slide_tile` now does. UASTC tiles (Basis Universal's UASTC LDR 4x4 blocks, the tile's mip levels in one Zstandard frame) and XUASTC tiles (one XUASTC LDR bitstream, 4x4 blocks) are encoded and not yet decoded; reading a slide whose tiles declare either fails with an error naming the encoding.
 
 **Identity:** from the DICOM source only the pixel spacing, magnification, ICC profile and, for a Z-stack, the focal-plane spacing (DistanceBetweenFocalPlanes, written as MICRONS_PLANE) are carried. The caller's `i2s_attributes` (with `i2s_version`, `major << 8 | minor`) are the slide's only attributes.
 

@@ -87,7 +87,7 @@ class Encoder:
     """
 def create_encoder(source: str, destination: str, quality: typing.SupportsInt | typing.SupportsIndex = 90, subsampling: str | None = None, memory_budget: typing.SupportsInt | typing.SupportsIndex = 0, concurrency: typing.SupportsInt | typing.SupportsIndex = ..., layer_step: typing.SupportsInt | typing.SupportsIndex = 2, i2s_attributes: collections.abc.Mapping[str, str] = {}, i2s_version: typing.SupportsInt | typing.SupportsIndex = 0, encoding: str = 'jpeg', effort: typing.SupportsInt | typing.SupportsIndex = 0) -> Encoder:
     """
-    An encoder for one slide (a DICOM whole-slide instance: JPEG, JPEG 2000 or HTJ2K frames), writing <source stem>.<encoding>.iris into destination, its tiles 'jpeg', 'av1' or 'uastc'; subsampling left as None takes the encoding's default ('422' for jpeg; av1 is '420' alone, uastc '444' alone); effort is how hard to work on each tile, 0 (fastest) to 6 for av1 or 4 for uastc, not jpeg; raises RuntimeError naming what it refuses
+    An encoder for one slide (a DICOM whole-slide instance: JPEG, JPEG 2000 or HTJ2K frames), writing <source stem>.<encoding>.iris into destination, its tiles 'jpeg', 'av1', 'uastc' or 'xuastc'; subsampling left as None takes the encoding's default ('422' for jpeg; av1 is '420' alone, uastc and xuastc '444' alone); effort is how hard to work on each tile, 0 (fastest) to 6 for av1 and xuastc or 4 for uastc, not jpeg; raises RuntimeError naming what it refuses
     """
 def dispatch_encoder(encoder: Encoder) -> None:
     """
@@ -95,7 +95,7 @@ def dispatch_encoder(encoder: Encoder) -> None:
     """
 def encoder_output_name(source: str, encoding: str = 'jpeg') -> str:
     """
-    The file name an encode of source writes in encoding ('jpeg', 'av1' or 'uastc')
+    The file name an encode of source writes in encoding ('jpeg', 'av1', 'uastc' or 'xuastc')
     """
 def encoder_progress(encoder: Encoder) -> EncoderProgress:
     """
