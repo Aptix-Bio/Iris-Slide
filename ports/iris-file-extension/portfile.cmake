@@ -1,12 +1,12 @@
 # VcpkgCaching_2 (FirstPartyPorts_2.7; RTM Build_01): Iris-File-Extension at a commit, verified by
-# the archive's SHA-512, in place of FetchContent at the tip of a branch. The commit is on IFE's
-# main, where its read calls return a Result and write their value through a reference (IFE R-8)
-# (PortsPinMain_17.6).
+# the archive's SHA-512, in place of FetchContent at the tip of a branch. The commit is IFE main's
+# merge of its pull request 15, whose 1.1 file header is 46 bytes (SUMMARY_OFFSET); the decode
+# goldens were regenerated for it (PortsPinMain_17.6).
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO Aptix-Bio/Iris-File-Extension
-    REF b31a788dd29f74edfb827dbb3a20ac5887ca7676
-    SHA512 fa4e162a2547d1ef3f2ad650c75367ba6dc7fe14fd0dd53ce81430ef43b82cba0befe66b34003bbdfb09eb7433ce7a3a7ce3c8aab9f8c5dd14b75110bf8ecd9a
+    REF 19f4930c02e42e605edb6332acbf9bbd24c6d28d
+    SHA512 8ec26e14cb857342c7e099d88f08e6520ac24ad3a48a22981eb058a4bb216b5bc444e59f9e27f929c3c414bee8c97471075492a319f4df1e8db387ba067cf8af
     HEAD_REF main
 )
 # IFE generates its block layer from spec/*.json at configure (generator/, standard library only).

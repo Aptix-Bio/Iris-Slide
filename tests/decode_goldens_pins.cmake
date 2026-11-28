@@ -9,12 +9,12 @@
 # its encode gave, so its pins are recorded from a run before they are trusted
 # (Av1CrossArchitecture_27.6).
 set(DECODE_GOLDEN_ENCODES
-    "Darwin-arm64-AppleClang|iris/grid_8x8.jpeg.iris|816cedfa269fd0c79a37741bc610c7c52d444aed0639d6c8371ec28b70e84edc"
-    "Darwin-arm64-AppleClang|iris/grid_8x8.av1.iris|ee9079e386ef0c5cb8e0ad6329138ab0aa2152e136c5fb8b36614141ebeaa468"
-    "Darwin-arm64-AppleClang|iris/grid_8x8_z5.av1.iris|7d7ad24f568bc28c89f33abdc9f978475640d4605c81e688550caa69faa2ad2c"
-    "Darwin-arm64-AppleClang|iris/step4/grid_8x8.jpeg.iris|efacd38c22203ca70e2a5b54fb3b49e44fe282026f1d366663a5d645b73baa9a"
-    "Darwin-arm64-AppleClang|iris/step4/grid_8x8.av1.iris|981894f0f0ff00a8bffca7016e104b5de5f141163561c40527bcc21343ae2616"
-    "Darwin-arm64-AppleClang|iris/step4/grid_8x8_z5.av1.iris|b1f24ab5c8b0769640c4fb0d7320a01328ffcd5d060bc648495456e6c8021254"
+    "Darwin-arm64-AppleClang|iris/grid_8x8.jpeg.iris|4838d1ebb0aac9cca3384a8fbdca15996b5d7cd794591ee95750e756f587fba8"
+    "Darwin-arm64-AppleClang|iris/grid_8x8.av1.iris|bebdbbaf981aba5b3c2443ce681cbb9047b08d896c3e79a4bd19c913c1e4e8ae"
+    "Darwin-arm64-AppleClang|iris/grid_8x8_z5.av1.iris|fc8bf219d325a715c97a837af674662bc21e8aea92a3ec7effe8212f5c8638d2"
+    "Darwin-arm64-AppleClang|iris/step4/grid_8x8.jpeg.iris|a8d46ec1244bfa0fa3f3c4ea7a9b48ef95f40c997c9712e0ccaafeedef6b1287"
+    "Darwin-arm64-AppleClang|iris/step4/grid_8x8.av1.iris|5568df606762935ae932a9cd13a247a631a7ec917456be31395368b41e792b09"
+    "Darwin-arm64-AppleClang|iris/step4/grid_8x8_z5.av1.iris|2577641cae65ef042cb3a23f7745797f94f577b7e296a461678fdc3fbc8eef89"
 )
 
 # This build's AV1 tile streams of the sampled full-resolution source tiles (tiles 0, 27, 36 and 63),

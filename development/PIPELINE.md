@@ -18,7 +18,7 @@ flowchart LR
     W --> A
     W --> R["scripts/cache_report.cmake"]
     W -->|"ctest -R decode_goldens_fetch"| G["scripts/fetch_decode_goldens.cmake<br/>tests/decode_goldens.cmake"]
-    G -->|"by size and SHA-256"| H[("examples.iris.aptix.bio<br/>decode-goldens/v1/")]
+    G -->|"by size and SHA-256"| H[("examples.iris.aptix.bio<br/>decode-goldens/")]
     W --> K[("the goldens cache<br/>build/ci/goldens, keyed by the pins and the cell")]
 ```
 
@@ -180,7 +180,9 @@ flowchart LR
     runs the fetch test as its own step and saves the folder straight after it, before the suite
     can fail. The host refuses a client that sends no User-Agent of its own, so the fetch sends
     one. A cell whose build and CPU path has no encode pins fails `encode_goldens` and the sampled
-    tile tests naming the hashes its encode gave, which are pinned from that run.
+    tile tests naming the hashes its encode gave, which are pinned from that run. A regenerated
+    set replaces the hosted files under `decode-goldens/`, and its pins change in the same commit,
+    so the cache key moves with them.
 
 ## Pins
 
@@ -207,7 +209,7 @@ and from each upstream's release.
 | pybind11 | 3.1.0 (overlay: vcpkg's port without its python3 dependency) | v3.1.0 | vcpkg baseline; the archive's SHA-512 is vcpkg's |
 | Catch2 | 3.15.1 (override, feature `tests`) | 3.15.1 | vcpkg `versions/c-/catch2.json` (baseline 3.16.0) |
 | Iris-Headers | `ee71b896763f8103eda224342237fb1049795c23` (main, the merge of Aptix-Bio/Iris-Headers#18, moved 2026-11-28 from main's `fb73e7d` through the paired branch's `c7a9c11`) | — | `SlideError::TILE_UNREADABLE`, https://github.com/Aptix-Bio/Iris-Headers/commit/ee71b896763f8103eda224342237fb1049795c23, the archive's SHA-512 computed 2026-11-28 (PortsPinMain_17.6) |
-| Iris-File-Extension | `b31a788dd29f74edfb827dbb3a20ac5887ca7676` (main, moved 2026-11-27 from `06ec6f2`) | — | IFE's read calls return a `Result` and write their value through a reference (IFE R-8, decided 2026-11-25), https://github.com/Aptix-Bio/Iris-File-Extension/commit/b31a788dd29f74edfb827dbb3a20ac5887ca7676, the archive's SHA-512 computed 2026-11-27 (PortsPinMain_17.6) |
+| Iris-File-Extension | `19f4930c02e42e605edb6332acbf9bbd24c6d28d` (main, the merge of Aptix-Bio/Iris-File-Extension#15, moved 2026-11-28 from `b31a788`) | — | the 1.1 file header of 46 bytes with `SUMMARY_OFFSET`, a file declaring 1.1 with the 38-byte header refused; the decode goldens regenerated for it, https://github.com/Aptix-Bio/Iris-File-Extension/commit/19f4930c02e42e605edb6332acbf9bbd24c6d28d, the archive's SHA-512 computed 2026-11-28 (PortsPinMain_17.6) |
 | Emscripten SDK | 6.0.13, `35659964bc2762fffec0d257997fb61475f765b7` | — | https://github.com/emscripten-core/emsdk/releases/tag/6.0.13 |
 | sccache | v0.19.0 | — | through mozilla-actions/sccache-action v0.0.11 |
 
