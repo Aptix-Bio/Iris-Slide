@@ -32,15 +32,17 @@
       ]
     },
     "encoder": {
-      "description": "IrisSlideEncoder and the Python encoder module (IRIS_BUILD_ENCODER=ON): libdicom, OpenJPEG for JPEG 2000 and HTJ2K source frames, and libaom and libyuv for AV1 tiles (D22)",
+      "description": "IrisSlideEncoder and the Python encoder module (IRIS_BUILD_ENCODER=ON): libdicom, OpenJPEG for JPEG 2000 and HTJ2K source frames, libaom and libyuv for AV1 tiles (D22), and Basis Universal with Zstandard for UASTC tiles (D19)",
       "dependencies": [
         "aom",
+        "basisu",
         "libdicom",
         "libyuv",
         {
           "name": "openjpeg",
           "default-features": false
-        }
+        },
+        "zstd"
       ]
     },
     "python": {

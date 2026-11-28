@@ -129,6 +129,11 @@ if (IRIS_BUILD_ENCODER)
     find_package(AOM CONFIG REQUIRED)
     find_package(libyuv CONFIG REQUIRED)
     list(APPEND IrisSlideEncoderDependencies AOM::aom yuv)
+    # RTM Encode_14: Basis Universal packs UASTC LDR 4x4 blocks and Zstandard frames a tile's levels
+    # (ARCHITECTURE D11, D19).
+    find_package(basisu CONFIG REQUIRED)
+    find_package(zstd CONFIG REQUIRED)
+    list(APPEND IrisSlideEncoderDependencies basisu::basisu_encoder zstd::libzstd)
 endif()
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -167,6 +172,7 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideSource.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideReduce.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideAv1Tiles.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideUastcTiles.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideMemoryPressure.cpp
 )
 set (
