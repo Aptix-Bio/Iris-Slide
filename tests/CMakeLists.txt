@@ -17,7 +17,8 @@ if (IRIS_BUILD_ENCODER)
                    source_codec_test.cpp openjpeg_frames_test.cpp jpeg_frames_test.cpp
                    local_slides_test.cpp dicom_series_test.cpp
                    retile_test.cpp reduce_test.cpp encoder_rewrite_test.cpp
-                   dicom_frames_test.cpp dicom_source_test.cpp av1_tiles_test.cpp memory_pressure_test.cpp)
+                   dicom_frames_test.cpp dicom_source_test.cpp av1_tiles_test.cpp memory_pressure_test.cpp
+                   decode_goldens_test.cpp)
     # RTM Encode_13: dav1d decodes the encoder's AV1 tiles back (ARCHITECTURE D22), through the
     # CMake config its overlay port adds (ports/dav1d).
     find_package(unofficial-dav1d CONFIG REQUIRED)
@@ -68,6 +69,26 @@ endif()
 if (IRIS_BUILD_ENCODER)
     add_test(NAME local_slides COMMAND IrisSlideTests "[local]")
     set_tests_properties(local_slides PROPERTIES LABELS local)
+endif()
+# RTM Testing_05, Encode_12
+# DecodeGoldens_30: the hosted decode goldens (decode_goldens.cmake), fetched into the build folder
+# by the `decode_goldens_fetch` test, which the two tests reading them need (FIXTURES_REQUIRED), so
+# a plain `ctest` fetches first and a folder CI restored from its cache costs no download. The
+# decode test reads every golden ([.goldens], hidden from the discovered tests, as [.local] is); the
+# encode test compares this build's encodes of the goldens' sources with their pins.
+if (IRIS_BUILD_ENCODER)
+    set(IRIS_SLIDE_GOLDENS "${CMAKE_BINARY_DIR}/goldens")
+    target_compile_definitions(IrisSlideTests PRIVATE IRIS_SLIDE_GOLDENS="${IRIS_SLIDE_GOLDENS}")
+    add_test(NAME decode_goldens_fetch
+             COMMAND ${CMAKE_COMMAND} -DDEST=${IRIS_SLIDE_GOLDENS} -P ${PROJECT_SOURCE_DIR}/scripts/fetch_decode_goldens.cmake)
+    set_tests_properties(decode_goldens_fetch PROPERTIES FIXTURES_SETUP decode_goldens)
+    add_test(NAME decode_goldens COMMAND IrisSlideTests "[goldens]")
+    add_test(NAME encode_goldens
+             COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:IrisSlideEncoder> -DGOLDENS=${IRIS_SLIDE_GOLDENS}
+                     -DOUT=${CMAKE_CURRENT_BINARY_DIR}/encode_goldens
+                     -DPLATFORM=${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}-${CMAKE_CXX_COMPILER_ID}
+                     -P ${CMAKE_CURRENT_SOURCE_DIR}/encode_goldens_case.cmake)
+    set_tests_properties(decode_goldens encode_goldens PROPERTIES FIXTURES_REQUIRED decode_goldens)
 endif()
 # RTM Testing_01
 # LocalSlideInputs_22.6: the folder of the maintainer's own slides the local-slide

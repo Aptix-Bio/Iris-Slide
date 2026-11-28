@@ -1,0 +1,66 @@
+# RTM Encode_12, Testing_05
+# DecodeGoldens_30, Av1CrossArchitecture_27.6: the command-line encoder (EXE) encodes the decode
+# goldens' two sources (GOLDENS, the fetch test's folder) into OUT exactly as the goldens were made,
+# on two workers, and each file's SHA-256 is compared with what tests/decode_goldens.cmake pins for
+# this build and CPU path (PLATFORM, <system>-<processor>-<compiler>; ARCHITECTURE D24). A cell with
+# no pins fails naming every hash its encode gave, so a new cell's pins come from a run.
+#
+# Usage: cmake -DEXE=<IrisSlideEncoder> -DGOLDENS=<folder> -DOUT=<folder> -DPLATFORM=<id> -P tests/encode_goldens_case.cmake
+cmake_minimum_required(VERSION 3.27)
+include("${CMAKE_CURRENT_LIST_DIR}/decode_goldens.cmake")
+foreach(variable EXE GOLDENS OUT PLATFORM)
+    if(NOT ${variable})
+        message(FATAL_ERROR "encode_goldens_case: ${variable} is not set")
+    endif()
+endforeach()
+
+# <golden path>|<source>|<encoding>|<layer step>, as the goldens were made.
+set(encodes
+    "iris/grid_8x8.jpeg.iris|src/grid_8x8/grid_8x8.dcm|jpeg|2"
+    "iris/grid_8x8.av1.iris|src/grid_8x8/grid_8x8.dcm|av1|2"
+    "iris/grid_8x8_z5.av1.iris|src/grid_8x8_z5/grid_8x8_z5.dcm|av1|2"
+    "iris/step4/grid_8x8.jpeg.iris|src/grid_8x8/grid_8x8.dcm|jpeg|4"
+    "iris/step4/grid_8x8.av1.iris|src/grid_8x8/grid_8x8.dcm|av1|4"
+    "iris/step4/grid_8x8_z5.av1.iris|src/grid_8x8_z5/grid_8x8_z5.dcm|av1|4")
+
+set(got "")
+set(differ "")
+set(pinned 0)
+foreach(entry IN LISTS encodes)
+    string(REPLACE "|" ";" fields "${entry}")
+    list(GET fields 0 golden)
+    list(GET fields 1 source)
+    list(GET fields 2 encoding)
+    list(GET fields 3 step)
+    get_filename_component(folder "${OUT}/${golden}" DIRECTORY)
+    file(REMOVE "${OUT}/${golden}")
+    file(MAKE_DIRECTORY "${folder}")
+    execute_process(COMMAND "${EXE}" -s "${GOLDENS}/${source}" -o "${folder}" -e ${encoding} --layer-step ${step} -c 2
+                    RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    if(NOT code EQUAL 0 OR NOT EXISTS "${OUT}/${golden}")
+        message(FATAL_ERROR "IrisSlideEncoder did not write ${golden} (exit ${code}):\n${out}${err}")
+    endif()
+    file(SHA256 "${OUT}/${golden}" sha256)
+    string(APPEND got "\n    \"${PLATFORM}|${golden}|${sha256}\"")
+    foreach(pin IN LISTS DECODE_GOLDEN_ENCODES)
+        string(REPLACE "|" ";" pin_fields "${pin}")
+        list(GET pin_fields 0 pin_platform)
+        list(GET pin_fields 1 pin_golden)
+        list(GET pin_fields 2 pin_sha256)
+        if(pin_platform STREQUAL PLATFORM AND pin_golden STREQUAL golden)
+            math(EXPR pinned "${pinned} + 1")
+            if(NOT pin_sha256 STREQUAL sha256)
+                string(APPEND differ "\n  ${golden}: ${sha256}, where ${pin_sha256} is pinned")
+            endif()
+        endif()
+    endforeach()
+endforeach()
+list(LENGTH encodes count)
+if(NOT pinned EQUAL count)
+    message(FATAL_ERROR "encode_goldens_case: ${PLATFORM} has ${pinned} of ${count} encodes pinned in "
+                        "tests/decode_goldens.cmake; this build's encodes are:${got}")
+endif()
+if(differ)
+    message(FATAL_ERROR "encode_goldens_case: ${PLATFORM}'s encodes differ from their pins:${differ}")
+endif()
+message(STATUS "encode_goldens_case: ${PLATFORM}, ${count} encodes equal their pins")
