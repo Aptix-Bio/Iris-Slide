@@ -5,15 +5,23 @@
 # fetch leaves no file that looks complete. Any failure names the file, the URL and what differed.
 # The host's bot protection refuses a client with no User-Agent of its own, so one is sent.
 #
-# This is the one download a CMake file makes in this repository, and it runs as a test, never at
-# configure (PIPELINE.md rule 11).
+# It is the one download a CMake file makes in this repository, and it runs as a test, so a
+# configure stays offline (PIPELINE.md rule 1 and rule 11).
 #
-# Usage: cmake -DDEST=<folder> -P scripts/fetch_decode_goldens.cmake
+# Usage: cmake -DDEST=<folder> [-DPINS=<pins file>] [-DURL=<base URL>] -P scripts/fetch_decode_goldens.cmake
+# PINS and URL replace tests/decode_goldens.cmake's list and host, for the script's own tests
+# (tools/tests/test_ci_scripts.py).
 cmake_minimum_required(VERSION 3.27)
 if(NOT DEST)
     message(FATAL_ERROR "fetch_decode_goldens: DEST, the folder to fetch into, is not set")
 endif()
-include("${CMAKE_CURRENT_LIST_DIR}/../tests/decode_goldens.cmake")
+if(NOT PINS)
+    set(PINS "${CMAKE_CURRENT_LIST_DIR}/../tests/decode_goldens.cmake")
+endif()
+include("${PINS}")
+if(URL)
+    set(DECODE_GOLDENS_URL "${URL}")
+endif()
 
 set(errors "")
 foreach(entry IN LISTS DECODE_GOLDENS)

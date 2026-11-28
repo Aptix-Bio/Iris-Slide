@@ -1,13 +1,13 @@
 # RTM Encode_12, Testing_05
 # DecodeGoldens_30, Av1CrossArchitecture_27.6: the command-line encoder (EXE) encodes the decode
 # goldens' two sources (GOLDENS, the fetch test's folder) into OUT exactly as the goldens were made,
-# on two workers, and each file's SHA-256 is compared with what tests/decode_goldens.cmake pins for
+# on two workers, and each file's SHA-256 is compared with what tests/decode_goldens_pins.cmake pins for
 # this build and CPU path (PLATFORM, <system>-<processor>-<compiler>; ARCHITECTURE D24). A cell with
 # no pins fails naming every hash its encode gave, so a new cell's pins come from a run.
 #
 # Usage: cmake -DEXE=<IrisSlideEncoder> -DGOLDENS=<folder> -DOUT=<folder> -DPLATFORM=<id> -P tests/encode_goldens_case.cmake
 cmake_minimum_required(VERSION 3.27)
-include("${CMAKE_CURRENT_LIST_DIR}/decode_goldens.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/decode_goldens_pins.cmake")
 foreach(variable EXE GOLDENS OUT PLATFORM)
     if(NOT ${variable})
         message(FATAL_ERROR "encode_goldens_case: ${variable} is not set")
@@ -22,6 +22,21 @@ set(encodes
     "iris/step4/grid_8x8.jpeg.iris|src/grid_8x8/grid_8x8.dcm|jpeg|4"
     "iris/step4/grid_8x8.av1.iris|src/grid_8x8/grid_8x8.dcm|av1|4"
     "iris/step4/grid_8x8_z5.av1.iris|src/grid_8x8_z5/grid_8x8_z5.dcm|av1|4")
+
+# The SHA-256 DECODE_GOLDEN_ENCODES pins for @golden on PLATFORM, into @out; empty when none is pinned.
+function(pinned_hash golden out)
+    set(prefix "${PLATFORM}|${golden}|")
+    string(LENGTH "${prefix}" length)
+    foreach(pin IN LISTS DECODE_GOLDEN_ENCODES)
+        string(FIND "${pin}" "${prefix}" at)
+        if(at EQUAL 0)
+            string(SUBSTRING "${pin}" ${length} -1 hash)
+            set(${out} "${hash}" PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+    set(${out} "" PARENT_SCOPE)
+endfunction()
 
 set(got "")
 set(differ "")
@@ -42,23 +57,18 @@ foreach(entry IN LISTS encodes)
     endif()
     file(SHA256 "${OUT}/${golden}" sha256)
     string(APPEND got "\n    \"${PLATFORM}|${golden}|${sha256}\"")
-    foreach(pin IN LISTS DECODE_GOLDEN_ENCODES)
-        string(REPLACE "|" ";" pin_fields "${pin}")
-        list(GET pin_fields 0 pin_platform)
-        list(GET pin_fields 1 pin_golden)
-        list(GET pin_fields 2 pin_sha256)
-        if(pin_platform STREQUAL PLATFORM AND pin_golden STREQUAL golden)
-            math(EXPR pinned "${pinned} + 1")
-            if(NOT pin_sha256 STREQUAL sha256)
-                string(APPEND differ "\n  ${golden}: ${sha256}, where ${pin_sha256} is pinned")
-            endif()
-        endif()
-    endforeach()
+    pinned_hash("${golden}" pin)
+    if(pin)
+        math(EXPR pinned "${pinned} + 1")
+    endif()
+    if(pin AND NOT pin STREQUAL sha256)
+        string(APPEND differ "\n  ${golden}: ${sha256}, where ${pin} is pinned")
+    endif()
 endforeach()
 list(LENGTH encodes count)
 if(NOT pinned EQUAL count)
     message(FATAL_ERROR "encode_goldens_case: ${PLATFORM} has ${pinned} of ${count} encodes pinned in "
-                        "tests/decode_goldens.cmake; this build's encodes are:${got}")
+                        "tests/decode_goldens_pins.cmake; this build's encodes are:${got}")
 endif()
 if(differ)
     message(FATAL_ERROR "encode_goldens_case: ${PLATFORM}'s encodes differ from their pins:${differ}")

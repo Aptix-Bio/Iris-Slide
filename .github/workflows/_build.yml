@@ -78,6 +78,16 @@ jobs:
             dependencies/vcpkg
             dependencies/emsdk
           key: tools-${{ runner.os }}-${{ runner.arch }}-${{ inputs.preset }}-${{ hashFiles('vcpkg.json', 'scripts/bootstrap_vcpkg.cmake', 'scripts/bootstrap_emsdk.cmake') }}
+      # DecodeGoldens_30 (RTM Testing_05): the decode goldens, keyed by their download pins alone, so a
+      # runner downloads them once per set of goldens; one key per cell, so two cells of one system
+      # never save the same key (PIPELINE.md rule 11).
+      - name: Restore the decode goldens
+        id: goldens
+        if: inputs.source == '.' && inputs.preset == 'ci'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/${{ inputs.preset }}/goldens
+          key: decode-goldens-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cxx }}-${{ hashFiles('tests/decode_goldens.cmake') }}
       # The system tools vcpkg's ports need and cannot fetch on these hosts: NASM for aom on x64
       # Linux ("Could not find nasm", PR #2's first run), Ninja on arm64 Linux, pkg-config and
       # Ninja on macOS.
@@ -115,16 +125,8 @@ jobs:
           key: ${{ steps.tools.outputs.cache-primary-key }}
       - name: Build
         run: cmake --build --preset ${{ inputs.preset }}
-      # DecodeGoldens_30 (RTM Testing_05): the decode goldens, keyed by their pins, restored before
-      # the fetch test fills the folder and saved straight after it, before the suite can fail
-      # (PIPELINE.md rule 11), so a runner downloads them once per set of pins.
-      - name: Restore the decode goldens
-        id: goldens
-        if: inputs.source == '.' && inputs.preset == 'ci'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/${{ inputs.preset }}/goldens
-          key: decode-goldens-${{ runner.os }}-${{ hashFiles('tests/decode_goldens.cmake') }}
+      # DecodeGoldens_30 (RTM Testing_05): the decode goldens, filled by the fetch test and saved
+      # straight after it, before the suite can fail (PIPELINE.md rule 11).
       - name: Fetch the decode goldens
         if: inputs.source == '.' && inputs.preset == 'ci'
         run: ctest --preset ${{ inputs.preset }} -R decode_goldens_fetch

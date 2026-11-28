@@ -134,8 +134,7 @@ double luma_psnr(std::span<const std::uint8_t> a, std::span<const std::uint8_t> 
 {
     double squared = 0;
     for (std::size_t i = 0; i < SIDE * SIDE; ++i) squared += (double(a[i]) - double(b[i])) * (double(a[i]) - double(b[i]));
-    const double mse = squared / double(SIDE * SIDE);
-    return mse == 0 ? 99.0 : 10.0 * std::log10(255.0 * 255.0 / mse);
+    return encoder_test::psnr_db(squared, double(SIDE * SIDE));
 }
 
 /// A slide whose every tile is the in-focus pattern shifted by its position, white past its

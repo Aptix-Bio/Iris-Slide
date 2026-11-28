@@ -164,15 +164,17 @@ flowchart LR
 
 11. **The decode goldens are a test's download.** `tests/decode_goldens.cmake` pins the hosted
     goldens (ARCHITECTURE D27) by size and SHA-256; `scripts/fetch_decode_goldens.cmake` fetches
-    them into `build/<preset>/goldens` as the `decode_goldens_fetch` test, never at configure,
-    keeps a file whose hash already matches, and renames each download into place only once its
-    hash is checked. The `decode_goldens` and `encode_goldens` tests need it (a CTest fixture), so
-    a plain `ctest` fetches first. `_build.yml` restores the folder by a key of the pins' hash,
+    them into `build/<preset>/goldens` as the `decode_goldens_fetch` test, so a configure stays
+    offline (rule 1). It keeps a file whose hash already matches and renames each download into
+    place only once its hash is checked. The `decode_goldens` and `encode_goldens` tests need it
+    (a CTest fixture), so a plain `ctest` fetches first. The decoded-pixel and encode pins are
+    `tests/decode_goldens_pins.cmake`, apart from the download pins, so pinning a new cell's
+    encodes leaves the download pins, and the cache keyed on them, unchanged. `_build.yml`
+    restores the folder at the top of the job by a key of the download pins' hash and the cell,
     runs the fetch test as its own step and saves the folder straight after it, before the suite
-    can fail; a runner downloads the set once per set of pins. The host refuses a client that
-    sends no User-Agent of its own, so the fetch sends one. A cell whose build and CPU path has no
-    encode pins fails `encode_goldens` naming the hashes its encode gave, which are pinned from
-    that run.
+    can fail. The host refuses a client that sends no User-Agent of its own, so the fetch sends
+    one. A cell whose build and CPU path has no encode pins fails `encode_goldens` naming the
+    hashes its encode gave, which are pinned from that run.
 
 ## Pins
 

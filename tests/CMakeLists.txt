@@ -79,6 +79,16 @@ endif()
 if (IRIS_BUILD_ENCODER)
     set(IRIS_SLIDE_GOLDENS "${CMAKE_BINARY_DIR}/goldens")
     target_compile_definitions(IrisSlideTests PRIVATE IRIS_SLIDE_GOLDENS="${IRIS_SLIDE_GOLDENS}")
+    # The decoded-pixel pins, generated from decode_goldens_pins.cmake so they are written once.
+    include(${CMAKE_CURRENT_SOURCE_DIR}/decode_goldens_pins.cmake)
+    set(pins "")
+    list(LENGTH DECODE_GOLDEN_PIXELS pin_count)
+    foreach(pin IN LISTS DECODE_GOLDEN_PIXELS)
+        string(APPEND pins "    \"${pin}\",\n")
+    endforeach()
+    file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/decode_goldens_pins.hpp
+         CONTENT "// Generated from tests/decode_goldens_pins.cmake's DECODE_GOLDEN_PIXELS; edit that file.\n#pragma once\n#include <array>\n#include <string_view>\ninline constexpr std::array<std::string_view, ${pin_count}> DECODE_GOLDEN_PIXELS {\n${pins}};\n")
+    target_include_directories(IrisSlideTests PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME decode_goldens_fetch
              COMMAND ${CMAKE_COMMAND} -DDEST=${IRIS_SLIDE_GOLDENS} -P ${PROJECT_SOURCE_DIR}/scripts/fetch_decode_goldens.cmake)
     set_tests_properties(decode_goldens_fetch PROPERTIES FIXTURES_SETUP decode_goldens)
@@ -89,6 +99,8 @@ if (IRIS_BUILD_ENCODER)
                      -DPLATFORM=${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}-${CMAKE_CXX_COMPILER_ID}
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/encode_goldens_case.cmake)
     set_tests_properties(decode_goldens encode_goldens PROPERTIES FIXTURES_REQUIRED decode_goldens)
+    set_tests_properties(decode_goldens_fetch decode_goldens PROPERTIES LABELS Testing_05)
+    set_tests_properties(encode_goldens PROPERTIES LABELS Encode_12)
 endif()
 # RTM Testing_01
 # LocalSlideInputs_22.6: the folder of the maintainer's own slides the local-slide
