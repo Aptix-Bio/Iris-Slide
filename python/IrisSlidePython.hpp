@@ -171,7 +171,7 @@ inline std::string PRINT_ENCODING (Encoding encoding)
             descr << "Jpeg Encoded";
             break;
         case TILE_ENCODING_AV1:
-            descr << "AV1 Encoded (not decoded by Iris Slide)";
+            descr << "AV1 Encoded";
             break;
         case TILE_ENCODING_UASTC:
             descr << "UASTC Encoded (not transcoded by Iris Slide)";

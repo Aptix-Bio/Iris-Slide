@@ -436,6 +436,22 @@ inline Buffer DECOMPRESS_JPEG (const Buffer &compressed,
     dst_buffer->set_size(buffer_size);
     return dst_buffer;
 }
+// RTM Decode_09
+/// One focal plane of an AV1 tile, by the library's AV1 tile decoder (decode_av1_tile), which refuses
+/// by throwing.
+inline Buffer DECOMPRESS_AV1 (const Buffer &compressed,
+                              Buffer dst_buffer,
+                              Format desired_format,
+                              uint16_t plane)
+{
+    const size_t buffer_size = size_t(TILE_PIX_AREA) * BITS_PER_PIXEL(desired_format);
+    if (!dst_buffer || buffer_size > dst_buffer->capacity())
+        dst_buffer = Create_strong_buffer(buffer_size);
+    decode_av1_tile({static_cast<const std::uint8_t*>(compressed->data()), compressed->size()}, plane, desired_format,
+                    {static_cast<std::uint8_t*>(dst_buffer->data()), buffer_size});
+    dst_buffer->set_size(buffer_size);
+    return dst_buffer;
+}
 inline Buffer COMPRESS_AVIF_CPU (const Buffer &src_buffer,
                                  Format format,
                                  Quality quality,
@@ -586,7 +602,9 @@ Buffer Context_t::compress_tile(const CompressTileInfo &info) const
                                          info.subsampling,
                                          TILE_PIX_LENGTH,
                                          TILE_PIX_LENGTH);
-        case TILE_ENCODING_AV1:
+        case TILE_ENCODING_AV1: throw std::runtime_error
+            ("compress_tile refused TILE_ENCODING_AV1: the encoder writes AV1 tiles, every focal plane "
+             "of a tile in one stream (encode_av1_tile, ARCHITECTURE D22)");
         case TILE_ENCODING_UASTC:
         case TILE_ENCODING_XUASTC: throw std::runtime_error
             (unbuilt_tiles_refused("compress_tile refused", unbuilt_tile_encoding(info.encoding)));
@@ -609,6 +627,10 @@ Buffer Context_t::decompress_tile(const DecompressTileInfo &info) const
                                          TILE_PIX_LENGTH,
                                          TILE_PIX_LENGTH);
         case TILE_ENCODING_AV1:
+            return DECOMPRESS_AV1       (info.compressed,
+                                         info.optionalDestination,
+                                         info.desiredFormat,
+                                         info.plane);
         case TILE_ENCODING_UASTC:
         case TILE_ENCODING_XUASTC: throw std::runtime_error
             (unbuilt_tiles_refused("decompress_tile refused", unbuilt_tile_encoding(info.encoding)));

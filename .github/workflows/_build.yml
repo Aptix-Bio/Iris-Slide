@@ -78,8 +78,8 @@ jobs:
             dependencies/vcpkg
             dependencies/emsdk
           key: tools-${{ runner.os }}-${{ runner.arch }}-${{ inputs.preset }}-${{ hashFiles('vcpkg.json', 'scripts/bootstrap_vcpkg.cmake', 'scripts/bootstrap_emsdk.cmake') }}
-      # DecodeGoldens_30 (RTM Testing_05): the decode goldens, keyed by their download pins alone, so a
-      # runner downloads them once per set of goldens; one key per cell, so two cells of one system
+      # DecodeGoldens_30 (RTM Testing_05): the decode goldens, keyed by their download pins and the cell,
+      # so a runner downloads them once per set of goldens; one key per cell, so two cells of one system
       # never save the same key (PIPELINE.md rule 11).
       - name: Restore the decode goldens
         id: goldens
@@ -143,6 +143,11 @@ jobs:
       - name: Test
         if: inputs.source == '.' && inputs.preset == 'ci'
         run: ctest --preset ${{ inputs.preset }}
+      # FastGoldens_30.7 (RTM Encode_12): the four whole AV1 encodes, real encoding time, on a run
+      # started by hand (PIPELINE.md rule 11); the sampled tiles keep the encoder checked between.
+      - name: Whole AV1 golden encodes
+        if: inputs.source == '.' && inputs.preset == 'ci' && github.event_name == 'workflow_dispatch'
+        run: ctest --preset goldens-full
       # From the repository's root, with relative paths: a Windows workspace path loses its
       # backslashes in bash (PR #2's second run).
       - name: Package

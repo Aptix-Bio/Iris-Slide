@@ -155,7 +155,7 @@ inline std::string SERIALIZE_ENCODING (const IrisSlide::Encoding &encoding)
         case IrisSlide::TILE_ENCODING_UNDEFINED:    return "\"ENCODING_UNDEFINED\"";
         case IrisSlide::TILE_ENCODING_IRIS:         return "\"image/iris\"";
         case IrisSlide::TILE_ENCODING_JPEG:         return "\"image/jpeg\"";
-        // Iris Slide names no media type for an AV1, UASTC or XUASTC tile stream and decodes none
+        // Iris Slide names no media type for an AV1, UASTC or XUASTC tile stream, and this module decodes none
         // of them (Q11, Q13).
         case IrisSlide::TILE_ENCODING_AV1:
         case IrisSlide::TILE_ENCODING_UASTC:

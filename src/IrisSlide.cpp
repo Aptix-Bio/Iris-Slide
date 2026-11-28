@@ -223,12 +223,18 @@ Buffer Slide_t::read_slide_tile(const SlideTileReadInfo &info) const
             dst_buffer = info.optionalDestination;
     else    dst_buffer = Iris::Create_strong_buffer(dst_size);
     
+    // RTM Decode_09: a Z-stacked tile is read at the plane shown when none is named (D28).
+    const bool is_av1 = _abstraction->tileTable.encoding == TILE_ENCODING_AV1;   // alone carries a Z-stack (D9)
+    uint16_t planes = 1;
+    if (is_av1) throw_if_failed(_parser.tile_planes(info.layerIndex, info.tileIndex, planes));
+
     // Return the decompressed file structure
     dst_buffer = _context->decompress_tile({
         .compressed             = src,
         .optionalDestination    = dst_buffer,
         .desiredFormat          = info.desiredFormat,
         .encoding               = _abstraction->tileTable.encoding,
+        .plane                  = shown_plane(planes),
     });
     if (!dst_buffer) throw std::runtime_error
         ("Failed to decompress slide tile");

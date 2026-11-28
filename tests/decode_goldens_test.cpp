@@ -1,7 +1,7 @@
 // RTM Testing_05
 // DecodeGoldens_30: the hosted decode goldens (tests/decode_goldens.cmake) read on every cell. Each
-// tile of each golden slide is decoded, JPEG through Iris-Slide's own read path and AV1 by dav1d,
-// and each layer's decode is hashed.
+// tile of each golden slide is read through Iris-Slide's own read path (read_slide_tile, RGB; a
+// Z-stack's shown plane), an AV1 tile's every frame by dav1d too, and each layer's decode is hashed.
 //
 // Every decode is hashed and compared with its pin (tests/decode_goldens_pins.cmake,
 // DECODE_GOLDEN_PIXELS), one value for every cell: the sources' pixels as their DICOM source reads
@@ -247,16 +247,19 @@ std::vector<std::uint8_t> rgb_of(const dav1d_test::DecodedPlane& plane)
     return out;
 }
 
-/// One tile as its decoder gave it: a JPEG tile's RGB, or an AV1 tile's frames.
+/// One tile as read (RGB) and an AV1 tile's frames.
 struct DecodedTile {
     std::vector<std::uint8_t>            rgb;
     std::vector<dav1d_test::DecodedPlane> frames;
 };
 
-/// One tile decoded: JPEG through IrisSlide::read_slide_tile, AV1 by dav1d; what the decoder gave
-/// (JPEG's RGB, each AV1 frame's Y, Cb and Cr) is added to @p hash.
+/// A layer's two hashes: what read_slide_tile returns, and an AV1 layer's frames' Y, Cb and Cr.
+struct LayerHash { sha256_test::Sha256 read, frames; };
+
+/// One tile read through IrisSlide::read_slide_tile and, for AV1, its every frame decoded by dav1d,
+/// each added to its hash of @p hash.
 DecodedTile decoded_tile(const Golden& golden, const IrisSlide::Slide& slide, const Iris::File::Parser& parser,
-                         std::uint32_t layer, std::uint32_t tile, sha256_test::Sha256& hash)
+                         std::uint32_t layer, std::uint32_t tile, LayerHash& hash)
 {
     std::span<const Iris::BYTE> stream;
     REQUIRE(parser.tile(layer, tile, stream).succeeded());
@@ -265,16 +268,14 @@ DecodedTile decoded_tile(const Golden& golden, const IrisSlide::Slide& slide, co
     REQUIRE(parser.tile_planes(layer, tile, planes).succeeded());
     REQUIRE(planes == golden.planes);
     DecodedTile out;
-    if (golden.encoding == Iris::File::TILE_ENCODING_JPEG) {
-        const Iris::Buffer read = IrisSlide::read_slide_tile({.slide = slide, .layerIndex = layer, .tileIndex = tile,
-                                                              .desiredFormat = Iris::FORMAT_R8G8B8});
-        REQUIRE(read);
-        REQUIRE(read->size() == RGB_TILE);
-        const auto* pixels = static_cast<const std::uint8_t*>(read->data());
-        out.rgb.assign(pixels, pixels + RGB_TILE);
-        hash.update(out.rgb);
-        return out;
-    }
+    const Iris::Buffer read = IrisSlide::read_slide_tile({.slide = slide, .layerIndex = layer, .tileIndex = tile,
+                                                          .desiredFormat = Iris::FORMAT_R8G8B8});
+    REQUIRE(read);
+    REQUIRE(read->size() == RGB_TILE);
+    const auto* pixels = static_cast<const std::uint8_t*>(read->data());
+    out.rgb.assign(pixels, pixels + RGB_TILE);
+    hash.read.update(out.rgb);
+    if (golden.encoding == Iris::File::TILE_ENCODING_JPEG) return out;
     out.frames = dav1d_test::decode({reinterpret_cast<const std::uint8_t*>(stream.data()), stream.size()});
     REQUIRE(out.frames.size() == golden.planes);
     for (std::size_t k = 0; k < out.frames.size(); ++k) {
@@ -284,9 +285,9 @@ DecodedTile decoded_tile(const Golden& golden, const IrisSlide::Slide& slide, co
         REQUIRE(frame.sequence.mtrx == DAV1D_MC_BT601);
         REQUIRE(frame.sequence.color_range == FULL_RANGE);
         REQUIRE(frame.frame_type == (k == 0 ? DAV1D_FRAME_TYPE_KEY : DAV1D_FRAME_TYPE_INTER));
-        hash.update(frame.luma);
-        hash.update(frame.cb);
-        hash.update(frame.cr);
+        hash.frames.update(frame.luma);
+        hash.frames.update(frame.cb);
+        hash.frames.update(frame.cr);
     }
     return out;
 }
@@ -343,12 +344,20 @@ void check_layer(const Golden& golden, const IrisSlide::Slide& slide,
     const auto& top = table.extent.layers.back();
     const auto& extent = table.extent.layers[layer];
     const std::uint32_t tiles = extent.xTiles * extent.yTiles;
-    sha256_test::Sha256 hash;
+    LayerHash hash;
     std::vector<DecodedTile> decoded;
     for (std::uint32_t t = 0; t < tiles; ++t) decoded.push_back(decoded_tile(golden, slide, parser, std::uint32_t(layer), t, hash));
-    const std::string key = pixels_key(golden.slide, layer), sha256 = hash.hex();
-    check_pin(DECODE_GOLDEN_PIXELS, "DECODE_GOLDEN_PIXELS", key, sha256);
-    if (is_pinned(DECODE_GOLDEN_PIXELS, key, sha256)) return;
+    // What a JPEG slide's read gives is its one decode; an AV1 slide's has a row of its own, "<slide>#read".
+    const bool is_av1 = golden.encoding == Iris::File::TILE_ENCODING_AV1;
+    const std::string read_key = pixels_key(std::string(golden.slide) + (is_av1 ? "#read" : ""), layer), read = hash.read.hex();
+    check_pin(DECODE_GOLDEN_PIXELS, "DECODE_GOLDEN_PIXELS", read_key, read);
+    bool is_as_pinned = is_pinned(DECODE_GOLDEN_PIXELS, read_key, read);
+    if (is_av1) {
+        const std::string key = pixels_key(golden.slide, layer), frames = hash.frames.hex();
+        check_pin(DECODE_GOLDEN_PIXELS, "DECODE_GOLDEN_PIXELS", key, frames);
+        is_as_pinned = is_as_pinned && is_pinned(DECODE_GOLDEN_PIXELS, key, frames);
+    }
+    if (is_as_pinned) return;
     const SourcePixels source = source_pixels(golden.source, golden.planes);
     const LayerView view {.source = source, .side = std::size_t(std::lround(double(FULL) * extent.scale / top.scale)),
                           .across = extent.xTiles, .top = layer + 1 == golden.layers};

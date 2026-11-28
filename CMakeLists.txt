@@ -100,6 +100,9 @@ find_package(hwy CONFIG REQUIRED)
 find_package(libjpeg-turbo CONFIG REQUIRED)
 find_package(libavif CONFIG REQUIRED)
 find_package(PNG REQUIRED)
+# RTM Decode_09: dav1d decodes AV1 tiles (ARCHITECTURE D28), through the CMake config its overlay
+# port adds (ports/dav1d).
+find_package(unofficial-dav1d CONFIG REQUIRED)
 # Iris-Headers' Vulkan types (priv/IrisCoreVulkan.hpp, included by IrisSlideContext.cpp): headers only.
 find_package(VulkanHeaders CONFIG REQUIRED)
 find_package(VulkanMemoryAllocator CONFIG REQUIRED)
@@ -113,6 +116,7 @@ set (
     $<IF:$<TARGET_EXISTS:libjpeg-turbo::turbojpeg-static>,libjpeg-turbo::turbojpeg-static,libjpeg-turbo::turbojpeg>
     avif
     PNG::PNG
+    unofficial::dav1d::dav1d
 )
 set (IrisSlideEncoderDependencies ${IrisSlideDependencies} Threads::Threads)
 if (IRIS_BUILD_ENCODER)
@@ -138,6 +142,7 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideCache.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlide.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideJpegFrames.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideAv1Decode.cpp
 )
 # The Highway kernels and the reduction are optimised in every build type: at -O0 each vector
 # intrinsic is an out-of-line call, which makes a debug encode tens of times slower without making

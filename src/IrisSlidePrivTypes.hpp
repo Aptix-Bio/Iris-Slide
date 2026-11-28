@@ -22,6 +22,7 @@ struct DecompressTileInfo {
     Buffer          optionalDestination = NULL;
     Format          desiredFormat       = Iris::FORMAT_UNDEFINED;
     Encoding        encoding            = TILE_ENCODING_UNDEFINED;
+    uint16_t        plane               = 0;    // the focal plane of a Z-stacked (AV1) tile, in Z order
 };
 struct CompressImageInfo {
     Buffer          pixelArray          = NULL;

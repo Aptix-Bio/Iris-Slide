@@ -32,7 +32,7 @@ The Iris Slide encoder reads a DICOM whole-slide image and writes it as an Iris 
 
 **Key Features:**
 - **Sources**: a DICOM whole-slide series' highest-resolution instance (TILED_FULL), its frames JPEG, JPEG 2000 or HTJ2K, read from a read-only memory map so every worker reads its own frames at once
-- **Tiles**: 256-pixel tiles re-cut from frames of any size, encoded as JPEG (quality and chroma subsampling set by the caller, 90 and 4:2:2 by default) or AV1 (libaom; BT.601 at full range, 8-bit 4:2:0, one bare stream per tile). Iris Slide does not yet decode AV1 tiles, nor encode or decode the UASTC and XUASTC tile encodings; reading a slide whose tiles declare one is refused with an error naming the encoding
+- **Tiles**: 256-pixel tiles re-cut from frames of any size, encoded as JPEG (quality and chroma subsampling set by the caller, 90 and 4:2:2 by default) or AV1 (libaom; BT.601 at full range, 8-bit 4:2:0, one bare stream per tile). Both are decoded (AV1 by dav1d), a Z-stacked tile at its middle focal plane. Iris Slide does not yet encode or decode the UASTC and XUASTC tile encodings; reading a slide whose tiles declare one is refused with an error naming the encoding
 - **Layers**: each lower layer derived by a 2x Mitchell-Netravali reduction in fixed-point arithmetic, the same bytes on every CPU, down to the first that fits one tile; a layer step of any power of two from 2 between written layers (default 2)
 - **Deterministic and bounded**: the same source and options give a byte-identical file; memory held at once stays within a budget (half of physical memory by default), and while the operating system reports memory pressure the encoder holds less, down to the least the slide needs
 - **Identity**: from DICOM only the pixel spacing, magnification, ICC profile and, for a Z-stack, the focal-plane spacing (DistanceBetweenFocalPlanes, written as MICRONS_PLANE) are carried; the caller's I2S attributes are the slide's only attributes
@@ -63,8 +63,8 @@ The Builder writes each block where the head is when it is asked, so the encoder
 **Requirements:**
 - C++ 20 Standard Library
 - On Windows, Visual Studio 2022 with its C++ Clang tools for Windows: libaom is compiled by Visual Studio's clang-cl, whichever compiler builds Iris-Slide ([development/PIPELINE.md](development/PIPELINE.md) rule 5)
-- [libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo), and [libavif](https://github.com/AOMediaCodec/libavif) for AVIF associated images
-- [libdicom](https://github.com/ImagingDataCommons/libdicom), [OpenJPEG](https://github.com/uclouvain/openjpeg), [libaom](https://aomedia.googlesource.com/aom) and [libyuv](https://chromium.googlesource.com/libyuv/libyuv) (for the encoder only), and [dav1d](https://code.videolan.org/videolan/dav1d) (for the tests only)
+- [libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo), [dav1d](https://code.videolan.org/videolan/dav1d) for AV1 tiles, and [libavif](https://github.com/AOMediaCodec/libavif) for AVIF associated images
+- [libdicom](https://github.com/ImagingDataCommons/libdicom), [OpenJPEG](https://github.com/uclouvain/openjpeg), [libaom](https://aomedia.googlesource.com/aom) and [libyuv](https://chromium.googlesource.com/libyuv/libyuv) (for the encoder only)
 
 ## Building From Source
 

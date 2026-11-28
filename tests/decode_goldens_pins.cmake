@@ -30,7 +30,8 @@ set(DECODE_GOLDEN_TILE_ENCODES
 # held to the same, which every cell's run checks. <path>|<layer>|<SHA-256>: for a source, layer 0 and the RGBA its
 # DICOM source reads, tile after tile in row order, each tile's planes in Z order; for a golden
 # slide, each layer's tiles in row order, a JPEG tile as the RGB read_slide_tile returns and an AV1
-# tile as each frame's 4:2:0 planes (Y, Cb, Cr, tightly packed) in stream order. Also hosted as
+# tile as each frame's 4:2:0 planes (Y, Cb, Cr, tightly packed) in stream order. "<slide>#read" is
+# an AV1 layer as read_slide_tile returns it: RGB of the plane shown (the middle one, ARCHITECTURE D28). Also hosted as
 # decoded.json beside the goldens, so every reader of them checks the same values.
 set(DECODE_GOLDEN_PIXELS
     "src/grid_8x8/grid_8x8.dcm|0|3094f0f0760a8276fb298c340bec5eecbeb5f5b7235cc8b5e9b881c76282aa6d"
@@ -56,4 +57,18 @@ set(DECODE_GOLDEN_PIXELS
     "iris/step4/grid_8x8_z5.av1.iris|0|ebe17d0949976bda03ef58356035b41ef24f5ad8599d922ac68a59b51091e698"
     "iris/step4/grid_8x8_z5.av1.iris|1|b67027288fd29f1149b89b858ac8a3472d2e0fbeb2ac8d4b73b8802513b150aa"
     "iris/step4/grid_8x8_z5.av1.iris|2|c7888d156c2d58a73702008233cf174192c1a8bb778b6a45896b4a3ef36749fe"
+    "iris/grid_8x8.av1.iris#read|0|733a4900238ecd4b87211e775b612a4c6a0c8b4eb61508b808c80e65153dbf17"
+    "iris/grid_8x8.av1.iris#read|1|5ce02c537eb9d6cab1ebdd67e5b7cd6391a54ecf16f6be81854a34cdc99e3754"
+    "iris/grid_8x8.av1.iris#read|2|b060d63b9e38c73045762b7ac842b8c8a9049e613513aa77dd4299133018eaf2"
+    "iris/grid_8x8.av1.iris#read|3|6077fd2abd013b1ff975cb3b436a59bbb6ada5ab9711f1df981b3b0e6a8b43bb"
+    "iris/grid_8x8_z5.av1.iris#read|0|96a5aa8635fc46f27bfa1c91acf2be17092f2af5b76166c222ecd07363f245cc"
+    "iris/grid_8x8_z5.av1.iris#read|1|f10e67a8f6ee77c25ba614564ddd6ea72d80fa40507258e5cb54b02eb5420404"
+    "iris/grid_8x8_z5.av1.iris#read|2|4c5154746762a98e7aef3ffcda3ca4cacb712852eb0ccf3665acb46078fe26a1"
+    "iris/grid_8x8_z5.av1.iris#read|3|0eae92201b88bb2479a9f0619f30006d3a692b1e2c46a263e01950dccb5853b6"
+    "iris/step4/grid_8x8.av1.iris#read|0|363358176c8650fdc6fec75ed841441fb9531d6602f966fe80ffd05bba6ef66e"
+    "iris/step4/grid_8x8.av1.iris#read|1|5ce02c537eb9d6cab1ebdd67e5b7cd6391a54ecf16f6be81854a34cdc99e3754"
+    "iris/step4/grid_8x8.av1.iris#read|2|6077fd2abd013b1ff975cb3b436a59bbb6ada5ab9711f1df981b3b0e6a8b43bb"
+    "iris/step4/grid_8x8_z5.av1.iris#read|0|d79ddef44c36d0342a819252630cb441af9f666ee7b93d1f607cd667b15c0e51"
+    "iris/step4/grid_8x8_z5.av1.iris#read|1|f10e67a8f6ee77c25ba614564ddd6ea72d80fa40507258e5cb54b02eb5420404"
+    "iris/step4/grid_8x8_z5.av1.iris#read|2|0eae92201b88bb2479a9f0619f30006d3a692b1e2c46a263e01950dccb5853b6"
 )
