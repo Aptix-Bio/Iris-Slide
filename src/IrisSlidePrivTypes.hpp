@@ -24,6 +24,7 @@ struct DecompressTileInfo {
     Encoding        encoding            = TILE_ENCODING_UNDEFINED;
     uint16_t        plane               = 0;    // the focal plane of a Z-stacked (AV1) tile, in Z order
     uint32_t        length              = TILE_PIX_LENGTH;  // the tile length, the file's TILE_LENGTH
+    uint16_t        mip_levels          = 1;    // a UASTC tile's levels, the file's MIP_LEVELS (0 and 1: level 0 alone)
 };
 struct CompressImageInfo {
     Buffer          pixelArray          = NULL;

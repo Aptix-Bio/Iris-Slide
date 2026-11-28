@@ -13,14 +13,12 @@
 #include <cstdint>
 #include <span>
 #include <vector>
+#include "IrisSlideBlockDecode.hpp"
 #include "IrisSlideRetile.hpp"
 #include "IrisSlideTypes.hpp"
 
 namespace IrisSlide {
 // RTM Encode_14
-/// One UASTC LDR 4x4 block: 16 bytes for 4 x 4 pixels.
-constexpr std::size_t   UASTC_BLOCK_BYTES = 16;
-constexpr std::uint32_t UASTC_BLOCK_EDGE  = 4;
 /// The most mip levels a RECUT_TILE tile carries: its coarsest level is one block (256 >> 6 = 4).
 constexpr std::uint32_t UASTC_LEVELS_MAX  = 7;
 /// The efforts a UASTC encode takes, Basis Universal's pack levels from cPackUASTCLevelFastest (0)
@@ -49,9 +47,6 @@ void initialise_basis_universal ();
 /// count: round(log2(step)) + 1, so a viewer between two layers has levels down to the coarser
 /// layer's resolution (D11; TileMipLevels_28.4). @p layer_step is a power of two from 2 (D20).
 std::uint32_t default_mip_levels (std::uint32_t layer_step);
-
-/// The bytes of level @p level of a @p length-pixel tile: ceil((length >> level) / 4)² blocks.
-std::size_t uastc_level_bytes (std::uint32_t length, std::uint32_t level) noexcept;
 
 /// The RGBA8 pixels of each of @p mip_levels levels of @p rgba (RECUT_TILE² × 4 bytes), level 0
 /// the tile itself and each later level the 2x reduction of D15 of the one above, with pixels

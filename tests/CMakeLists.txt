@@ -17,7 +17,7 @@ if (IRIS_BUILD_ENCODER)
                    source_codec_test.cpp openjpeg_frames_test.cpp jpeg_frames_test.cpp
                    local_slides_test.cpp dicom_series_test.cpp
                    retile_test.cpp reduce_test.cpp encoder_rewrite_test.cpp
-                   dicom_frames_test.cpp dicom_source_test.cpp av1_tiles_test.cpp av1_decode_test.cpp tile_read_test.cpp memory_pressure_test.cpp uastc_tiles_test.cpp xuastc_tiles_test.cpp
+                   dicom_frames_test.cpp dicom_source_test.cpp av1_tiles_test.cpp av1_decode_test.cpp tile_read_test.cpp memory_pressure_test.cpp uastc_tiles_test.cpp xuastc_tiles_test.cpp block_decode_test.cpp
                    decode_goldens_test.cpp)
     set(test_dependencies ${IrisSlideEncoderDependencies})
 endif()

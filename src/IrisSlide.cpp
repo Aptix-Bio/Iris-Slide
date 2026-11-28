@@ -277,6 +277,7 @@ void Slide_t::read_tile(const TileReadDesc& desc, const TileReadInfo& info, Buff
         .encoding               = info.encoding,
         .plane                  = info.z_plane,
         .length                 = info.length,
+        .mip_levels             = _abstraction->tileTable.mipLevels,
     });
     if (decoded != pixels) throw std::runtime_error("the decoder wrote to another buffer than the one given");
 }

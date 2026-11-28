@@ -439,6 +439,24 @@ inline Buffer DECOMPRESS_AV1 (const Buffer &compressed,
     dst_buffer->set_size(buffer_size);
     return dst_buffer;
 }
+// RTM Decode_11: a UASTC or XUASTC tile's pixels (D32), sized from the file's tile length as AV1's are.
+inline Buffer DECOMPRESS_BLOCKS (const Buffer &compressed,
+                                 Buffer dst_buffer,
+                                 Format desired_format,
+                                 Encoding encoding,
+                                 uint16_t mip_levels,
+                                 uint32_t length)
+{
+    const size_t buffer_size = size_t(length) * length * bytes_per_pixel(desired_format);
+    if (!dst_buffer || buffer_size > dst_buffer->capacity())
+        dst_buffer = Create_strong_buffer(buffer_size);
+    const std::span<const std::uint8_t> stream {static_cast<const std::uint8_t*>(compressed->data()), compressed->size()};
+    const std::span<std::uint8_t> pixels {static_cast<std::uint8_t*>(dst_buffer->data()), buffer_size};
+    if (encoding == TILE_ENCODING_UASTC) decode_uastc_tile(stream, length, mip_levels, desired_format, pixels);
+    else decode_xuastc_tile(stream, length, desired_format, pixels);
+    dst_buffer->set_size(buffer_size);
+    return dst_buffer;
+}
 inline Buffer COMPRESS_AVIF_CPU (const Buffer &src_buffer,
                                  Format format,
                                  Quality quality,
@@ -592,9 +610,11 @@ Buffer Context_t::compress_tile(const CompressTileInfo &info) const
         case TILE_ENCODING_AV1: throw std::runtime_error
             ("compress_tile refused TILE_ENCODING_AV1: the encoder writes AV1 tiles, every focal plane "
              "of a tile in one stream (encode_av1_tile, ARCHITECTURE D22)");
-        case TILE_ENCODING_UASTC:
+        case TILE_ENCODING_UASTC: throw std::runtime_error
+            ("compress_tile refused TILE_ENCODING_UASTC: the encoder writes UASTC tiles, every mip level in one "
+             "Zstandard frame (encode_uastc_tile, ARCHITECTURE D30)");
         case TILE_ENCODING_XUASTC: throw std::runtime_error
-            (unbuilt_tiles_refused("compress_tile refused", unbuilt_tile_encoding(info.encoding)));
+            ("compress_tile refused TILE_ENCODING_XUASTC: the encoder writes XUASTC tiles (encode_xuastc_tile, ARCHITECTURE D31)");
         case TILE_ENCODING_IRIS: throw std::runtime_error
             ("compress_tile refused TILE_ENCODING_IRIS: the licensed codec is loaded at run time by its licensees (D5)");
     } throw std::runtime_error("compress_tile refused tile encoding " + std::to_string(int(info.encoding)) + ", which IFE does not define");
@@ -619,8 +639,13 @@ Buffer Context_t::decompress_tile(const DecompressTileInfo &info) const
                                          info.plane,
                                          info.length);
         case TILE_ENCODING_UASTC:
-        case TILE_ENCODING_XUASTC: throw std::runtime_error
-            (unbuilt_tiles_refused("decompress_tile refused", unbuilt_tile_encoding(info.encoding)));
+        case TILE_ENCODING_XUASTC:
+            return DECOMPRESS_BLOCKS    (info.compressed,
+                                         info.optionalDestination,
+                                         info.desiredFormat,
+                                         info.encoding,
+                                         info.mip_levels,
+                                         info.length);
         case TILE_ENCODING_IRIS: throw std::runtime_error
             ("decompress_tile refused TILE_ENCODING_IRIS: the licensed codec is loaded at run time by its licensees (D5)");
     } throw std::runtime_error("decompress_tile refused tile encoding " + std::to_string(int(info.encoding)) + ", which IFE does not define");

@@ -80,12 +80,6 @@ std::uint32_t default_mip_levels (std::uint32_t layer_step)
     return static_cast<std::uint32_t>(std::countr_zero(layer_step)) + 1;
 }
 
-std::size_t uastc_level_bytes (std::uint32_t length, std::uint32_t level) noexcept
-{
-    const std::size_t across = ((length >> level) + UASTC_BLOCK_EDGE - 1) / UASTC_BLOCK_EDGE;
-    return across * across * UASTC_BLOCK_BYTES;
-}
-
 std::vector<std::vector<std::uint8_t>> uastc_tile_levels (std::span<const std::uint8_t> rgba, std::uint32_t mip_levels)
 {
     constexpr std::size_t TILE_BYTES = std::size_t{RECUT_TILE} * RECUT_TILE * RGBA_BYTES;

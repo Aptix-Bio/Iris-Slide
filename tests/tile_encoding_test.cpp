@@ -48,39 +48,27 @@ TEST_CASE("A tile requested as TILE_ENCODING_AV1 is refused on encode, naming th
                         ContainsSubstring("TILE_ENCODING_AV1"));
 }
 
-// TileEncodingBlocksRefused_3.7. Decided 2026-11-25: tile encodings 4 and 5 are the GPU
-// block-compressed TILE_ENCODING_UASTC and TILE_ENCODING_XUASTC. Iris-Slide neither transcodes
-// nor encodes them yet (development/ARCHITECTURE.md Q13, Q14), so a tile table that declares
-// one is refused with an error naming it.
+// TileEncodingBlocksRefused_3.7, amended 2026-11-28: the GPU block-compressed TILE_ENCODING_UASTC
+// and TILE_ENCODING_XUASTC are decoded (BlockTileTranscode_5.5, D32) and written by the encoder's
+// own block encoders (D30, D31), so the codec context's compress_tile, which no encode reaches for
+// them, refuses them naming the encoder that writes them.
 namespace {
 struct BlockEncoding {
     IrisSlide::Encoding encoding;
     const char*         name;
 };
-// The bytes of a Zstandard frame's magic number, little-endian (RFC 8878 section 3.1.1). The
-// refusal comes before the stream is read, so its content only has to be non-empty.
-constexpr std::array<std::uint8_t, 4> ZSTANDARD_MAGIC {0x28, 0xB5, 0x2F, 0xFD};
 }
 
-TEST_CASE("A tile declared TILE_ENCODING_UASTC or TILE_ENCODING_XUASTC is refused on decode "
-          "and on encode, naming the encoding", "[Decode][Encode][Decode_10]")
+TEST_CASE("The codec context's compress_tile refuses a UASTC or XUASTC tile, naming the encoder that writes it", "[Encode][Encode_14]")
 {
     const auto block = GENERATE(BlockEncoding {IrisSlide::TILE_ENCODING_UASTC,  "TILE_ENCODING_UASTC"},
                                 BlockEncoding {IrisSlide::TILE_ENCODING_XUASTC, "TILE_ENCODING_XUASTC"});
     const IrisSlide::Context_t context {IrisSlide::ContextCreateInfo {}};
-    const Iris::Buffer stream = Iris::Wrap_weak_buffer_fom_data
-        (ZSTANDARD_MAGIC.data(), ZSTANDARD_MAGIC.size());
-    REQUIRE_THROWS_WITH(context.decompress_tile({
-                            .compressed     = stream,
-                            .desiredFormat  = Iris::FORMAT_R8G8B8A8,
-                            .encoding       = block.encoding,
-                        }),
-                        ContainsSubstring(block.name));
     const Iris::Buffer pixels = Iris::Create_strong_buffer(TILE_SIDE * TILE_SIDE * RGBA_BYTES);
     REQUIRE_THROWS_WITH(context.compress_tile({
                             .pixelArray = pixels,
                             .format     = Iris::FORMAT_R8G8B8A8,
                             .encoding   = block.encoding,
                         }),
-                        ContainsSubstring(block.name));
+                        ContainsSubstring(block.name) && ContainsSubstring("the encoder writes"));
 }

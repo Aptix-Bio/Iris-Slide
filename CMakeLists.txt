@@ -103,6 +103,10 @@ find_package(PNG REQUIRED)
 # RTM Decode_09: dav1d decodes AV1 tiles (ARCHITECTURE D28), through the CMake config its overlay
 # port adds (ports/dav1d).
 find_package(unofficial-dav1d CONFIG REQUIRED)
+# RTM Decode_11, Encode_14: Basis Universal transcodes and packs UASTC and XUASTC tiles, and
+# Zstandard holds a UASTC tile's levels (ARCHITECTURE D11, D19, D30-D32).
+find_package(basisu CONFIG REQUIRED)
+find_package(zstd CONFIG REQUIRED)
 # Iris-Headers' Vulkan types (priv/IrisCoreVulkan.hpp, included by IrisSlideContext.cpp): headers only.
 find_package(VulkanHeaders CONFIG REQUIRED)
 find_package(VulkanMemoryAllocator CONFIG REQUIRED)
@@ -117,6 +121,8 @@ set (
     avif
     PNG::PNG
     unofficial::dav1d::dav1d
+    basisu::basisu_encoder
+    zstd::libzstd
 )
 set (IrisSlideEncoderDependencies ${IrisSlideDependencies} Threads::Threads)
 if (IRIS_BUILD_ENCODER)
@@ -129,11 +135,6 @@ if (IRIS_BUILD_ENCODER)
     find_package(AOM CONFIG REQUIRED)
     find_package(libyuv CONFIG REQUIRED)
     list(APPEND IrisSlideEncoderDependencies AOM::aom yuv)
-    # RTM Encode_14: Basis Universal packs UASTC LDR 4x4 blocks and Zstandard frames a tile's levels
-    # (ARCHITECTURE D11, D19).
-    find_package(basisu CONFIG REQUIRED)
-    find_package(zstd CONFIG REQUIRED)
-    list(APPEND IrisSlideEncoderDependencies basisu::basisu_encoder zstd::libzstd)
 endif()
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -148,6 +149,7 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlide.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideJpegFrames.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideAv1Decode.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideBlockDecode.cpp
 )
 # The Highway kernels and the reduction are optimised in every build type: at -O0 each vector
 # intrinsic is an out-of-line call, which makes a debug encode tens of times slower without making

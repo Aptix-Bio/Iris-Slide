@@ -22,19 +22,6 @@ constexpr int FULL_RANGE = 1;   // dav1d's color_range for full range
 
 constexpr std::size_t CHROMA_STEP = 2;   // 4:2:0: a chroma sample covers 2 x 2 pixels
 
-/// Where red, green and blue sit in a pixel of a format, and its bytes per pixel.
-struct Layout { std::size_t channels, red, green, blue; };
-Layout layout_of (Iris::Format format)
-{
-    switch (format) {
-        case Iris::FORMAT_R8G8B8:
-        case Iris::FORMAT_R8G8B8A8: return {bytes_per_pixel(format), 0, 1, 2};
-        case Iris::FORMAT_B8G8R8:
-        case Iris::FORMAT_B8G8R8A8: return {bytes_per_pixel(format), 2, 1, 0};
-        case Iris::FORMAT_UNDEFINED: break;
-    }
-    throw std::runtime_error("AV1 tile: pixel format " + std::to_string(int(format)) + " is not an 8-bit RGB or RGBA layout");
-}
 
 /// A dav1d decoder on the calling thread, for one stream, so nothing of one tile reaches the next
 /// (opening and closing one took 3.3 us, macOS arm64, 2026-11-28; whether keeping one per thread
@@ -91,7 +78,7 @@ void check_frame (const Dav1dPicture& picture, std::uint32_t length)
                                  ") at full range (" + std::to_string(FULL_RANGE) + ") is read");
 }
 
-void convert (const Dav1dPicture& picture, std::uint32_t length, const Layout& layout, std::uint8_t* out) noexcept
+void convert (const Dav1dPicture& picture, std::uint32_t length, const PixelLayout& layout, std::uint8_t* out) noexcept
 {
     // Pre: check_frame passed @p picture; @p out holds length x length pixels of @p layout.
     const auto* luma = static_cast<const std::uint8_t*>(picture.data[0]);
@@ -116,7 +103,7 @@ void decode_av1_tile (std::span<const std::uint8_t> stream, std::uint16_t plane,
                       Iris::Format format, std::span<std::uint8_t> pixels)
 {
     // Pre: none; every argument is checked here before dav1d sees the stream.
-    const Layout layout = layout_of(format);
+    const PixelLayout layout = pixel_layout(format);
     const std::size_t needed = std::size_t{length} * length * layout.channels;
     if (pixels.size() < needed)
         throw std::runtime_error("AV1 tile: " + std::to_string(pixels.size()) + " bytes were given for the " + std::to_string(needed) + " it decodes to");

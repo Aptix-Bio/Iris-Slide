@@ -10,6 +10,8 @@
 #define IrisSlideGeometry_hpp
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <stdexcept>
 
 #include "IrisTypes.hpp"
 
@@ -32,6 +34,22 @@ constexpr std::size_t bytes_per_pixel (Iris::Format format) noexcept
         case Iris::FORMAT_UNDEFINED: break;
     }
     return 0;
+}
+/// Where red, green and blue sit in a pixel of an 8-bit RGB or RGBA layout, and its bytes per pixel:
+/// the one table every decoder writes its pixels through.
+struct PixelLayout { std::size_t channels, red, green, blue; };
+/// The layout of @p format; throws std::runtime_error naming it when it is not 8-bit RGB, BGR, RGBA
+/// or BGRA.
+inline PixelLayout pixel_layout (Iris::Format format)
+{
+    switch (format) {
+        case Iris::FORMAT_R8G8B8:
+        case Iris::FORMAT_R8G8B8A8: return {bytes_per_pixel(format), 0, 1, 2};
+        case Iris::FORMAT_B8G8R8:
+        case Iris::FORMAT_B8G8R8A8: return {bytes_per_pixel(format), 2, 1, 0};
+        case Iris::FORMAT_UNDEFINED: break;
+    }
+    throw std::runtime_error("pixel format " + std::to_string(int(format)) + " is not an 8-bit RGB or RGBA layout");
 }
 /// A tile's alpha: every pixel opaque. Named ALPHA_OPAQUE since <wingdi.h> defines OPAQUE as a macro.
 constexpr std::uint8_t ALPHA_OPAQUE = 0xFF;
