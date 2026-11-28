@@ -17,6 +17,14 @@ set(DECODE_GOLDEN_ENCODES
     "Darwin-arm64-AppleClang|iris/step4/grid_8x8_z5.av1.iris|b1f24ab5c8b0769640c4fb0d7320a01328ffcd5d060bc648495456e6c8021254"
 )
 
+# This build's AV1 tile streams of the sampled full-resolution source tiles (tiles 0, 27, 36 and 63),
+# encoded at the goldens' quality 90 and effort 0, concatenated and hashed: <platform>|<golden>|<SHA-256>.
+# On macOS arm64, which made the goldens, each equals the hash of the golden's own stored streams.
+set(DECODE_GOLDEN_TILE_ENCODES
+    "Darwin-arm64-AppleClang|iris/grid_8x8.av1.iris|a0b6927636bedc33b66c7f6319036da73dab9908e91b90d8b606456b052d0763"
+    "Darwin-arm64-AppleClang|iris/grid_8x8_z5.av1.iris|f113f324b61dd22ac53b7e08ea028b75fcc3e8eefae00c29f2b1f4f430441799"
+)
+
 # What the goldens decode to, the same on every cell (ARCHITECTURE D27): AV1's decoding process is
 # exact and OpenJPEG's lossless HTJ2K decode is exact; libjpeg-turbo at its default accurate DCT is
 # held to the same, which every cell's run checks. <path>|<layer>|<SHA-256>: for a source, layer 0 and the RGBA its

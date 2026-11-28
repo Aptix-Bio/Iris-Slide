@@ -8,25 +8,38 @@
 // them (the forward path's input) and each layer of each golden as it decodes (the backward path).
 // A value with no pin fails naming the row to pin, so a pin is always taken from a run.
 //
-// The pixels are checked too, so a failed hash says where and how far: the goldens are tissue, so
-// a decoder that diverges shows, and every check names a decoy it must beat, so a tile in the wrong
-// place or a plane out of Z order fails even when its pixels are good.
+// The pixels are compared only when a layer's hash differs from its pin, since the hash already
+// decides pass or fail and the comparison costs half the run: the comparison then says where and
+// how far. The goldens are tissue, so a decoder that diverges shows, and every check names a decoy
+// it must beat, so a tile in the wrong place or a plane out of Z order fails even when its pixels
+// are good.
 // - Full resolution: each tile within TOP_FLOOR_DB of its own source tile, and nearer it than any
 //   neighbour's or than the tile at its transposed position.
-// - Every layer of a Z-stack: frame k nearer plane k than any other plane, frame 0 the key frame
-//   and every later frame an inter frame, BT.601 at full range.
+// - Every layer of a Z-stack: frame k nearer plane k than any other plane.
 // - Lower layers: each tile nearer a box reduction of its own position and plane than of a
 //   neighbour's. The encoder's Mitchell-Netravali kernel keeps more detail than a box, so the two
 //   differ at every edge (25-28 dB measured on these goldens); the floor there is loose and the
 //   decoys do the placing.
+// Each AV1 frame's structure is checked on every run: frame 0 the key frame and every later frame
+// an inter frame, BT.601 at full range.
 //
-// Hidden from the default run ([.goldens]) and registered as the `decode_goldens` test, which
-// needs the `decode_goldens_fetch` test's folder (tests/CMakeLists.txt).
+// The forward path is sampled: this build's AV1 tile encoder, over a few full-resolution source
+// tiles, gives the streams' pinned SHA-256 for this build and CPU path (DECODE_GOLDEN_TILE_ENCODES).
+// A tile is encoded on one thread from its source pixels alone, so a sampled tile's stream is the
+// golden's own tile stream on the cell that made it. The whole files are compared by the
+// encode_goldens_full tests, which run on request.
+//
+// Each check is its own test case and its own ctest, so a parallel ctest runs them side by side.
+//
+// Hidden from the default run ([.goldens]) and registered as the `decode_golden_<name>` tests,
+// which need the `decode_goldens_fetch` test's folder (tests/CMakeLists.txt).
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <span>
 #include <string>
@@ -37,6 +50,7 @@
 
 #include "IrisBuffer.hpp"
 #include "IrisFileExtension.hpp"
+#include "IrisSlideAv1Tiles.hpp"
 #include "IrisSlideCore.hpp"
 #include "IrisSlideSource.hpp"
 #include "dav1d_support.hpp"
@@ -57,8 +71,13 @@ constexpr double CR_TO_R = 1.402, CB_TO_G = 0.344136, CR_TO_G = 0.714136, CB_TO_
 constexpr double CHROMA_ZERO = 128.0;
 constexpr int FULL_RANGE = 1;                    // dav1d's color_range for full range
 constexpr std::uint8_t WHITE = 0xFF;             // a derived layer's padding past the slide (D15)
+constexpr std::uint32_t STACK_PLANES = 5;        // the Z-stack goldens' focal planes
 constexpr int BLOCK = 3, CENTRE = BLOCK * BLOCK / 2;   // a tile's 3 x 3 neighbourhood and its own place in it
 
+/// The goldens, each one row of GOLDENS.
+enum GoldenId : std::size_t { JPEG_S2, AV1_S2, Z5_S2, JPEG_S4, AV1_S4, Z5_S4 };
+constexpr const char* SOURCE_SINGLE = "src/grid_8x8/grid_8x8.dcm";
+constexpr const char* SOURCE_Z5 = "src/grid_8x8_z5/grid_8x8_z5.dcm";
 struct Golden {
     const char*          slide;     // under the goldens folder
     const char*          source;    // the lossless source it was encoded from
@@ -67,12 +86,12 @@ struct Golden {
     std::size_t          layers;    // layer step 2: 8, 4, 2, 1 tiles across; step 4: 8, 2, 1
 };
 constexpr std::array GOLDENS {
-    Golden {"iris/grid_8x8.jpeg.iris",         "src/grid_8x8/grid_8x8.dcm",       Iris::File::TILE_ENCODING_JPEG, 1, 4},
-    Golden {"iris/grid_8x8.av1.iris",          "src/grid_8x8/grid_8x8.dcm",       Iris::File::TILE_ENCODING_AV1,  1, 4},
-    Golden {"iris/grid_8x8_z5.av1.iris",       "src/grid_8x8_z5/grid_8x8_z5.dcm", Iris::File::TILE_ENCODING_AV1,  5, 4},
-    Golden {"iris/step4/grid_8x8.jpeg.iris",   "src/grid_8x8/grid_8x8.dcm",       Iris::File::TILE_ENCODING_JPEG, 1, 3},
-    Golden {"iris/step4/grid_8x8.av1.iris",    "src/grid_8x8/grid_8x8.dcm",       Iris::File::TILE_ENCODING_AV1,  1, 3},
-    Golden {"iris/step4/grid_8x8_z5.av1.iris", "src/grid_8x8_z5/grid_8x8_z5.dcm", Iris::File::TILE_ENCODING_AV1,  5, 3},
+    Golden {"iris/grid_8x8.jpeg.iris",         SOURCE_SINGLE, Iris::File::TILE_ENCODING_JPEG, 1, 4},
+    Golden {"iris/grid_8x8.av1.iris",          SOURCE_SINGLE, Iris::File::TILE_ENCODING_AV1,  1, 4},
+    Golden {"iris/grid_8x8_z5.av1.iris",       SOURCE_Z5,     Iris::File::TILE_ENCODING_AV1,  STACK_PLANES, 4},
+    Golden {"iris/step4/grid_8x8.jpeg.iris",   SOURCE_SINGLE, Iris::File::TILE_ENCODING_JPEG, 1, 3},
+    Golden {"iris/step4/grid_8x8.av1.iris",    SOURCE_SINGLE, Iris::File::TILE_ENCODING_AV1,  1, 3},
+    Golden {"iris/step4/grid_8x8_z5.av1.iris", SOURCE_Z5,     Iris::File::TILE_ENCODING_AV1,  STACK_PLANES, 3},
 };
 
 std::filesystem::path goldens_folder()
@@ -85,19 +104,24 @@ std::filesystem::path goldens_folder()
 #endif
 }
 
-/// Checks @p sha256, the hash of @p path's layer @p layer, against its pin; with no pin, fails
-/// naming the row tests/decode_goldens_pins.cmake needs.
-void check_pin(std::string_view path, std::size_t layer, const std::string& sha256)
+/// Checks @p sha256 against the pin of @p key ("a|b|") in @p pins, tests/decode_goldens_pins.cmake's
+/// list @p list; with no pin, fails naming the row to add. Returns whether it is the pinned value.
+bool check_pin(std::span<const std::string_view> pins, const char* list, const std::string& key, const std::string& sha256)
 {
-    const std::string row = std::string(path) + "|" + std::to_string(layer) + "|";
-    const auto pin = std::find_if(DECODE_GOLDEN_PIXELS.begin(), DECODE_GOLDEN_PIXELS.end(),
-                                  [&row](std::string_view p) { return p.starts_with(row); });
-    if (pin == DECODE_GOLDEN_PIXELS.end()) {
-        FAIL_CHECK("no pin in DECODE_GOLDEN_PIXELS for this decode: \"" << row << sha256 << "\"");
-        return;
+    const auto pin = std::find_if(pins.begin(), pins.end(), [&key](std::string_view p) { return p.starts_with(key); });
+    if (pin == pins.end()) {
+        FAIL_CHECK("no pin in " << list << " for: \"" << key << sha256 << "\"");
+        return false;
     }
-    INFO("decoded: \"" << row << sha256 << "\"");
-    CHECK(pin->substr(row.size()) == sha256);
+    INFO("got: \"" << key << sha256 << "\"");
+    CHECK(pin->substr(key.size()) == sha256);
+    return pin->substr(key.size()) == sha256;
+}
+
+/// check_pin for what @p path's layer @p layer decoded to.
+bool check_pixels(std::string_view path, std::size_t layer, const std::string& sha256)
+{
+    return check_pin(DECODE_GOLDEN_PIXELS, "DECODE_GOLDEN_PIXELS", std::string(path) + "|" + std::to_string(layer) + "|", sha256);
 }
 
 /// The full-resolution source, every plane as RGB: plane-major, then tile-major in row order.
@@ -120,24 +144,42 @@ void copy_tile(std::span<const std::uint8_t> rgba, std::uint32_t planes, std::ui
     }
 }
 
-/// @p path's pixels as the encoder's DICOM source reads them; what it read is hashed and checked
-/// against its pin.
-SourcePixels source_pixels(const std::filesystem::path& folder, std::string_view path, std::uint32_t planes)
+/// Every full-resolution tile of @p path, RGBA, its planes back to back, tiles in row order, as the
+/// encoder's DICOM source reads them; one task per row of tiles, as the encoder's workers read.
+std::vector<std::uint8_t> source_rgba(std::string_view path, std::uint32_t planes)
 {
-    const auto source = IrisSlide::open_source(folder / path);
+    const auto source = IrisSlide::open_source(goldens_folder() / path);
     REQUIRE(source->planes() == planes);
     REQUIRE(source->size().width == FULL);
     REQUIRE(source->size().height == FULL);
-    sha256_test::Sha256 hash;
-    std::vector<std::uint8_t> rgba(planes * SIDE * SIDE * IrisSlide::RGBA_BYTES);
-    SourcePixels out(std::size_t{planes} * GRID * GRID * RGB_TILE);
-    for (std::uint32_t t = 0; t < GRID * GRID; ++t) {
-        source->read_tile(t % GRID, t / GRID, rgba);
-        hash.update(rgba);
-        copy_tile(rgba, planes, t, out);
-    }
-    check_pin(path, 0, hash.hex());
+    const std::size_t tile_bytes = planes * IrisSlide::TILE_BYTES;
+    std::vector<std::uint8_t> out(GRID * GRID * tile_bytes);
+    std::vector<std::future<void>> rows;
+    for (std::uint32_t y = 0; y < GRID; ++y)
+        rows.push_back(std::async(std::launch::async, [&source, &out, tile_bytes, y] {
+            for (std::uint32_t x = 0; x < GRID; ++x)
+                source->read_tile(x, y, std::span(out).subspan((std::size_t{y} * GRID + x) * tile_bytes, tile_bytes));
+        }));
+    for (auto& row : rows) row.get();   // rethrows a read's exception here, on the test's thread
     return out;
+}
+
+/// @p path's pixels as RGB, what a layer whose hash differs is compared with.
+SourcePixels source_pixels(std::string_view path, std::uint32_t planes)
+{
+    const std::vector<std::uint8_t> rgba = source_rgba(path, planes);
+    const std::size_t tile_bytes = planes * IrisSlide::TILE_BYTES;
+    SourcePixels out(std::size_t{planes} * GRID * GRID * RGB_TILE);
+    for (std::uint32_t t = 0; t < GRID * GRID; ++t) copy_tile(std::span(rgba).subspan(t * tile_bytes, tile_bytes), planes, t, out);
+    return out;
+}
+
+/// @p path's pixels hashed as its DICOM source reads them, against its pin.
+void check_source(std::string_view path, std::uint32_t planes)
+{
+    sha256_test::Sha256 hash;
+    hash.update(source_rgba(path, planes));
+    check_pixels(path, 0, hash.hex());
 }
 
 /// Channel @p c of plane @p p averaged over the @p factor x @p factor block at full-resolution (x0, y0).
@@ -201,10 +243,16 @@ std::vector<std::uint8_t> rgb_of(const dav1d_test::DecodedPlane& plane)
     return out;
 }
 
-/// Every plane of one tile as RGB: JPEG through IrisSlide::read_slide_tile, AV1 by dav1d; what
-/// the decoder gave (JPEG's RGB, each AV1 frame's Y, Cb and Cr) is added to @p hash.
-std::vector<std::vector<std::uint8_t>> decoded_tile(const Golden& golden, const IrisSlide::Slide& slide, const Iris::File::Parser& parser,
-                                                    std::uint32_t layer, std::uint32_t tile, sha256_test::Sha256& hash)
+/// One tile as its decoder gave it: a JPEG tile's RGB, or an AV1 tile's frames.
+struct DecodedTile {
+    std::vector<std::uint8_t>            rgb;
+    std::vector<dav1d_test::DecodedPlane> frames;
+};
+
+/// One tile decoded: JPEG through IrisSlide::read_slide_tile, AV1 by dav1d; what the decoder gave
+/// (JPEG's RGB, each AV1 frame's Y, Cb and Cr) is added to @p hash.
+DecodedTile decoded_tile(const Golden& golden, const IrisSlide::Slide& slide, const Iris::File::Parser& parser,
+                         std::uint32_t layer, std::uint32_t tile, sha256_test::Sha256& hash)
 {
     std::span<const Iris::BYTE> stream;
     REQUIRE(parser.tile(layer, tile, stream).succeeded());
@@ -212,21 +260,21 @@ std::vector<std::vector<std::uint8_t>> decoded_tile(const Golden& golden, const 
     std::uint16_t planes = 0;
     REQUIRE(parser.tile_planes(layer, tile, planes).succeeded());
     REQUIRE(planes == golden.planes);
-    std::vector<std::vector<std::uint8_t>> out;
+    DecodedTile out;
     if (golden.encoding == Iris::File::TILE_ENCODING_JPEG) {
         const Iris::Buffer read = IrisSlide::read_slide_tile({.slide = slide, .layerIndex = layer, .tileIndex = tile,
                                                               .desiredFormat = Iris::FORMAT_R8G8B8});
         REQUIRE(read);
         REQUIRE(read->size() == RGB_TILE);
         const auto* pixels = static_cast<const std::uint8_t*>(read->data());
-        out.emplace_back(pixels, pixels + RGB_TILE);
-        hash.update(out.back());
+        out.rgb.assign(pixels, pixels + RGB_TILE);
+        hash.update(out.rgb);
         return out;
     }
-    const auto frames = dav1d_test::decode({reinterpret_cast<const std::uint8_t*>(stream.data()), stream.size()});
-    REQUIRE(frames.size() == golden.planes);
-    for (std::size_t k = 0; k < frames.size(); ++k) {
-        const auto& frame = frames[k];
+    out.frames = dav1d_test::decode({reinterpret_cast<const std::uint8_t*>(stream.data()), stream.size()});
+    REQUIRE(out.frames.size() == golden.planes);
+    for (std::size_t k = 0; k < out.frames.size(); ++k) {
+        const auto& frame = out.frames[k];
         INFO("frame " << k);
         REQUIRE(frame.layout == DAV1D_PIXEL_LAYOUT_I420);
         REQUIRE(frame.sequence.mtrx == DAV1D_MC_BT601);
@@ -235,8 +283,16 @@ std::vector<std::vector<std::uint8_t>> decoded_tile(const Golden& golden, const 
         hash.update(frame.luma);
         hash.update(frame.cb);
         hash.update(frame.cr);
-        out.push_back(rgb_of(frame));
     }
+    return out;
+}
+
+/// @p tile's planes as RGB.
+std::vector<std::vector<std::uint8_t>> rgb_planes(const DecodedTile& tile)
+{
+    if (tile.frames.empty()) return {tile.rgb};
+    std::vector<std::vector<std::uint8_t>> out;
+    for (const auto& frame : tile.frames) out.push_back(rgb_of(frame));
     return out;
 }
 
@@ -275,9 +331,33 @@ void check_tile(const LayerView& view, const std::vector<std::vector<std::uint8_
     }
 }
 
-/// Every layer and tile of @p golden decoded, checked and hashed against its pins.
-void check_slide(const Golden& golden, const std::filesystem::path& folder, const SourcePixels& source)
+/// @p golden's layer @p layer decoded and hashed against its pin; a hash that differs is
+/// followed by each tile's pixels against its references, so the failure says where and how far.
+void check_layer(const Golden& golden, const IrisSlide::Slide& slide,
+                 const Iris::File::Parser& parser, const Iris::File::Abstraction::TileTable& table, std::size_t layer)
 {
+    const auto& top = table.extent.layers.back();
+    const auto& extent = table.extent.layers[layer];
+    const std::uint32_t tiles = extent.xTiles * extent.yTiles;
+    sha256_test::Sha256 hash;
+    std::vector<DecodedTile> decoded;
+    for (std::uint32_t t = 0; t < tiles; ++t) decoded.push_back(decoded_tile(golden, slide, parser, std::uint32_t(layer), t, hash));
+    const bool is_pinned = check_pixels(golden.slide, layer, hash.hex());
+    if (is_pinned) return;
+    const SourcePixels source = source_pixels(golden.source, golden.planes);
+    const LayerView view {.source = source, .side = std::size_t(std::lround(double(FULL) * extent.scale / top.scale)),
+                          .across = extent.xTiles, .top = layer + 1 == golden.layers};
+    for (std::uint32_t t = 0; t < tiles; ++t) {
+        INFO("layer " << layer << ", tile " << t);
+        check_tile(view, rgb_planes(decoded[t]), t);
+    }
+}
+
+/// Every layer of @p golden decoded and checked.
+void check_slide(const Golden& golden)
+{
+    const std::filesystem::path folder = goldens_folder();
+    INFO(golden.slide);
     Iris::File::Parser parser;
     REQUIRE(Iris::File::create_parser({.filepath = folder / golden.slide}, parser).succeeded());
     REQUIRE(parser.validate_file_structure().succeeded());
@@ -286,36 +366,77 @@ void check_slide(const Golden& golden, const std::filesystem::path& folder, cons
     const auto& table = file->tileTable;
     REQUIRE(table.encoding == golden.encoding);
     REQUIRE(table.extent.layers.size() == golden.layers);
+    REQUIRE(table.extent.layers.back().xTiles == GRID);
+    REQUIRE(table.extent.layers.back().yTiles == GRID);
     const IrisSlide::Slide slide = IrisSlide::open_slide({.filePath = (folder / golden.slide).string()});
     REQUIRE(slide);
-    const auto& top = table.extent.layers.back();
-    REQUIRE(top.xTiles == GRID);
-    REQUIRE(top.yTiles == GRID);
     for (std::size_t layer = 0; layer < golden.layers; ++layer) {
-        const auto& extent = table.extent.layers[layer];
         REQUIRE(table.planes[layer] == golden.planes);
-        const LayerView view {.source = source, .side = std::size_t(std::lround(double(FULL) * extent.scale / top.scale)),
-                              .across = extent.xTiles, .top = layer + 1 == golden.layers};
-        sha256_test::Sha256 hash;
-        for (std::uint32_t t = 0; t < extent.xTiles * extent.yTiles; ++t) {
-            INFO("layer " << layer << ", tile " << t);
-            check_tile(view, decoded_tile(golden, slide, parser, std::uint32_t(layer), t, hash), t);
-        }
-        check_pin(golden.slide, layer, hash.hex());
+        check_layer(golden, slide, parser, table, layer);
     }
+}
+
+// The full-resolution tiles whose AV1 encode is sampled: a corner, two interior tiles and the far corner.
+constexpr std::array<std::uint32_t, 4> SAMPLED_TILES {0, 27, 36, 63};
+
+/// This build's AV1 streams of SAMPLED_TILES of @p source, encoded as the golden was (quality
+/// QUALITY_DEFAULT, effort EFFORT_DEFAULT, one thread), hashed against the pins of this build.
+void check_tile_encodes(std::string_view golden, std::string_view path, std::uint32_t planes)
+{
+    const auto source = IrisSlide::open_source(goldens_folder() / path);
+    REQUIRE(source->planes() == planes);
+    std::vector<std::uint8_t> rgba(planes * IrisSlide::TILE_BYTES);
+    sha256_test::Sha256 hash;
+    for (const std::uint32_t t : SAMPLED_TILES) {
+        source->read_tile(t % GRID, t / GRID, rgba);
+        std::vector<std::span<const std::uint8_t>> ordered;
+        for (std::uint32_t p = 0; p < planes; ++p)
+            ordered.push_back(std::span<const std::uint8_t>(rgba).subspan(p * IrisSlide::TILE_BYTES, IrisSlide::TILE_BYTES));
+        hash.update(IrisSlide::encode_av1_tile(ordered, IrisSlide::QUALITY_DEFAULT, IrisSlide::EFFORT_DEFAULT));
+    }
+    check_pin(DECODE_GOLDEN_TILE_ENCODES, "DECODE_GOLDEN_TILE_ENCODES", std::string(IRIS_SLIDE_PLATFORM) + "|" + std::string(golden) + "|", hash.hex());
 }
 } // namespace
 
-TEST_CASE("Every decode golden decodes to its pinned pixels, each tile in place and in Z order", "[.goldens][Testing_05]")
+TEST_CASE("The single-plane source's pixels are its pinned hash", "[.goldens][golden_source_single][Testing_05]")
 {
-    const std::filesystem::path folder = goldens_folder();
-    SourcePixels single, stack;   // read once each, shared by the slides made from them
-    for (const Golden& golden : GOLDENS) {
-        INFO(golden.slide);
-        auto& source = golden.planes == 1 ? single : stack;
-        if (source.empty()) source = source_pixels(folder, golden.source, golden.planes);
-        check_slide(golden, folder, source);
-    }
+    check_source(SOURCE_SINGLE, 1);
+}
+TEST_CASE("The Z-stack source's pixels are its pinned hash", "[.goldens][golden_source_z5][Testing_05]")
+{
+    check_source(SOURCE_Z5, STACK_PLANES);
+}
+TEST_CASE("The JPEG golden at layer step 2 decodes to its pinned hashes", "[.goldens][golden_jpeg_s2][Testing_05]")
+{
+    check_slide(GOLDENS[JPEG_S2]);
+}
+TEST_CASE("The AV1 golden at layer step 2 decodes to its pinned hashes", "[.goldens][golden_av1_s2][Testing_05]")
+{
+    check_slide(GOLDENS[AV1_S2]);
+}
+TEST_CASE("The Z-stack golden at layer step 2 decodes to its pinned hashes", "[.goldens][golden_z5_s2][Testing_05]")
+{
+    check_slide(GOLDENS[Z5_S2]);
+}
+TEST_CASE("The JPEG golden at layer step 4 decodes to its pinned hashes", "[.goldens][golden_jpeg_s4][Testing_05]")
+{
+    check_slide(GOLDENS[JPEG_S4]);
+}
+TEST_CASE("The AV1 golden at layer step 4 decodes to its pinned hashes", "[.goldens][golden_av1_s4][Testing_05]")
+{
+    check_slide(GOLDENS[AV1_S4]);
+}
+TEST_CASE("The Z-stack golden at layer step 4 decodes to its pinned hashes", "[.goldens][golden_z5_s4][Testing_05]")
+{
+    check_slide(GOLDENS[Z5_S4]);
+}
+TEST_CASE("This build's AV1 encode of the sampled source tiles is its pinned hash", "[.goldens][golden_av1_tiles][Encode_12]")
+{
+    check_tile_encodes(GOLDENS[AV1_S2].slide, SOURCE_SINGLE, 1);
+}
+TEST_CASE("This build's AV1 encode of the sampled Z-stack tiles is its pinned hash", "[.goldens][golden_z5_tiles][Encode_12]")
+{
+    check_tile_encodes(GOLDENS[Z5_S2].slide, SOURCE_Z5, STACK_PLANES);
 }
 
 TEST_CASE("The goldens' hash is SHA-256: NIST's examples give their published digests", "[Testing_05]")
