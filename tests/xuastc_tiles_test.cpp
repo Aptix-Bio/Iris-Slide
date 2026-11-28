@@ -25,16 +25,20 @@ constexpr std::size_t RGBA = IrisSlide::RGBA_BYTES;
 constexpr std::uint32_t QUALITY = 90;
 constexpr double PSNR_FLOOR_DB = 33.0;   // XUASTC LDR 4x4 at quality 90 on a smooth pattern *(to measure)*
 
-/// @p stream transcoded to RGBA8 by Basis Universal's XUASTC LDR transcoder, 4x4 blocks, linear.
+/// @p stream transcoded to RGBA8 by Basis Universal's low-level XUASTC transcoder:
+/// `transcode_image` on the bare stream, 4x4 blocks, the stream's own
+/// header naming its ASTC decode profile, and no deblocking filter, which a bare stream records no
+/// choice of and Basis Universal applies only above 4x4.
 std::vector<std::uint8_t> transcode(std::span<const std::uint8_t> stream)
 {
     basist::basisu_transcoder_init();
     std::vector<std::uint8_t> rgba(SIDE * SIDE * RGBA);
     basist::basisu_lowlevel_xuastc_ldr_transcoder transcoder;
-    constexpr std::uint32_t BLOCKS = SIDE / 4;
-    REQUIRE(transcoder.transcode_slice(basist::basis_tex_format::cXUASTC_LDR_4x4, false, rgba.data(), BLOCKS, BLOCKS,
-                                       stream.data(), static_cast<std::uint32_t>(stream.size()), basist::block_format::cRGBA32,
-                                       std::uint32_t(RGBA), false, false, std::uint32_t(SIDE), std::uint32_t(SIDE), std::uint32_t(SIDE)));
+    constexpr std::uint32_t BLOCKS = SIDE / 4, PIXELS = SIDE * SIDE;
+    REQUIRE(transcoder.transcode_image(basist::basis_tex_format::cXUASTC_LDR_4x4, true, basist::transcoder_texture_format::cTFRGBA32,
+                                       rgba.data(), PIXELS, stream.data(), static_cast<std::uint32_t>(stream.size()), BLOCKS, BLOCKS,
+                                       std::uint32_t(SIDE), std::uint32_t(SIDE), 0, 0, static_cast<std::uint32_t>(stream.size()),
+                                       basist::cDecodeFlagsNoDeblockFiltering));
     return rgba;
 }
 

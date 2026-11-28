@@ -91,6 +91,37 @@ TEST_CASE("A UASTC tile is one Zstandard frame of its levels' blocks, finest fir
     CHECK(offset == blocks.size());
 }
 
+TEST_CASE("Each level reads through Basis Universal's UASTC transcode as it unpacks block by block", "[Encode_14]")
+{
+    // A reader transcodes a UASTC level with
+    // basisu_lowlevel_uastc_ldr_4x4_transcoder::transcode_image from the level's blocks.
+    basist::basisu_transcoder_init();
+    const auto tile = in_focus_tile();
+    const auto blocks = inflate(IrisSlide::encode_uastc_tile(tile, {.quality = QUALITY, .mip_levels = STEP_TWO_LEVELS}));
+    std::size_t offset = 0;
+    for (std::uint32_t level = 0; level < STEP_TWO_LEVELS; ++level) {
+        const std::uint32_t length = std::uint32_t(SIDE) >> level, across = length / 4;
+        const std::size_t bytes = IrisSlide::uastc_level_bytes(std::uint32_t(SIDE), level);
+        std::vector<std::uint8_t> engine(std::size_t{length} * length * RGBA);
+        basist::basisu_lowlevel_uastc_ldr_4x4_transcoder transcoder;
+        REQUIRE(transcoder.transcode_image(basist::transcoder_texture_format::cTFRGBA32, engine.data(), length * length,
+                                           &blocks[offset], static_cast<std::uint32_t>(bytes), across, across, length, length,
+                                           level, 0, static_cast<std::uint32_t>(bytes)));
+        for (std::uint32_t by = 0; by < across; ++by)
+            for (std::uint32_t bx = 0; bx < across; ++bx) {
+                basist::uastc_block block;
+                std::memcpy(&block, &blocks[offset + (by * across + bx) * IrisSlide::UASTC_BLOCK_BYTES], sizeof block);
+                basist::color32 out[16];
+                REQUIRE(basist::unpack_uastc(block, out, false));
+                for (std::uint32_t i = 0; i < 16; ++i) {
+                    const std::size_t at = (std::size_t{by * 4 + i / 4} * length + bx * 4 + i % 4) * RGBA;
+                    for (int c = 0; c < 4; ++c) REQUIRE(engine[at + c] == out[i].c[c]);
+                }
+            }
+        offset += bytes;
+    }
+}
+
 TEST_CASE("A tile's lower levels are D15's bicubic reduction of the level above, its edges clamped", "[Encode_14]")
 {
     const auto tile = in_focus_tile();
