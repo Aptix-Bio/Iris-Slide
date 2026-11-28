@@ -1,13 +1,14 @@
 # VcpkgCaching_2 (FirstPartyPorts_2.7; RTM Build_01): Iris-Headers at a commit, verified by the
-# archive's SHA-512, in place of FetchContent at the tip of a branch. The commit is main's merge of
-# Aptix-Bio/Iris-Headers#15 (EncoderDesc::effort, decided 2026-11-27), the paired branch that
-# merged before Iris-Slide's (PortsPinMain_17.6).
+# archive's SHA-512, in place of FetchContent at the tip of a branch. The commit is the paired branch
+# feature/DecodeGoldens_30 (SlideError::TILE_UNREADABLE, Iris-Headers' SlideTileError_5.8), on main
+# 2c5e990; the pin moves to main's merge of it before Iris-Slide's pull request merges
+# (PortsPinMain_17.6).
 set(VCPKG_BUILD_TYPE release)   # headers and sources only: nothing is compiled here
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO Aptix-Bio/Iris-Headers
-    REF fb73e7de4636d79a45e1d985fa2862f3e1394a88
-    SHA512 1676efce0e7e612d33e23b18f6ffba6bd41a996d191b97aba187cee895d742ee20e743f63b01d9798d156355f3f64dda46933b2d9cd2c7c93aa3b23aa0c13aa7
+    REF c7a9c11c8ecac7d4e6549ead867ea442e4a23536
+    SHA512 9d1925a6304c5202c7cb3363d8f44159cdb101557afc9e72eef9c6a5d35e4d3ef1cb93af7f0b2424e34645b62a1ff3c85acad74bc6f38502a144495e6967b445
     HEAD_REF main
 )
 vcpkg_cmake_configure(SOURCE_PATH "${SOURCE_PATH}" OPTIONS -DIRIS_HEADERS_CHECK_STANDALONE=OFF)
