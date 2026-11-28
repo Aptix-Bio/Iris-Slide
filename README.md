@@ -330,7 +330,8 @@ char* GPU_DST;
 Iris::Format format = Iris::FORMAT_R8G8B8A8;
 // get_tile_read_info says how many bytes the tile decodes to (here, 4 bytes a pixel)
 TileReadInfo info;
-get_tile_read_info({.slide = slide, .layer = 0, .tile = 0}, info);
+Iris::Result result = get_tile_read_info({.slide = slide, .layer = 0, .tile = 0}, info);
+if (result.failed()) return result;   // the message names the tile and why it cannot be read
 size_t tile_bytes = info.bytes;
 Iris::Buffer wrapper = Wrap_weak_buffer_from_data(GPU_DST, tile_bytes);
 

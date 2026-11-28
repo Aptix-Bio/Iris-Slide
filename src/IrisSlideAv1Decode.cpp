@@ -140,7 +140,8 @@ void decode_av1_tile (std::span<const std::uint8_t> stream, std::uint16_t plane,
         if (got != 0)
             throw std::runtime_error("AV1 tile: dav1d failed at frame " + std::to_string(frames) + " (" + std::to_string(got) + ")");
         check_frame(decoded.picture, length);
-        if (frames++ == plane) return convert(decoded.picture, length, layout, pixels.data());
+        if (frames == plane) return convert(decoded.picture, length, layout, pixels.data());
+        ++frames;
     }
 }
 } // namespace IrisSlide

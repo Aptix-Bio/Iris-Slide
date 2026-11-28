@@ -22,6 +22,11 @@ set(DECODE_GOLDEN_ENCODES
     "Linux-x86_64-Clang|iris/step4/grid_8x8.jpeg.iris|a8d46ec1244bfa0fa3f3c4ea7a9b48ef95f40c997c9712e0ccaafeedef6b1287"
     "Linux-aarch64-Clang|iris/grid_8x8.jpeg.iris|4838d1ebb0aac9cca3384a8fbdca15996b5d7cd794591ee95750e756f587fba8"
     "Linux-aarch64-Clang|iris/step4/grid_8x8.jpeg.iris|a8d46ec1244bfa0fa3f3c4ea7a9b48ef95f40c997c9712e0ccaafeedef6b1287"
+    # Pinned from the run at c1b004c (2026-11-28): the JPEG files byte for byte macOS arm64's.
+    "Windows-AMD64-MSVC|iris/grid_8x8.jpeg.iris|4838d1ebb0aac9cca3384a8fbdca15996b5d7cd794591ee95750e756f587fba8"
+    "Windows-AMD64-MSVC|iris/step4/grid_8x8.jpeg.iris|a8d46ec1244bfa0fa3f3c4ea7a9b48ef95f40c997c9712e0ccaafeedef6b1287"
+    "Windows-AMD64-Clang|iris/grid_8x8.jpeg.iris|4838d1ebb0aac9cca3384a8fbdca15996b5d7cd794591ee95750e756f587fba8"
+    "Windows-AMD64-Clang|iris/step4/grid_8x8.jpeg.iris|a8d46ec1244bfa0fa3f3c4ea7a9b48ef95f40c997c9712e0ccaafeedef6b1287"
 )
 
 # This build's AV1 tile streams of the sampled full-resolution source tiles (tiles 0, 27, 36 and 63),
@@ -38,6 +43,12 @@ set(DECODE_GOLDEN_TILE_ENCODES
     "Linux-x86_64-Clang|iris/grid_8x8_z5.av1.iris|f113f324b61dd22ac53b7e08ea028b75fcc3e8eefae00c29f2b1f4f430441799"
     "Linux-aarch64-Clang|iris/grid_8x8.av1.iris|a0b6927636bedc33b66c7f6319036da73dab9908e91b90d8b606456b052d0763"
     "Linux-aarch64-Clang|iris/grid_8x8_z5.av1.iris|f113f324b61dd22ac53b7e08ea028b75fcc3e8eefae00c29f2b1f4f430441799"
+    # Pinned from the run at c1b004c (2026-11-28): the single plane's streams are macOS arm64's; the
+    # Z-stack's differ on both Windows cells, whose libaom is compiled by clang-cl (D24).
+    "Windows-AMD64-MSVC|iris/grid_8x8.av1.iris|a0b6927636bedc33b66c7f6319036da73dab9908e91b90d8b606456b052d0763"
+    "Windows-AMD64-MSVC|iris/grid_8x8_z5.av1.iris|590a63ded1f1944e9a0573805419a30199519383b5352e9a841661544fca0b49"
+    "Windows-AMD64-Clang|iris/grid_8x8.av1.iris|a0b6927636bedc33b66c7f6319036da73dab9908e91b90d8b606456b052d0763"
+    "Windows-AMD64-Clang|iris/grid_8x8_z5.av1.iris|590a63ded1f1944e9a0573805419a30199519383b5352e9a841661544fca0b49"
 )
 
 # What the goldens decode to, the same on every cell (ARCHITECTURE D27): AV1's decoding process is

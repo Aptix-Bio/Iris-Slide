@@ -284,7 +284,7 @@ class TileReadInfo:
         The tile byte-stream's encoding
         """
     @property
-    def format(self) -> Format:
+    def format(self) -> Iris.Iris.Format:
         """
         The pixels' layout
         """
