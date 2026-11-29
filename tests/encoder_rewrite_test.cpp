@@ -1,4 +1,4 @@
-// RTM Encode_09, Encode_10, Encode_11, Encode_12, Concurrency_04, Identity_07
+// RTM Encode_09, Encode_10, Encode_11, Encode_12, Concurrency_04, Identity_07, Decode_13
 // EncoderRewrite_24 (ARCHITECTURE D14): the rebuilt encoder reads a Source, derives every lower
 // layer by the 2x reduction until the slide fits one tile, compresses each tile, and writes them
 // through IFE's Builder in a fixed order, so the same source and options give the same bytes; every
@@ -112,15 +112,16 @@ std::vector<char> bytes_of(const std::filesystem::path& path)
 }
 } // namespace
 
-TEST_CASE("The output is named for its source and tile encoding", "[Encode_09]")
+TEST_CASE("The output is named for its source and tile encoding", "[Encode_09][Decode_13]")
 {
     std::string name;
     REQUIRE(IrisSlide::encoder_output_name("slides/synthetic.dcm", IrisSlide::TILE_ENCODING_JPEG, name).succeeded());
     CHECK(name == "synthetic.jpeg.iris");
     REQUIRE(IrisSlide::encoder_output_name("slides/synthetic.dcm", IrisSlide::TILE_ENCODING_AV1, name).succeeded());
     CHECK(name == "synthetic.av1.iris");
-    CHECK_THAT(IrisSlide::encoder_output_name("slides/synthetic.dcm", IrisSlide::TILE_ENCODING_UASTC, name).message,
-               ContainsSubstring("TILE_ENCODING_UASTC"));
+    for (const IrisSlide::Encoding unread : encoder_test::UNREAD_ENCODINGS)
+        CHECK_THAT(IrisSlide::encoder_output_name("slides/synthetic.dcm", unread, name).message,
+                   ContainsSubstring(encoder_test::unread_encoding_name(unread)));
 }
 
 TEST_CASE("Each subsampling name reads as its enumerator and back", "[Encode_09]")
@@ -132,14 +133,17 @@ TEST_CASE("Each subsampling name reads as its enumerator and back", "[Encode_09]
     CHECK_THROWS_WITH(IrisSlide::subsampling_of("411"), ContainsSubstring("\"411\""));
 }
 
-TEST_CASE("create_encoder refuses what it cannot encode, naming the value", "[Encode_09]")
+TEST_CASE("create_encoder refuses what it cannot encode, naming the value", "[Encode_09][Decode_13]")
 {
     const ScratchFolder folder;
     IrisSlide::Encoder encoder;
     const auto source = [] { return std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 600, .height = 600}); };
     IrisSlide::EncoderDesc desc {.source = folder.path / "s.dcm", .destination = folder.path};
-    desc.encoding = IrisSlide::TILE_ENCODING_UASTC;
-    CHECK_THAT(IrisSlide::create_encoder(desc, source(), encoder).message, ContainsSubstring("TILE_ENCODING_UASTC"));
+    for (const IrisSlide::Encoding unread : encoder_test::UNREAD_ENCODINGS) {
+        desc.encoding = unread;
+        CHECK_THAT(IrisSlide::create_encoder(desc, source(), encoder).message,
+                   ContainsSubstring(encoder_test::unread_encoding_name(unread)));
+    }
     desc.encoding = IrisSlide::TILE_ENCODING_JPEG;
     desc.quality = 0;
     CHECK_THAT(IrisSlide::create_encoder(desc, source(), encoder).message, ContainsSubstring("quality 0"));

@@ -155,11 +155,14 @@ inline std::string SERIALIZE_ENCODING (const IrisSlide::Encoding &encoding)
         case IrisSlide::TILE_ENCODING_UNDEFINED:    return "\"ENCODING_UNDEFINED\"";
         case IrisSlide::TILE_ENCODING_IRIS:         return "\"image/iris\"";
         case IrisSlide::TILE_ENCODING_JPEG:         return "\"image/jpeg\"";
-        // Iris Slide names no media type for an AV1, UASTC or XUASTC tile stream, and this module decodes none
-        // of them: D28 covers the native reads of AV1, and UASTC and XUASTC wait on Q13.
-        case IrisSlide::TILE_ENCODING_AV1:
+        // Iris Slide names no media type for an AV1 tile stream, and this module decodes none: D28
+        // covers the native reads of AV1.
+        case IrisSlide::TILE_ENCODING_AV1:          return "\"application/octet-stream\"";
+        // Encodings Iris Slide does not read, serialized below as an undeclared value is; the two
+        // cases leave when the Iris-Headers pin moves past BlockEncodingsRemoved_5.11, which
+        // removes them from Encoding.
         case IrisSlide::TILE_ENCODING_UASTC:
-        case IrisSlide::TILE_ENCODING_XUASTC:       return "\"application/octet-stream\"";
+        case IrisSlide::TILE_ENCODING_XUASTC:       break;
     }
     return "\"UNDEFINED ENCODING\"";
 }
@@ -489,9 +492,7 @@ EMSCRIPTEN_BINDINGS(iris_slide) {
         .value("TILE_ENCODING_UNDEFINED", IrisSlide::TILE_ENCODING_UNDEFINED)
         .value("TILE_ENCODING_IRIS", IrisSlide::TILE_ENCODING_IRIS)
         .value("TILE_ENCODING_JPEG", IrisSlide::TILE_ENCODING_JPEG)
-        .value("TILE_ENCODING_AV1", IrisSlide::TILE_ENCODING_AV1)
-        .value("TILE_ENCODING_UASTC", IrisSlide::TILE_ENCODING_UASTC)
-        .value("TILE_ENCODING_XUASTC", IrisSlide::TILE_ENCODING_XUASTC);
+        .value("TILE_ENCODING_AV1", IrisSlide::TILE_ENCODING_AV1);
 
     value_object<Iris::LayerExtent>("LayerExtent")
         .field("xTiles", &Iris::LayerExtent::xTiles)

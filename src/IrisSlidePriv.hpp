@@ -44,29 +44,35 @@ inline Iris::Result codec_failure (SlideError code, std::string message,
 {
     return Iris::Result::failure(Iris::Domain::IRIS_SLIDE, code, std::move(message), where);
 }
-/// Tile encodings the Iris format defines that Iris-Slide has no codec for yet: the GPU
-/// block-compressed UASTC and XUASTC (TileEncodingBlocksRefused_3.7, RTM Decode_10, ARCHITECTURE
-/// Q13, Q14), decided 2026-11-25. A tile declared one of them is refused by name instead of
-/// reaching a decoder of another format. Returns the encoding's name, or nullptr for an encoding
-/// Iris-Slide encodes and decodes.
-inline const char* unbuilt_tile_encoding (Encoding encoding) noexcept
+// RTM Decode_13
+/// @p encoding as a refusal names it: IFE's name for the four values Iris-Slide knows (undefined,
+/// the licensed codec's, JPEG and AV1), and "tile encoding <value>" for every other value, each an
+/// encoding Iris-Slide does not read (no file stores a GPU block encoding, decided 2026-11-28,
+/// ARCHITECTURE D11), so a refusal names what the tile table declared, whatever the pinned
+/// specification calls it.
+inline std::string tile_encoding_name (Encoding encoding)
 {
     switch (encoding) {
-        case TILE_ENCODING_UASTC:   return "TILE_ENCODING_UASTC";
-        case TILE_ENCODING_XUASTC:  return "TILE_ENCODING_XUASTC";
         case TILE_ENCODING_UNDEFINED:
         case TILE_ENCODING_IRIS:
         case TILE_ENCODING_JPEG:
-        case TILE_ENCODING_AV1:     return nullptr;
+        case TILE_ENCODING_AV1:
+            return std::string(Iris::File::constants::member_name(static_cast<Iris::File::constants::TileEncodings>(encoding)));
+        // Encodings Iris-Slide does not read, named by value as an undeclared value is; the two
+        // cases leave when the Iris-Headers pin moves past BlockEncodingsRemoved_5.11, which
+        // removes them from Iris::Encoding.
+        case TILE_ENCODING_UASTC:
+        case TILE_ENCODING_XUASTC:
+            break;
     }
-    return nullptr;
+    return "tile encoding " + std::to_string(static_cast<int>(encoding));
 }
-/// The refusal of an unbuilt tile encoding: @p refusal names who refused and what ("compress_tile
-/// refused"), and the message goes on to name the encoding.
-inline std::string unbuilt_tiles_refused (const std::string& refusal, const char* encoding)
+/// The refusal of a tile in an encoding Iris-Slide does not read: @p refusal names who refused
+/// ("decompress_tile refused"), and the message goes on to name the encoding's value.
+inline std::string unread_encoding_refused (const std::string& refusal, Encoding encoding)
 {
-    return refusal + " " + encoding + ": Iris-Slide does not encode or decode tiles in this "
-        "encoding yet (development/ARCHITECTURE.md Q13, Q14)";
+    return refusal + " " + tile_encoding_name(encoding) +
+        ", an encoding Iris-Slide does not read or write (it reads and writes JPEG and AV1 tiles)";
 }
 // RTM Api_06
 /// A failed Result from a library Iris-Slide calls (IFE), thrown inside Iris-Slide, carrying the

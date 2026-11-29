@@ -85,16 +85,11 @@ bool is_written_encoding (Encoding encoding) noexcept
     return std::any_of(ENCODING_NAMES.begin(), ENCODING_NAMES.end(),
                        [encoding](const EncodingName& row) { return row.encoding == encoding; });
 }
-/// The encoding's name as IFE's specification spells it (IFE's generated member_name).
-std::string encoding_name (Encoding encoding)
-{
-    return std::string(Iris::File::constants::member_name(static_cast<Iris::File::constants::TileEncodings>(encoding)));
-}
 /// <source stem>.<encoding word>.iris; throws naming an encoding this encoder does not write.
 std::string file_name (const std::filesystem::path& source, Encoding encoding)
 {
     if (!is_written_encoding(encoding))
-        throw std::runtime_error(std::string("the encoder does not write ") + encoding_name(encoding));
+        throw std::runtime_error("the encoder does not write " + tile_encoding_name(encoding));
     return source.stem().string() + "." + std::string(encoding_word(encoding)) + ".iris";
 }
 
@@ -121,13 +116,16 @@ Buffer compress_tile (const Context& context, Encoding encoding, const std::vect
             const std::vector<std::uint8_t> stream = encode_av1_tile(ordered, quality, effort);
             return Iris::Copy_strong_buffer_from_data(stream.data(), stream.size());
         }
+        // RTM Decode_13: encodings the encoder does not write, refused below, the last two by value
+        // as encodings Iris-Slide does not read; those two cases leave when the Iris-Headers pin
+        // moves past BlockEncodingsRemoved_5.11, which removes them from Iris::Encoding.
         case TILE_ENCODING_UNDEFINED:
         case TILE_ENCODING_IRIS:
         case TILE_ENCODING_UASTC:
         case TILE_ENCODING_XUASTC:
             break;
     }
-    throw std::runtime_error(std::string("the encoder does not write ") + encoding_name(encoding));
+    throw std::runtime_error("the encoder does not write " + tile_encoding_name(encoding));
 }
 
 // RTM Identity_07
@@ -782,7 +780,7 @@ void check_desc (const EncoderDesc& desc)
     if (reductions_per_step(desc.layer_step) == 0)
         throw std::runtime_error("layer step " + std::to_string(desc.layer_step) + " is not a power of two from 2");
     if (!is_written_encoding(desc.encoding))
-        throw std::runtime_error(std::string("the encoder does not write ") + encoding_name(desc.encoding));
+        throw std::runtime_error("the encoder does not write " + tile_encoding_name(desc.encoding));
     if (desc.quality < QUALITY_MIN || desc.quality > QUALITY_MAX)
         throw std::runtime_error("quality " + std::to_string(desc.quality) + " is outside 1-100");
     // RTM Encode_16: effort is AV1's speed setting (D25); the JPEG path sets nothing an effort could
@@ -791,7 +789,7 @@ void check_desc (const EncoderDesc& desc)
         throw std::runtime_error("effort " + std::to_string(int(desc.effort)) + " is outside " + std::to_string(int(EFFORT_MIN)) +
                                  "-" + std::to_string(int(EFFORT_MAX)));
     if (desc.effort != EFFORT_MIN && desc.encoding != TILE_ENCODING_AV1)
-        throw std::runtime_error("effort " + std::to_string(int(desc.effort)) + " is refused for " + encoding_name(desc.encoding) +
+        throw std::runtime_error("effort " + std::to_string(int(desc.effort)) + " is refused for " + tile_encoding_name(desc.encoding) +
                                  ", whose encode sets nothing an effort changes today; only AV1 tiles take an effort above " + std::to_string(int(EFFORT_MIN)));
     // RTM Encode_13: AV1 tiles are 4:2:0 alone (D22), so another chroma is refused before it could
     // be written as something else.
@@ -813,7 +811,7 @@ Encoder make_encoder (const EncoderDesc& desc, std::unique_ptr<Source> source, P
     if (planes == 0 || planes > std::numeric_limits<std::uint16_t>::max())
         throw std::runtime_error("the source has " + std::to_string(planes) + " focal planes; 1 to 65535 are encoded");
     if (planes > 1 && desc.encoding != TILE_ENCODING_AV1)
-        throw std::runtime_error("the source has " + std::to_string(planes) + " focal planes and " + encoding_name(desc.encoding) +
+        throw std::runtime_error("the source has " + std::to_string(planes) + " focal planes and " + tile_encoding_name(desc.encoding) +
                                  " tiles carry one; a Z-stack is encoded as TILE_ENCODING_AV1 (JPEG holds a single plane)");
     if (source->size().width == 0 || source->size().height == 0)
         throw std::runtime_error("the source is " + std::to_string(source->size().width) + " x " +
