@@ -401,7 +401,7 @@ if result.failed():
 
 # Print the slide extent to the console
 extent = info.extent
-print(f"Slide file {extent.width} px by {extent.height}px with an encoding of {info.encoding}. The layer extents are as follows:")
+print(f"Slide file {extent.width} px by {extent.height}px at the highest-resolution layer, with an encoding of {info.encoding}. The layer extents are as follows:")
 print(f'There are {len(extent.layers)} layers comprising the following dimensions:')
 for i, layer in enumerate(extent.layers):
     print(f' Layer {i}: {layer.x_tiles} x-tiles, {layer.y_tiles} y-tiles, {layer.scale:0.0f}x scale')
@@ -413,9 +413,10 @@ Generate a quick low-power view of the slide using Pillow images.
 ```python
 from PIL import Image
 layer_index = 0  # Lowest power layer is layer zero (0)
-scale = int(extent.layers[layer_index].scale)
-composite = Image.new('RGBA', (extent.width * scale, extent.height * scale))
 layer_extent = extent.layers[layer_index]
+# One canvas pixel per tile pixel: the layer's tile grid. extent.width and height are the slide's
+# size at its highest-resolution layer, the last entry of extent.layers.
+composite = Image.new('RGBA', (256 * layer_extent.x_tiles, 256 * layer_extent.y_tiles))
 for y in range(layer_extent.y_tiles):
     for x in range(layer_extent.x_tiles):
         tile_index = y*layer_extent.x_tiles+x

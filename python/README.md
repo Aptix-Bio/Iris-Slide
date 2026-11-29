@@ -207,15 +207,13 @@ def create_layer_composite(slide, layer_index=0):
         raise Exception(f'Failed to read slide info: {result.message}')
     
     layer = info.extent.layers[layer_index]
-    scale = int(layer.scale)
     
-    # Create composite image
-    composite_width = info.extent.width // scale
-    composite_height = info.extent.height // scale
-    composite = Image.new('RGBA', (composite_width, composite_height))
+    # Create composite image: the layer's tile grid, one canvas pixel per tile pixel
+    # (info.extent's width and height are the slide's size at its highest-resolution layer)
+    tile_size = slide.get_tile_read_info(layer_index, 0).length  # the slide's tile length
+    composite = Image.new('RGBA', (layer.x_tiles * tile_size, layer.y_tiles * tile_size))
     
     # Stitch tiles together
-    tile_size = slide.get_tile_read_info(layer_index, 0).length  # the slide's tile length
     for y in range(layer.y_tiles):
         for x in range(layer.x_tiles):
             tile_index = y * layer.x_tiles + x
