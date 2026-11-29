@@ -59,7 +59,7 @@ inline std::string tile_encoding_name (Encoding encoding)
         case TILE_ENCODING_AV1:
             return std::string(Iris::File::constants::member_name(static_cast<Iris::File::constants::TileEncodings>(encoding)));
         // Encodings Iris-Slide does not read, named by value as an undeclared value is; the two
-        // cases leave when the Iris-Headers pin moves past BlockEncodingsRemoved_5.11, which
+        // cases leave when the Iris-Headers pin moves past Aptix-Bio/Iris-Headers#20, which
         // removes them from Iris::Encoding.
         case TILE_ENCODING_UASTC:
         case TILE_ENCODING_XUASTC:

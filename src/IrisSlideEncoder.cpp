@@ -118,7 +118,7 @@ Buffer compress_tile (const Context& context, Encoding encoding, const std::vect
         }
         // RTM Decode_13: encodings the encoder does not write, refused below, the last two by value
         // as encodings Iris-Slide does not read; those two cases leave when the Iris-Headers pin
-        // moves past BlockEncodingsRemoved_5.11, which removes them from Iris::Encoding.
+        // moves past Aptix-Bio/Iris-Headers#20, which removes them from Iris::Encoding.
         case TILE_ENCODING_UNDEFINED:
         case TILE_ENCODING_IRIS:
         case TILE_ENCODING_UASTC:

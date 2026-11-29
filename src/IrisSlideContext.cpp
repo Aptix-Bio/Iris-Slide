@@ -595,7 +595,7 @@ Buffer Context_t::compress_tile(const CompressTileInfo &info) const
         case TILE_ENCODING_IRIS: throw std::runtime_error
             ("compress_tile refused TILE_ENCODING_IRIS: the licensed codec is loaded at run time by its licensees (D5)");
         // RTM Decode_13: encodings Iris-Slide does not read, refused below as an undeclared value
-        // is; the two cases leave when the Iris-Headers pin moves past BlockEncodingsRemoved_5.11,
+        // is; the two cases leave when the Iris-Headers pin moves past Aptix-Bio/Iris-Headers#20,
         // which removes them from Iris::Encoding.
         case TILE_ENCODING_UASTC:
         case TILE_ENCODING_XUASTC: break;
@@ -623,7 +623,7 @@ Buffer Context_t::decompress_tile(const DecompressTileInfo &info) const
         case TILE_ENCODING_IRIS: throw std::runtime_error
             ("decompress_tile refused TILE_ENCODING_IRIS: the licensed codec is loaded at run time by its licensees (D5)");
         // RTM Decode_13: encodings Iris-Slide does not read, refused below as an undeclared value
-        // is; the two cases leave when the Iris-Headers pin moves past BlockEncodingsRemoved_5.11,
+        // is; the two cases leave when the Iris-Headers pin moves past Aptix-Bio/Iris-Headers#20,
         // which removes them from Iris::Encoding.
         case TILE_ENCODING_UASTC:
         case TILE_ENCODING_XUASTC: break;

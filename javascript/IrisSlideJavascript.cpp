@@ -159,7 +159,7 @@ inline std::string SERIALIZE_ENCODING (const IrisSlide::Encoding &encoding)
         // covers the native reads of AV1.
         case IrisSlide::TILE_ENCODING_AV1:          return "\"application/octet-stream\"";
         // Encodings Iris Slide does not read, serialized below as an undeclared value is; the two
-        // cases leave when the Iris-Headers pin moves past BlockEncodingsRemoved_5.11, which
+        // cases leave when the Iris-Headers pin moves past Aptix-Bio/Iris-Headers#20, which
         // removes them from Encoding.
         case IrisSlide::TILE_ENCODING_UASTC:
         case IrisSlide::TILE_ENCODING_XUASTC:       break;

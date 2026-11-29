@@ -152,7 +152,7 @@ inline std::string PRINT_ENCODING (Encoding encoding)
         case TILE_ENCODING_JPEG:        return "Slide Tile Encoding: Jpeg Encoded\n";
         case TILE_ENCODING_AV1:         return "Slide Tile Encoding: AV1 Encoded\n";
         // Encodings Iris Slide does not read, described below by value as an undeclared value is;
-        // the two cases leave when the Iris-Headers pin moves past BlockEncodingsRemoved_5.11,
+        // the two cases leave when the Iris-Headers pin moves past Aptix-Bio/Iris-Headers#20,
         // which removes them from Encoding.
         case TILE_ENCODING_UASTC:
         case TILE_ENCODING_XUASTC:      break;
