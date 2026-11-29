@@ -204,6 +204,26 @@ TEST_CASE("A 9-tile-wide slide gets 4 derived layers, the last one tile, its bas
     CHECK(psnr >= JPEG_PSNR_FLOOR_DB);
 }
 
+TEST_CASE("The slide's extent is the source's size at the highest-resolution layer, at layer steps 2 and 4", "[Encode_17]")
+{
+    // RTM Encode_17 (decided 2026-11-29): TILE_TABLE.X_EXTENT and Y_EXTENT are the slide's size in pixels
+    // at its highest-resolution layer, as IFE defines them, so SlideInfo::extent is the source's own
+    // 2300 x 2100 whatever the layer step; the layers keep their tiles and scales.
+    const IrisSlide::LayerSize size {.width = 2300, .height = 2100};
+    for (const std::uint32_t step : {2u, 4u}) {
+        INFO("layer step " << step);
+        const ScratchFolder folder;
+        const auto done = encode(size, folder.path, 0, std::thread::hardware_concurrency(), step);
+        const auto slide = IrisSlide::open_slide({.filePath = done.file.string()});
+        REQUIRE(slide);
+        IrisSlide::SlideInfo info;
+        REQUIRE(IrisSlide::get_slide_info(slide, info).succeeded());
+        CHECK(info.extent.width == size.width);
+        CHECK(info.extent.height == size.height);
+        CHECK(info.extent.layers.back().xTiles == 9);
+    }
+}
+
 TEST_CASE("The same source and options give a byte-identical file", "[Encode_12]")
 {
     const ScratchFolder first, second;

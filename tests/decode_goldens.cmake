@@ -11,18 +11,20 @@
 # focus has mirror-identical planes and cannot show a reversed Z order). Each source is encoded as
 # JPEG and as AV1 (the stack as AV1 alone) at layer steps 2 (four layers) and 4 (three layers), the
 # encoder's defaults otherwise: quality 90, JPEG 4:2:2, AV1 4:2:0, effort 0.
-# Regenerated 2026-11-28 for the Iris File Extension's 1.1 file header of 46 bytes (SUMMARY_OFFSET):
-# each .iris file is 8 bytes longer and decodes to the same pixels; the sources are unchanged.
+# Regenerated 2026-11-28 for the Iris File Extension's 1.1 file header of 46 bytes (SUMMARY_OFFSET),
+# and 2026-11-29 for its 1.1 TILE_TABLE of 46 bytes without MIP_LEVELS and for the slide's extent at
+# its highest-resolution layer (Encode_17): each .iris file is 2 bytes shorter than the set before,
+# records the source's 2048 x 2048 pixels, and decodes to the same pixels; the sources are unchanged.
 set(DECODE_GOLDENS_URL "https://examples.iris.aptix.bio/decode-goldens")
 
 # <path under the prefix>|<bytes>|<SHA-256>
 set(DECODE_GOLDENS
     "src/grid_8x8/grid_8x8.dcm|8789764|a781e1350af2e985b3f8113ae0630e11d7a417ceca2948e5eba1f1e912b4207e"
     "src/grid_8x8_z5/grid_8x8_z5.dcm|30923512|94f7ccd54a75f50d4a79ade944cb998be77c0ba8fa21cee67cb112610ccf8f97"
-    "iris/grid_8x8.jpeg.iris|2089033|4838d1ebb0aac9cca3384a8fbdca15996b5d7cd794591ee95750e756f587fba8"
-    "iris/grid_8x8.av1.iris|2197093|bebdbbaf981aba5b3c2443ce681cbb9047b08d896c3e79a4bd19c913c1e4e8ae"
-    "iris/grid_8x8_z5.av1.iris|4578478|fc8bf219d325a715c97a837af674662bc21e8aea92a3ec7effe8212f5c8638d2"
-    "iris/step4/grid_8x8.jpeg.iris|1613091|a8d46ec1244bfa0fa3f3c4ea7a9b48ef95f40c997c9712e0ccaafeedef6b1287"
-    "iris/step4/grid_8x8.av1.iris|1700183|5568df606762935ae932a9cd13a247a631a7ec917456be31395368b41e792b09"
-    "iris/step4/grid_8x8_z5.av1.iris|3518551|2577641cae65ef042cb3a23f7745797f94f577b7e296a461678fdc3fbc8eef89"
+    "iris/grid_8x8.jpeg.iris|2089031|837fae429f8619afe6ae2d0e9209ec89cba2a04fa32628f1a21a5ec602dc64ba"
+    "iris/grid_8x8.av1.iris|2197091|feaf5e4dc0c2e633bb7e755f9a7f5f2dd0f3292492e6a79865630c7d26a6afcf"
+    "iris/grid_8x8_z5.av1.iris|4578476|4c4401512230c8b1d92f941d54d8496ca0bde2fd47cc349fa6882b6feb344a8f"
+    "iris/step4/grid_8x8.jpeg.iris|1613089|1377d931767cad2a82e832887c943fda55731ae310f705871b29625f404d934f"
+    "iris/step4/grid_8x8.av1.iris|1700181|91d2d06f368e1e1ead84be3f1ca971773e5ee494e37ef838abc19b4a831d55d6"
+    "iris/step4/grid_8x8_z5.av1.iris|3518549|9d46d7ea83ec873f83d554d9a42c37f8f8b1e72276163126ec797cde9d22f363"
 )

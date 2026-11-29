@@ -250,7 +250,7 @@ class Slide:
         """
 class SlideInfo:
     """
-    Basic slide information that includes the version of Iris Slide used to encode the slide file, the slide extent, both in lowest resolution pixels and layers comprising number of 256 pixel tiles
+    Basic slide information that includes the version of Iris Slide used to encode the slide file, the slide extent, in pixels at the highest-resolution layer, and the layers comprising number of 256 pixel tiles
     """
     def __repr__(self) -> str:
         ...

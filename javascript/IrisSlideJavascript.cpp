@@ -158,12 +158,9 @@ inline std::string SERIALIZE_ENCODING (const IrisSlide::Encoding &encoding)
         // Iris Slide names no media type for an AV1 tile stream, and this module decodes none: D28
         // covers the native reads of AV1.
         case IrisSlide::TILE_ENCODING_AV1:          return "\"application/octet-stream\"";
-        // Encodings Iris Slide does not read, serialized below as an undeclared value is; the two
-        // cases leave when the Iris-Headers pin moves past Aptix-Bio/Iris-Headers#20, which
-        // removes them from Encoding.
-        case IrisSlide::TILE_ENCODING_UASTC:
-        case IrisSlide::TILE_ENCODING_XUASTC:       break;
     }
+    // A value Encoding does not declare, 4 and 5 among them (undefined, as IFE defines every value its
+    // tile_encodings does not list), is serialized as undefined.
     return "\"UNDEFINED ENCODING\"";
 }
 inline void SERIALIZE_LAYER_EXTENT (const LayerExtents &extent, std::stringstream& stream)

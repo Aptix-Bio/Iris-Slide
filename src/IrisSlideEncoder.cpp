@@ -116,13 +116,10 @@ Buffer compress_tile (const Context& context, Encoding encoding, const std::vect
             const std::vector<std::uint8_t> stream = encode_av1_tile(ordered, quality, effort);
             return Iris::Copy_strong_buffer_from_data(stream.data(), stream.size());
         }
-        // RTM Decode_13: encodings the encoder does not write, refused below, the last two by value
-        // as encodings Iris-Slide does not read; those two cases leave when the Iris-Headers pin
-        // moves past Aptix-Bio/Iris-Headers#20, which removes them from Iris::Encoding.
+        // RTM Decode_13: encodings the encoder does not write, refused below with any value
+        // Iris::Encoding does not declare, which is named by its value.
         case TILE_ENCODING_UNDEFINED:
         case TILE_ENCODING_IRIS:
-        case TILE_ENCODING_UASTC:
-        case TILE_ENCODING_XUASTC:
             break;
     }
     throw std::runtime_error("the encoder does not write " + tile_encoding_name(encoding));
@@ -470,12 +467,14 @@ void Encoder_t::dispatch ()
 Iris::Extent Encoder_t::ife_extent () const
 {
     // The written layers, lowest resolution first; the lowest has scale 1 and each above it is
-    // layer_step times larger.
+    // layer_step times larger. RTM Encode_17: the slide's width and height are its size at the
+    // highest-resolution layer, the source's own (_layers.front()), as IFE defines X_EXTENT and
+    // Y_EXTENT (decided 2026-11-29).
     std::vector<const Layer*> written;
     for (auto layer = _layers.rbegin(); layer != _layers.rend(); ++layer)
         if (layer->written) written.push_back(&*layer);
-    Iris::Extent extent {.width  = static_cast<std::uint32_t>(written.front()->size.width),
-                         .height = static_cast<std::uint32_t>(written.front()->size.height)};
+    Iris::Extent extent {.width  = static_cast<std::uint32_t>(_layers.front().size.width),
+                         .height = static_cast<std::uint32_t>(_layers.front().size.height)};
     float scale = 1.f;
     for (std::size_t l = 0; l < written.size(); ++l, scale *= float(_desc.layer_step))
         extent.layers.push_back({.xTiles = written[l]->across, .yTiles = written[l]->down, .scale = scale,
@@ -671,8 +670,8 @@ void Encoder_t::finish ()
         .FORMAT               = static_cast<Iris::File::constants::PixelFormats>(Iris::FORMAT_R8G8B8A8),
         .TILE_OFFSETS_OFFSET  = offsets_at,
         .LAYER_EXTENTS_OFFSET = extents_at,
-        .X_EXTENT             = static_cast<std::uint32_t>(_layers.back().size.width),
-        .Y_EXTENT             = static_cast<std::uint32_t>(_layers.back().size.height),
+        .X_EXTENT             = static_cast<std::uint32_t>(_layers.front().size.width),    // RTM Encode_17
+        .Y_EXTENT             = static_cast<std::uint32_t>(_layers.front().size.height),
         .TILE_LENGTH          = RECUT_TILE});
     const Offset metadata_at = _builder->claim(METADATA::header_size);
     const Offset icc_at = measured.icc_profile.empty() ? NULL_OFFSET :
