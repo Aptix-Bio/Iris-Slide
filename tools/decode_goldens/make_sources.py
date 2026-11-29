@@ -30,8 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from decode_goldens.dicom_frames import Frames, frames_to_cover, written_atomically
-from decode_goldens.htj2k import Htj2kOptions, encode_lossless, options_for
+from decode_goldens.dicom_frames import Frames, frames_to_cover, require, written_atomically
+from decode_goldens.htj2k import Htj2kOptions, decode_frame, encode_lossless, options_for
 from decode_goldens.layout import SINGLE_PLANE, Z_STACK, rgb_path, source_path
 
 if TYPE_CHECKING:
@@ -110,13 +110,13 @@ def cut_window(source: Frames, origin: tuple[int, int], per_side: int) -> list[b
 
 def decode_mosaic(frames: Sequence[bytes], per_side: int, frame_side: int) -> NDArray[np.uint8]:
     """One plane's frames, row-major, decoded into one image."""
-    import imagecodecs
     import numpy as np
 
     mosaic = np.empty((per_side * frame_side, per_side * frame_side, CHANNELS), np.uint8)
     for index, frame in enumerate(frames):
         y, x = divmod(index, per_side)
-        mosaic[y * frame_side:(y + 1) * frame_side, x * frame_side:(x + 1) * frame_side] = imagecodecs.jpeg2k_decode(frame)
+        pixels = decode_frame(frame, f"frame ({x}, {y})")
+        mosaic[y * frame_side:(y + 1) * frame_side, x * frame_side:(x + 1) * frame_side] = pixels
     return mosaic
 
 
@@ -207,6 +207,7 @@ def make_sources(slide: Path, origin: tuple[int, int], folder: Path) -> list[str
     `origin`; one line per source."""
     source = Frames.read(slide)
     original = source.dataset
+    require(original, (*COPIED, "SharedFunctionalGroupsSequence"), slide)
     options = options_for(str(original.file_meta.TransferSyntaxUID), str(original.PhotometricInterpretation),
                           int(original.BitsStored), source.side, source.side)
     per_side = frames_to_cover(SIDE, source.side)

@@ -80,16 +80,33 @@ def options_for(syntax: str, photometric: str, bits_stored: int, rows: int, colu
     return Htj2kOptions(COLOUR_TRANSFORM[photometric], bits_stored, resolutions)
 
 
+def decode_frame(frame: bytes, name: str) -> NDArray[np.uint8]:
+    """A JPEG 2000 or HTJ2K frame's pixels, by OpenJPEG through imagecodecs; `name` names the frame
+    in the error."""
+    import imagecodecs
+
+    try:
+        pixels: NDArray[np.uint8] = imagecodecs.jpeg2k_decode(frame)
+    except RuntimeError as error:  # imagecodecs' Jpeg2kError
+        raise RecipeError(f"{name}: OpenJPEG cannot decode it: {error}") from error
+    return pixels
+
+
 def encode_lossless(pixels: NDArray[np.uint8], options: Htj2kOptions, frame: str) -> bytes:
     """`pixels` encoded as HTJ2K under `options`, checked to decode to the same samples; `frame`
     names it in the error."""
     import imagecodecs
-    import numpy as np
 
     rpcl = options.rpcl_resolutions is not None
-    encoded = bytes(imagecodecs.htj2k_encode(pixels, reversible=True, rgb=options.rgb, bitspersample=options.bits_stored,
-                                             prog_order=_RPCL if rpcl else None, tlm=True if rpcl else None,
-                                             resolutions=options.rpcl_resolutions))
-    if not np.array_equal(imagecodecs.htj2k_decode(encoded), pixels):
+    try:
+        encoded = bytes(imagecodecs.htj2k_encode(pixels, reversible=True, rgb=options.rgb,
+                                                 bitspersample=options.bits_stored, prog_order=_RPCL if rpcl else None,
+                                                 tlm=True if rpcl else None, resolutions=options.rpcl_resolutions))
+        decoded = imagecodecs.htj2k_decode(encoded)
+    except RuntimeError as error:  # imagecodecs' Htj2kError
+        raise RecipeError(f"{frame}: OpenJPH cannot encode it losslessly: {error}") from error
+    import numpy as np  # needed only for the comparison, so a codec failure is named first
+
+    if not np.array_equal(decoded, pixels):
         raise RoundTripError(f"{frame}: its HTJ2K encode does not decode to its pixels")
     return encoded
