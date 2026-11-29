@@ -143,12 +143,14 @@ Run from the repository's root. `<venv>` is the virtual environment holding requ
 Uploading a regenerated set to the fixture host (`examples.iris.aptix.bio/decode-goldens/`) is
 done privately and is not part of this repository.
 
-Measured 2026-11-28 on macOS arm64 (M5 Pro, the pinned libraries on Python 3.14.6, the encoder
-built at this repository's 4cb15ed): every one of the eight files equals its pin, the converter's
-output equals the slide the goldens were cut from, and both `.rgb` files equal those made with the
-goldens; after the recipe's failures were given their names, the sources, encode and pins steps
-made the eight files again, equal to their pins. Whether OpenJPH writes the stack's frames byte for byte the same on other platforms is
-*(not measured)*.
+Measured 2026-11-28 on macOS arm64 (M5 Pro, the pinned libraries on Python 3.14.6): the
+converter's output equals the slide the goldens were cut from, the sources step's two sources
+equal their pins, and both `.rgb` files equal those made with the goldens, the sources step run
+again after the recipe's failures were given their names. Measured 2026-11-29 on the same machine
+(Python 3.14.6, `IrisSlideEncoder` built at this repository's a96e40c by the two commands above):
+the encode and pins steps over those two sources made the six encodes equal to their pins, so
+`diff` printed nothing for all eight files. Whether OpenJPH writes the stack's frames byte for
+byte the same on other platforms is *(not measured)*.
 
 ## Provenance
 
