@@ -1,0 +1,9 @@
+# RTM Testing_05
+# The decode goldens' recipe (README.md): the libraries its convert, window and sources steps use,
+# pinned at the versions that made the hosted goldens, since the sources' bytes depend on them
+# (pydicom writes its version into each file's meta header; imagecodecs encodes the stack's frames).
+# The encode and pins steps, and the recipe's tests, use the standard library alone.
+pydicom==3.0.2
+imagecodecs==2026.11.11
+numpy==2.5.5
+pillow==13.0.0
