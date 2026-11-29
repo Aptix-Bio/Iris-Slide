@@ -64,7 +64,7 @@ flowchart LR
   The encode and pins steps, and the recipe's tests (`tools/tests/test_golden_*.py`), use the
   standard library alone, from Python 3.11. The libraries serve this recipe, run by hand to make or
   check the set; no build or CI job installs them, and the library's own dependencies come through
-  vcpkg (development/PIPELINE.md, rule 1).
+  vcpkg (development/PIPELINE.md, rules 1 and 12).
 - `IrisSlideEncoder`, built from this repository: `cmake --preset ci` and
   `cmake --build --preset ci --target IrisSlideEncoder` (development/PIPELINE.md, "Building
   locally").
@@ -86,8 +86,8 @@ Run from the repository's root. `<venv>` is the virtual environment holding requ
 
 1. **The lossless source.** Download the JPEG 2000 Lossless series named under
    [Provenance](#provenance) from the NCI Imaging Data Commons into a folder of its series UID, for
-   example with IDC's `idc-index` (`<venv>/bin/python -m pip install idc-index`), then check the
-   one file's SHA-256:
+   example with IDC's `idc-index` 0.13.5 (MIT; `<venv>/bin/python -m pip install idc-index==0.13.5`),
+   then check the one file's SHA-256:
 
    ```sh
    <venv>/bin/idc download 1.3.6.1.4.1.5962.99.1.2183851124.724311964.1685811063924.4.0 --download-dir <work>/J2K --dir-template %SeriesInstanceUID

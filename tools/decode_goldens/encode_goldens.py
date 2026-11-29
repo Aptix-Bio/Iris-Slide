@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path
 
 from decode_goldens import RecipeError
-from decode_goldens.layout import ENCODES, Encode, source_path
+from decode_goldens.layout import Encode, encodes
 
 # The longest one encode may take, in seconds: the four AV1 goldens take about 27 s of one core
 # together (ARCHITECTURE D27), so this bounds a stalled encoder without cutting a slow one.
@@ -24,7 +24,7 @@ def encoder_arguments(executable: Path, folder: Path, encode: Encode) -> list[st
     """The command line that writes `encode`'s golden from its source, both under the set's `folder`."""
     return [
         str(executable),
-        "-s", str(folder / source_path(encode.source)),
+        "-s", str(folder / encode.source),
         "-o", str(folder / encode.folder),
         "-e", str(encode.encoding),
         "--layer-step", str(encode.layer_step),
@@ -36,7 +36,7 @@ def encode_goldens(executable: Path, folder: Path) -> list[str]:
     if not executable.is_file():
         raise RecipeError(f"{executable}: no encoder there; build the IrisSlideEncoder target first")
     written = []
-    for encode in ENCODES:
+    for encode in encodes():
         target = folder / encode.golden
         target.unlink(missing_ok=True)
         target.parent.mkdir(parents=True, exist_ok=True)

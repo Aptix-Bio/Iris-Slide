@@ -29,7 +29,7 @@ from decode_goldens import RecipeError, recipe  # noqa: E402
 from decode_goldens import encode_goldens as encode_step  # noqa: E402
 from decode_goldens.dicom_frames import read_dataset, require  # noqa: E402
 from decode_goldens.htj2k import Htj2kOptions, Refused, decode_frame, encode_lossless  # noqa: E402
-from decode_goldens.layout import ENCODES, source_path  # noqa: E402
+from decode_goldens.layout import encodes  # noqa: E402
 from decode_goldens.pick_window import tissue_share  # noqa: E402
 
 _OPTIONS = Htj2kOptions(rgb=True, bits_stored=8, rpcl_resolutions=3)
@@ -108,7 +108,7 @@ class CommandLine(unittest.TestCase):
     def test_a_set_missing_a_file_fails_naming_it(self) -> None:
         status, errors = _run(["pins", str(self.folder)])
         self.assertEqual(status, recipe.FAILURE)
-        self.assertIn(str(self.folder / source_path(ENCODES[0].source)), errors)
+        self.assertIn(str(self.folder / encodes()[0].source), errors)
 
     def test_a_usage_error_exits_2(self) -> None:
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
@@ -132,8 +132,8 @@ class EncodeStep(unittest.TestCase):
     def setUp(self) -> None:
         self._folder = tempfile.TemporaryDirectory()
         self.folder = Path(self._folder.name)
-        for encode in ENCODES:
-            source = self.folder / source_path(encode.source)
+        for encode in encodes():
+            source = self.folder / encode.source
             source.parent.mkdir(parents=True, exist_ok=True)
             source.write_bytes(b"")
 
@@ -148,15 +148,15 @@ class EncodeStep(unittest.TestCase):
 
     def test_each_golden_is_encoded_from_its_source_and_reported(self) -> None:
         lines = encode_step.encode_goldens(self._encoder(self._WRITES), self.folder)
-        self.assertEqual(len(lines), len(ENCODES))
-        for encode, line in zip(ENCODES, lines, strict=True):
+        self.assertEqual(len(lines), len(encodes()))
+        for encode, line in zip(encodes(), lines, strict=True):
             with self.subTest(golden=str(encode.golden)):
                 target = self.folder / encode.golden
                 self.assertTrue(line.startswith(f"{target}: "), line)
                 self.assertIn(f"--layer-step {encode.layer_step}", target.read_text(encoding="utf-8"))
 
     def test_an_encoder_that_writes_nothing_fails_and_leaves_no_earlier_golden(self) -> None:
-        stale = self.folder / ENCODES[0].golden
+        stale = self.folder / encodes()[0].golden
         stale.parent.mkdir(parents=True, exist_ok=True)
         stale.write_bytes(b"an earlier run's golden")
         with self.assertRaisesRegex(RecipeError, "wrote no"):

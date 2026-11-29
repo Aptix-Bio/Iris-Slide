@@ -137,7 +137,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ImportError as error:
         print(f"{arguments.command}: {error.name or error} is not installed; run this step with the interpreter "
               f"of a virtual environment holding tools/decode_goldens/requirements.txt (README.md)", file=sys.stderr)
-    except Exception as error:  # the last handler at the command line's boundary: named, never silent
+    except Exception as error:  # the last handler at the boundary names the exception's type and step
         print(f"{arguments.command}: unexpected {type(error).__name__}: {error}", file=sys.stderr)
     return FAILURE
 
