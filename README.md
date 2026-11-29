@@ -569,7 +569,7 @@ Get the slide abstraction, read off the slide dimensions, and then print it to t
       // Let's get the slide dimensions and print them to the console.
       const info = slide.getSlideInfo();
       const extent = info.extent;
-      console.log(`Slide file ${extent.width} px by ${extent.height}px at lowest resolution layer. The layer extents are as follows:`);
+      console.log(`Slide file ${extent.width} px by ${extent.height}px at the highest-resolution layer. The layer extents are as follows:`);
       console.log(`There are ${extent.layers.size()} layers comprising the following dimensions:`)
       for (var i = 0; i < extent.layers.size(); i++) {
           const layer = extent.layers.get(i);

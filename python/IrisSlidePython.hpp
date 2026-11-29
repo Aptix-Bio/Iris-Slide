@@ -151,12 +151,9 @@ inline std::string PRINT_ENCODING (Encoding encoding)
         case TILE_ENCODING_IRIS:        return "Slide Tile Encoding: Iris Slide Encoded\n";
         case TILE_ENCODING_JPEG:        return "Slide Tile Encoding: Jpeg Encoded\n";
         case TILE_ENCODING_AV1:         return "Slide Tile Encoding: AV1 Encoded\n";
-        // Encodings Iris Slide does not read, described below by value as an undeclared value is;
-        // the two cases leave when the Iris-Headers pin moves past Aptix-Bio/Iris-Headers#20,
-        // which removes them from Encoding.
-        case TILE_ENCODING_UASTC:
-        case TILE_ENCODING_XUASTC:      break;
     }
+    // A value Encoding does not declare, 4 and 5 among them (undefined, as IFE defines every value its
+    // tile_encodings does not list), is described by its value.
     return "Slide Tile Encoding: tile encoding " + std::to_string(int(encoding)) + ", which Iris Slide does not read\n";
 }
 inline std::string PRINT_METADATA_TYPE (MetadataType type)
@@ -314,7 +311,7 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .def_readonly("encoding",           &SlideInfo::encoding)
         .def_readonly("metadata",           &SlideInfo::metadata)
         .def("__repr__",                    &PRINT_SLIDE_INFO)
-        .doc() = "Basic slide information that includes the version of Iris Slide used to encode the slide file, the slide extent, both in lowest resolution pixels and layers comprising number of 256 pixel tiles";
+        .doc() = "Basic slide information that includes the version of Iris Slide used to encode the slide file, the slide extent, in pixels at the highest-resolution layer, and the layers comprising number of 256 pixel tiles";
     
     py::enum_<ImageEncoding>                                (m, "AssociatedImageEncoding")
         .value("IMAGE_ENCODING_UNDEFINED",  IMAGE_ENCODING_UNDEFINED)

@@ -24,8 +24,8 @@ std::string PRINT_EXTENT (const Extent &extent)
 {
     std::stringstream descr;
     descr   << "Slide Extent:\n"
-            << "\tLayer 0 width: " << extent.width << "px\n"
-            << "\tLayer 0 height: " << extent.height << "px\n";
+            << "\tWidth at the highest-resolution layer: " << extent.width << "px\n"
+            << "\tHeight at the highest-resolution layer: " << extent.height << "px\n";
     for (int l = 0; l < extent.layers.size(); ++l) {
         auto& layer = extent.layers[l];
         descr   << "\tLayer ["<<l<<"] extent:\n"

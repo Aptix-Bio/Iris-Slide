@@ -58,13 +58,9 @@ inline std::string tile_encoding_name (Encoding encoding)
         case TILE_ENCODING_JPEG:
         case TILE_ENCODING_AV1:
             return std::string(Iris::File::constants::member_name(static_cast<Iris::File::constants::TileEncodings>(encoding)));
-        // Encodings Iris-Slide does not read, named by value as an undeclared value is; the two
-        // cases leave when the Iris-Headers pin moves past Aptix-Bio/Iris-Headers#20, which
-        // removes them from Iris::Encoding.
-        case TILE_ENCODING_UASTC:
-        case TILE_ENCODING_XUASTC:
-            break;
     }
+    // A value Iris::Encoding does not declare, 4 and 5 among them (undefined, as IFE defines every
+    // value its tile_encodings does not list), is named by its value.
     return "tile encoding " + std::to_string(static_cast<int>(encoding));
 }
 /// The refusal of a tile in an encoding Iris-Slide does not read: @p refusal names who refused
