@@ -18,14 +18,14 @@
 
 namespace IrisSlide {
 // RTM Dicom_05
-/// Decode one 8-bit JPEG stream into @p pixels, interleaved in @p format (RGB, BGR, RGBA or BGRA;
-/// alpha is opaque). The size is read from the stream's own header and must equal @p expected;
-/// @p pixels must hold exactly columns × rows × the format's bytes. Throws std::runtime_error
-/// naming both sizes on a mismatch, the format when it is not one of the four, the precision when it
+/// Decode one 8-bit JPEG stream into @p pixels, interleaved in @p layout (RGB8 or RGBA8; alpha is
+/// opaque). The size is read from the stream's own header and must equal @p expected; @p pixels
+/// must hold exactly columns × rows × the layout's bytes. Throws std::runtime_error naming both
+/// sizes on a mismatch, the layout when it is not one of the two, the precision when it
 /// is not 8 bits, the colour space the stream stores when @p stored is given and differs, and
 /// libjpeg-turbo's message when the stream is malformed or truncated (a warning
 /// is an error, TJPARAM_STOPONWARNING).
-void decode_jpeg (std::span<const std::uint8_t> stream, FrameShape expected, Iris::Format format,
+void decode_jpeg (std::span<const std::uint8_t> stream, FrameShape expected, TileLayout layout,
                   std::span<std::uint8_t> pixels, std::optional<FrameColor> stored = std::nullopt);
 
 /// A source frame: decode_jpeg into interleaved 8-bit RGB, its stored colour checked against the

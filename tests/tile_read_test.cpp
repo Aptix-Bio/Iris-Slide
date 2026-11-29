@@ -22,6 +22,7 @@
 #include "IrisSlideAv1Tiles.hpp"
 #include "IrisSlideCore.hpp"
 #include "IrisSlideGeometry.hpp"
+#include "IrisSlidePriv.hpp"
 #include "IrisSlideTiles.hpp"
 #include "aom_support.hpp"
 #include "encoder_test_support.hpp"
@@ -106,14 +107,14 @@ TEST_CASE("A tile is read at the file's tile length, JPEG and AV1, and the call 
     const auto slide = open(write_slide(folder.path, encoding, std::uint16_t(length),
                                         encoding == Iris::TILE_ENCODING_JPEG ? grey_jpeg(length) : grey_av1(length)));
     IrisSlide::TileReadInfo before, info;
-    const IrisSlide::TileReadDesc desc {.slide = slide, .format = Iris::FORMAT_R8G8B8};
+    const IrisSlide::TileReadDesc desc {.slide = slide, .layout = IrisSlide::TileLayout::RGB8};
     REQUIRE(IrisSlide::get_tile_read_info(desc, before).succeeded());
     Iris::Buffer pixels;
     const Iris::Result read = IrisSlide::read_tile(desc, pixels, info);
     INFO(read.message);
     REQUIRE(read.succeeded());
     CHECK(info.length == length);
-    CHECK(info.format == Iris::FORMAT_R8G8B8);
+    CHECK(info.layout == IrisSlide::TileLayout::RGB8);
     CHECK(info.bytes == std::size_t{length} * length * IrisSlide::RGB_BYTES);
     CHECK(info.encoding == encoding);
     CHECK(info.z_plane == 0);
@@ -130,6 +131,26 @@ TEST_CASE("A tile is read at the file's tile length, JPEG and AV1, and the call 
     REQUIRE(earlier);
     REQUIRE(earlier->size() == info.bytes);
     CHECK(std::equal(bytes_of(pixels), bytes_of(pixels) + info.bytes, bytes_of(earlier)));
+}
+
+// RTM Decode_12
+TEST_CASE("A read through the earlier calls refuses a layout other than RGB8 or RGBA8, naming the value", "[Decode_12]")
+{
+    const encoder_test::ScratchFolder folder;
+    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, std::uint16_t(IrisSlide::RECUT_TILE),
+                                        grey_jpeg(IrisSlide::RECUT_TILE)));
+    for (const auto format : {Iris::FORMAT_B8G8R8, Iris::FORMAT_B8G8R8A8, Iris::FORMAT_UNDEFINED}) {
+        INFO("format " << int(format));
+        CHECK_THROWS_WITH(slide->read_slide_tile({.slide = slide, .desiredFormat = format}),
+                          ContainsSubstring("pixel format " + std::to_string(int(format))));
+    }
+    const IrisSlide::Context_t context {IrisSlide::ContextCreateInfo {}};
+    const Stream jpeg = grey_jpeg(IrisSlide::RECUT_TILE);
+    CHECK_THROWS_WITH(context.decompress_image({.compressed = Iris::Wrap_weak_buffer_fom_data(jpeg.data(), jpeg.size()),
+                                                .width = IrisSlide::RECUT_TILE, .height = IrisSlide::RECUT_TILE,
+                                                .desiredFormat = Iris::FORMAT_B8G8R8A8, .encoding = IrisSlide::IMAGE_ENCODING_JPEG}),
+                      ContainsSubstring("pixel format " + std::to_string(int(Iris::FORMAT_B8G8R8A8))));
+    CHECK(slide->read_slide_tile({.slide = slide, .desiredFormat = Iris::FORMAT_R8G8B8A8}));
 }
 
 TEST_CASE("A Z-stacked tile is read at the plane named, and at the middle one when none is", "[Api_04]")
@@ -208,9 +229,9 @@ TEST_CASE("A tile that cannot be read fails with who refused it", "[Api_04]")
     REQUIRE(mismatch.failed());
     CHECK(mismatch.code_as<IrisSlide::SlideError>() == IrisSlide::SlideError::TILE_UNREADABLE);
     CHECK_THAT(mismatch.message, ContainsSubstring("128") && ContainsSubstring("256"));
-    const Iris::Result layout = IrisSlide::read_tile({.slide = slide, .format = Iris::FORMAT_UNDEFINED}, pixels, info);
+    const Iris::Result layout = IrisSlide::read_tile({.slide = slide, .layout = static_cast<IrisSlide::TileLayout>(9)}, pixels, info);
     REQUIRE(layout.failed());
-    CHECK_THAT(layout.message, ContainsSubstring("format 0"));
+    CHECK_THAT(layout.message, ContainsSubstring("layout 9"));
 }
 
 TEST_CASE("A tile length above the largest read is refused before anything is allocated", "[Api_04][Decode_08]")

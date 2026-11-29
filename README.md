@@ -197,6 +197,8 @@ get_slide_info(slide, info);
 Iris::Buffer pixels;   // empty: the call makes the buffer
 TileReadInfo read;     // what it wrote: tile length, focal plane, layer scale, ...
 Iris::Result result = read_tile({.slide = slide, .layer = 0, .tile = 0}, pixels, read);
+// A UASTC or XUASTC tile also reads as GPU blocks, 16 bytes for each 4 x 4 pixels (ASTC_4X4 or BC7)
+result = read_tile({.slide = slide, .layer = 0, .tile = 0, .layout = TileLayout::BC7}, pixels, read);
 ```
 
 **Python:**

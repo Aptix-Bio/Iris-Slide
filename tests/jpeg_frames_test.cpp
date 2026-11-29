@@ -115,16 +115,16 @@ TEST_CASE("A JPEG stream decodes into each 8-bit layout the reader offers, RGBA 
     const auto rgb = pattern();
     const auto jpeg = compress(rgb);
     std::vector<std::uint8_t> as_rgb(rgb.size()), as_rgba(std::size_t{SIDE} * SIDE * RGBA);
-    IrisSlide::decode_jpeg(jpeg, {.columns = SIDE, .rows = SIDE}, Iris::FORMAT_R8G8B8, as_rgb);
-    IrisSlide::decode_jpeg(jpeg, {.columns = SIDE, .rows = SIDE}, Iris::FORMAT_R8G8B8A8, as_rgba);
+    IrisSlide::decode_jpeg(jpeg, {.columns = SIDE, .rows = SIDE}, IrisSlide::TileLayout::RGB8, as_rgb);
+    IrisSlide::decode_jpeg(jpeg, {.columns = SIDE, .rows = SIDE}, IrisSlide::TileLayout::RGBA8, as_rgba);
     std::size_t wrong = 0;
     for (std::size_t pixel = 0; pixel < std::size_t{SIDE} * SIDE; ++pixel) {
         for (std::size_t c = 0; c < RGB; ++c) wrong += as_rgba[pixel * RGBA + c] != as_rgb[pixel * RGB + c];
         wrong += as_rgba[pixel * RGBA + RGB] != ALPHA_OPAQUE;
     }
     CHECK(wrong == 0);
-    CHECK_THROWS_WITH(IrisSlide::decode_jpeg(jpeg, {.columns = SIDE, .rows = SIDE}, Iris::FORMAT_UNDEFINED, as_rgb),
-                      ContainsSubstring("format 0"));
+    CHECK_THROWS_WITH(IrisSlide::decode_jpeg(jpeg, {.columns = SIDE, .rows = SIDE}, static_cast<IrisSlide::TileLayout>(9), as_rgb),
+                      ContainsSubstring("layout 9"));
 }
 
 TEST_CASE("A JPEG frame whose stored colour disagrees with its PhotometricInterpretation is refused naming both",

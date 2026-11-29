@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 
@@ -78,33 +79,31 @@ void check_frame (const Dav1dPicture& picture, std::uint32_t length)
                                  ") at full range (" + std::to_string(FULL_RANGE) + ") is read");
 }
 
-void convert (const Dav1dPicture& picture, std::uint32_t length, const PixelLayout& layout, std::uint8_t* out) noexcept
+void convert (const Dav1dPicture& picture, std::uint32_t length, std::size_t channels, std::uint8_t* out) noexcept
 {
-    // Pre: check_frame passed @p picture; @p out holds length x length pixels of @p layout.
+    // Pre: check_frame passed @p picture; @p out holds length x length pixels of @p channels bytes.
     const auto* luma = static_cast<const std::uint8_t*>(picture.data[0]);
     const auto* blue = static_cast<const std::uint8_t*>(picture.data[1]);
     const auto* red  = static_cast<const std::uint8_t*>(picture.data[2]);
     for (std::size_t y = 0; y < length; ++y) {
         const std::uint8_t* row = luma + std::ptrdiff_t(y) * picture.stride[0];
         const std::ptrdiff_t chroma = std::ptrdiff_t(y / CHROMA_STEP) * picture.stride[1];
-        for (std::size_t x = 0; x < length; ++x, out += layout.channels) {
+        for (std::size_t x = 0; x < length; ++x, out += channels) {
             const std::ptrdiff_t at = chroma + std::ptrdiff_t(x / CHROMA_STEP);
             const std::array<std::uint8_t, RGB_BYTES> rgb = rgb_of_ycbcr(row[x], blue[at], red[at]);
-            if (layout.channels == RGBA_BYTES) out[RGB_BYTES] = ALPHA_OPAQUE;
-            out[layout.red]   = rgb[0];
-            out[layout.green] = rgb[1];
-            out[layout.blue]  = rgb[2];
+            if (channels == RGBA_BYTES) out[RGB_BYTES] = ALPHA_OPAQUE;
+            std::memcpy(out, rgb.data(), RGB_BYTES);
         }
     }
 }
 } // namespace
 
 void decode_av1_tile (std::span<const std::uint8_t> stream, std::uint16_t plane, std::uint32_t length,
-                      Iris::Format format, std::span<std::uint8_t> pixels)
+                      TileLayout layout, std::span<std::uint8_t> pixels)
 {
     // Pre: none; every argument is checked here before dav1d sees the stream.
-    const PixelLayout layout = pixel_layout(format);
-    const std::size_t needed = std::size_t{length} * length * layout.channels;
+    const std::size_t channels = pixel_channels(layout);
+    const std::size_t needed = std::size_t{length} * length * channels;
     if (pixels.size() < needed)
         throw std::runtime_error("AV1 tile: " + std::to_string(pixels.size()) + " bytes were given for the " + std::to_string(needed) + " it decodes to");
     if (stream.empty()) throw std::runtime_error("AV1 tile: the stream is empty");
@@ -127,7 +126,7 @@ void decode_av1_tile (std::span<const std::uint8_t> stream, std::uint16_t plane,
         if (got != 0)
             throw std::runtime_error("AV1 tile: dav1d failed at frame " + std::to_string(frames) + " (" + std::to_string(got) + ")");
         check_frame(decoded.picture, length);
-        if (frames == plane) return convert(decoded.picture, length, layout, pixels.data());
+        if (frames == plane) return convert(decoded.picture, length, channels, pixels.data());
         ++frames;
     }
 }

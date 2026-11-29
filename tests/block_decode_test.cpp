@@ -1,6 +1,6 @@
 // RTM Decode_11
 // BlockTileTranscode_5.5 (ARCHITECTURE D11, D19, D32): UASTC and XUASTC tiles read back to 8-bit RGB
-// or RGBA, the same pixels Basis Universal's transcoder gives, a stream that is not the layout the
+// or RGBA, or as ASTC 4x4 or BC7 blocks, the same pixels Basis Universal's transcoder gives, a stream that is not the layout the
 // tile table declares refused naming what it holds.
 #include <cstdint>
 #include <cstring>
@@ -52,7 +52,7 @@ std::vector<std::uint8_t> basis_rgba(IrisSlide::Encoding encoding, std::span<con
 }
 } // namespace
 
-TEST_CASE("Every tile of a UASTC or XUASTC slide reads as Basis Universal's transcoder gives it, in every 8-bit layout", "[Decode_11]")
+TEST_CASE("Every tile of a UASTC or XUASTC slide reads as Basis Universal's transcoder gives it, in both 8-bit layouts", "[Decode_11]")
 {
     const auto encoding = GENERATE(IrisSlide::TILE_ENCODING_UASTC, IrisSlide::TILE_ENCODING_XUASTC);
     INFO("encoding " << int(encoding));
@@ -81,7 +81,7 @@ TEST_CASE("Every tile of a UASTC or XUASTC slide reads as Basis Universal's tran
             REQUIRE(info.bytes == expected.size());
             CHECK(std::memcmp(pixels->data(), expected.data(), expected.size()) == 0);
         }
-    // Each layout is the same pixels, its channels in their order.
+    // RGB8 is the same pixels without alpha.
     const auto rgba = [&] {
         Iris::Buffer pixels;
         IrisSlide::TileReadInfo info;
@@ -89,20 +89,12 @@ TEST_CASE("Every tile of a UASTC or XUASTC slide reads as Basis Universal's tran
         const auto* p = static_cast<const std::uint8_t*>(pixels->data());
         return std::vector<std::uint8_t>(p, p + info.bytes);
     }();
-    for (const auto format : {Iris::FORMAT_R8G8B8, Iris::FORMAT_B8G8R8, Iris::FORMAT_B8G8R8A8}) {
-        INFO("format " << int(format));
-        Iris::Buffer pixels;
-        IrisSlide::TileReadInfo info;
-        REQUIRE(IrisSlide::read_tile({.slide = slide, .format = format}, pixels, info).succeeded());
-        const std::size_t channels = IrisSlide::bytes_per_pixel(format);
-        const bool blue_first = format == Iris::FORMAT_B8G8R8 || format == Iris::FORMAT_B8G8R8A8;
-        const auto* p = static_cast<const std::uint8_t*>(pixels->data());
-        for (std::size_t i = 0; i < SIDE * SIDE; ++i) {
-            REQUIRE(p[i * channels + (blue_first ? 2 : 0)] == rgba[i * RGBA + 0]);
-            REQUIRE(p[i * channels + 1] == rgba[i * RGBA + 1]);
-            REQUIRE(p[i * channels + (blue_first ? 0 : 2)] == rgba[i * RGBA + 2]);
-        }
-    }
+    Iris::Buffer pixels;
+    IrisSlide::TileReadInfo info;
+    REQUIRE(IrisSlide::read_tile({.slide = slide, .layout = IrisSlide::TileLayout::RGB8}, pixels, info).succeeded());
+    const auto* p = static_cast<const std::uint8_t*>(pixels->data());
+    for (std::size_t i = 0; i < SIDE * SIDE; ++i)
+        for (std::size_t c = 0; c < IrisSlide::RGB_BYTES; ++c) REQUIRE(p[i * IrisSlide::RGB_BYTES + c] == rgba[i * RGBA + c]);
 }
 
 TEST_CASE("A UASTC stream that is not one frame of the declared levels' blocks is refused naming what it holds", "[Decode_11]")
@@ -110,7 +102,7 @@ TEST_CASE("A UASTC stream that is not one frame of the declared levels' blocks i
     const IrisSlide::Context_t context {IrisSlide::ContextCreateInfo {}};
     const auto decode = [&](const std::vector<std::uint8_t>& stream, std::uint16_t mip_levels) {
         return context.decompress_tile({.compressed = Iris::Wrap_weak_buffer_fom_data(stream.data(), stream.size()),
-                                        .desiredFormat = Iris::FORMAT_R8G8B8A8, .encoding = IrisSlide::TILE_ENCODING_UASTC,
+                                        .layout = IrisSlide::TileLayout::RGBA8, .encoding = IrisSlide::TILE_ENCODING_UASTC,
                                         .length = std::uint32_t(SIDE), .mip_levels = mip_levels});
     };
     const auto frame_of = [](std::size_t bytes) {
@@ -138,7 +130,68 @@ TEST_CASE("An XUASTC stream Basis Universal cannot read is refused naming its si
     const IrisSlide::Context_t context {IrisSlide::ContextCreateInfo {}};
     const std::vector<std::uint8_t> junk(64, 0x11);
     CHECK_THROWS_WITH(context.decompress_tile({.compressed = Iris::Wrap_weak_buffer_fom_data(junk.data(), junk.size()),
-                                               .desiredFormat = Iris::FORMAT_R8G8B8A8, .encoding = IrisSlide::TILE_ENCODING_XUASTC,
+                                               .layout = IrisSlide::TileLayout::RGBA8, .encoding = IrisSlide::TILE_ENCODING_XUASTC,
                                                .length = std::uint32_t(SIDE)}),
                       ContainsSubstring("64 bytes"));
+}
+
+TEST_CASE("A UASTC or XUASTC tile reads as ASTC 4x4 or BC7 blocks, as Basis Universal transcodes it", "[Decode_11]")
+{
+    const auto encoding = GENERATE(IrisSlide::TILE_ENCODING_UASTC, IrisSlide::TILE_ENCODING_XUASTC);
+    const auto layout = GENERATE(IrisSlide::TileLayout::ASTC_4X4, IrisSlide::TileLayout::BC7);
+    INFO("encoding " << int(encoding) << ", layout " << int(layout));
+    const encoder_test::ScratchFolder folder;
+    IrisSlide::EncoderProgress progress;
+    stack_test::encode_stack(folder, 1, encoding, progress);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    const IrisSlide::Slide slide = IrisSlide::open_slide({.filePath = progress.file.string()});
+    REQUIRE(slide);
+    Iris::File::Parser parser;
+    REQUIRE(Iris::File::create_parser({.filepath = progress.file}, parser).succeeded());
+    std::span<const std::uint8_t> stream;
+    REQUIRE(parser.tile(0, 0, stream).succeeded());
+    constexpr std::uint32_t BLOCKS = SIDE / 4;
+    constexpr std::size_t BLOCK_BYTES = std::size_t{BLOCKS} * BLOCKS * 16;
+    const auto target = layout == IrisSlide::TileLayout::ASTC_4X4 ? basist::transcoder_texture_format::cTFASTC_LDR_4x4_RGBA
+                                                        : basist::transcoder_texture_format::cTFBC7_RGBA;
+    std::vector<std::uint8_t> expected(BLOCK_BYTES);
+    basist::basisu_transcoder_init();
+    if (encoding == IrisSlide::TILE_ENCODING_UASTC) {
+        std::vector<std::uint8_t> blocks(ZSTD_getFrameContentSize(stream.data(), stream.size()));
+        REQUIRE(ZSTD_decompress(blocks.data(), blocks.size(), stream.data(), stream.size()) == blocks.size());
+        const auto level0 = static_cast<std::uint32_t>(IrisSlide::uastc_level_bytes(std::uint32_t(SIDE), 0));
+        basist::basisu_lowlevel_uastc_ldr_4x4_transcoder transcoder;
+        REQUIRE(transcoder.transcode_image(target, expected.data(), BLOCKS * BLOCKS, blocks.data(), level0, BLOCKS, BLOCKS,
+                                           std::uint32_t(SIDE), std::uint32_t(SIDE), 0, 0, level0));
+    } else {
+        basist::basisu_lowlevel_xuastc_ldr_transcoder transcoder;
+        REQUIRE(transcoder.transcode_image(basist::basis_tex_format::cXUASTC_LDR_4x4, true, target, expected.data(), BLOCKS * BLOCKS,
+                                           stream.data(), static_cast<std::uint32_t>(stream.size()), BLOCKS, BLOCKS,
+                                           std::uint32_t(SIDE), std::uint32_t(SIDE), 0, 0, static_cast<std::uint32_t>(stream.size()),
+                                           basist::cDecodeFlagsNoDeblockFiltering));
+    }
+    Iris::Buffer pixels;
+    IrisSlide::TileReadInfo info;
+    const auto read = IrisSlide::read_tile({.slide = slide, .layout = layout}, pixels, info);
+    INFO(read.message);
+    REQUIRE(read.succeeded());
+    CHECK(info.layout == layout);
+    REQUIRE(info.bytes == BLOCK_BYTES);
+    CHECK(std::memcmp(pixels->data(), expected.data(), BLOCK_BYTES) == 0);
+}
+
+TEST_CASE("A JPEG or AV1 tile asked for a GPU block layout is refused naming the layout and the encoding", "[Decode_11]")
+{
+    const auto encoding = GENERATE(IrisSlide::TILE_ENCODING_JPEG, IrisSlide::TILE_ENCODING_AV1);
+    const encoder_test::ScratchFolder folder;
+    IrisSlide::EncoderProgress progress;
+    stack_test::encode_stack(folder, 1, encoding, progress);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    const IrisSlide::Slide slide = IrisSlide::open_slide({.filePath = progress.file.string()});
+    REQUIRE(slide);
+    IrisSlide::TileReadInfo info;
+    const auto refused = IrisSlide::get_tile_read_info({.slide = slide, .layout = IrisSlide::TileLayout::BC7}, info);
+    REQUIRE(refused.failed());
+    CHECK_THAT(refused.message, ContainsSubstring("layout BC7") &&
+                                ContainsSubstring("encoding " + std::to_string(int(encoding))));
 }

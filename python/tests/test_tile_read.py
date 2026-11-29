@@ -1,4 +1,4 @@
-# RTM Api_04, Bindings_01
+# RTM Api_04, Bindings_01, Decode_11
 """Iris.Slide's tile reads (TileRead_12.6, decided 2026-11-28), against the installed module.
 
 The slides are the hosted decode goldens, which the Python build's python_goldens_fetch test fetches
@@ -93,6 +93,18 @@ class TileReadTest(unittest.TestCase):
         channels = slide.read_slide_tile_channels(TOP_LAYER, 0)
         self.assertEqual(channels.shape, (3, LENGTH, LENGTH))
         self.assertTrue((channels[0] == rgba[..., 0]).all() and (channels[2] == rgba[..., 2]).all())
+
+    def test_rgb8_is_rgba8_without_alpha_and_a_block_layout_is_refused_for_a_jpeg_tile(self) -> None:
+        slide = self.open("iris/grid_8x8.jpeg.iris")
+        rgba, _ = slide.read_tile(TOP_LAYER, 0)
+        rgb, info = slide.read_tile(TOP_LAYER, 0, layout=Slide.TileLayout.RGB8)
+        self.assertEqual(rgb.shape, (LENGTH, LENGTH, 3))
+        self.assertEqual(info.layout, Slide.TileLayout.RGB8)
+        self.assertEqual(info.bytes, LENGTH * LENGTH * 3)
+        self.assertTrue((rgb == rgba[..., :3]).all())
+        for layout in (Slide.TileLayout.ASTC_4X4, Slide.TileLayout.BC7):
+            with self.subTest(layout=layout.name), self.assertRaisesRegex(RuntimeError, f"layout {layout.name}"):
+                slide.get_tile_read_info(TOP_LAYER, 0, layout=layout)
 
 
 if __name__ == "__main__":

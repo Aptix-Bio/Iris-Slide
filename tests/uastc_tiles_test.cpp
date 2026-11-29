@@ -55,7 +55,7 @@ double level_psnr(const std::vector<std::uint8_t>& blocks, std::size_t offset, s
     for (std::uint32_t by = 0; by < across; ++by)
         for (std::uint32_t bx = 0; bx < across; ++bx) {
             basist::uastc_block block;
-            std::memcpy(&block, &blocks[offset + (by * across + bx) * IrisSlide::UASTC_BLOCK_BYTES], sizeof block);
+            std::memcpy(&block, &blocks[offset + (by * across + bx) * IrisSlide::BLOCK_BYTES], sizeof block);
             basist::color32 out[16];
             REQUIRE(basist::unpack_uastc(block, out, false));
             for (std::uint32_t i = 0; i < 16; ++i) {
@@ -77,7 +77,7 @@ TEST_CASE("A UASTC tile is one Zstandard frame of its levels' blocks, finest fir
     const auto stream = IrisSlide::encode_uastc_tile(tile, {.quality = QUALITY, .mip_levels = STEP_FOUR_LEVELS});
     const auto blocks = inflate(stream);
     // 64², 32² and 16² blocks of 16 bytes: IFE's level sizes for a 256-pixel tile.
-    REQUIRE(blocks.size() == (64 * 64 + 32 * 32 + 16 * 16) * IrisSlide::UASTC_BLOCK_BYTES);
+    REQUIRE(blocks.size() == (64 * 64 + 32 * 32 + 16 * 16) * IrisSlide::BLOCK_BYTES);
     CHECK(level_psnr(blocks, 0, SIDE, tile) > PSNR_FLOOR_DB);
     const auto levels = IrisSlide::uastc_tile_levels(tile, STEP_FOUR_LEVELS);
     REQUIRE(levels.size() == STEP_FOUR_LEVELS);
@@ -110,7 +110,7 @@ TEST_CASE("Each level reads through Basis Universal's UASTC transcode as it unpa
         for (std::uint32_t by = 0; by < across; ++by)
             for (std::uint32_t bx = 0; bx < across; ++bx) {
                 basist::uastc_block block;
-                std::memcpy(&block, &blocks[offset + (by * across + bx) * IrisSlide::UASTC_BLOCK_BYTES], sizeof block);
+                std::memcpy(&block, &blocks[offset + (by * across + bx) * IrisSlide::BLOCK_BYTES], sizeof block);
                 basist::color32 out[16];
                 REQUIRE(basist::unpack_uastc(block, out, false));
                 for (std::uint32_t i = 0; i < 16; ++i) {

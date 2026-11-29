@@ -234,9 +234,13 @@ TileReadInfo Slide_t::tile_read_info(const TileReadDesc& desc) const
          std::to_string(TILE_LENGTH_MAX) + " is read");
     uint16_t planes = 0;   // refuses a layer or tile the slide does not have, as IFE's own failure
     throw_if_failed(_parser.tile_planes(desc.layer, desc.tile, planes));
-    const size_t channels = bytes_per_pixel(desc.format);
-    if (!channels) throw std::runtime_error
-        ("pixel format " + std::to_string(int(desc.format)) + " is not 8-bit RGB, BGR, RGBA or BGRA");
+    // RTM Decode_11
+    if (!tile_bytes(desc.layout, table.tileLength)) throw std::runtime_error
+        ("tile layout " + layout_name(desc.layout) + " is not RGB8, RGBA8, ASTC_4X4 or BC7");
+    const bool block_tile = table.encoding == TILE_ENCODING_UASTC || table.encoding == TILE_ENCODING_XUASTC;
+    if (is_block_layout(desc.layout) && !block_tile) throw std::runtime_error
+        ("tile layout " + layout_name(desc.layout) + " is a GPU block layout, which tile encoding " +
+         std::to_string(int(table.encoding)) + " is not transcoded to: only UASTC and XUASTC tiles are (D32)");
     const uint16_t plane = desc.z_plane == Z_PLANE_SHOWN ? shown_plane(planes) : desc.z_plane;
     if (planes && plane >= planes) throw std::runtime_error
         ("focal plane " + std::to_string(plane) + " was asked of a tile that carries " + std::to_string(planes));
@@ -250,8 +254,8 @@ TileReadInfo Slide_t::tile_read_info(const TileReadDesc& desc) const
         global_index += uint64_t(table.extent.layers[layer].xTiles) * table.extent.layers[layer].yTiles;
     return {
         .length         = table.tileLength,
-        .bytes          = planes ? size_t(table.tileLength) * table.tileLength * channels : 0,
-        .format         = desc.format,
+        .bytes          = planes ? tile_bytes(desc.layout, table.tileLength) : 0,
+        .layout         = desc.layout,
         .encoding       = table.encoding,
         .z_plane        = plane,
         .z_planes       = planes,
@@ -273,7 +277,7 @@ void Slide_t::read_tile(const TileReadDesc& desc, const TileReadInfo& info, Buff
     const Buffer decoded = _context->decompress_tile({
         .compressed             = Iris::Wrap_weak_buffer_fom_data (stream.data(), stream.size()),
         .optionalDestination    = pixels,
-        .desiredFormat          = info.format,
+        .layout                 = info.layout,
         .encoding               = info.encoding,
         .plane                  = info.z_plane,
         .length                 = info.length,
@@ -283,7 +287,9 @@ void Slide_t::read_tile(const TileReadDesc& desc, const TileReadInfo& info, Buff
 }
 Buffer Slide_t::read_slide_tile(const SlideTileReadInfo &info) const
 {
-    const TileReadDesc desc {.slide = info.slide, .layer = info.layerIndex, .tile = info.tileIndex, .format = info.desiredFormat};
+    // RTM Decode_12: the earlier call's Iris::Format becomes the layout the read writes, here alone.
+    const TileReadDesc desc {.slide = info.slide, .layer = info.layerIndex, .tile = info.tileIndex,
+                             .layout = layout_of(info.desiredFormat)};
     const TileReadInfo read = tile_read_info(desc);
     if (!read.z_planes) throw std::runtime_error
         ("no tile at layer " + std::to_string(info.layerIndex) +
@@ -319,9 +325,7 @@ Buffer Slide_t::read_assc_image (const AssociatedImageReadInfo &info) const
     
     // Initialize the write destination
     Buffer dst_buffer   = nullptr;
-    const size_t dst_size = size_t(image.width) * image.height * bytes_per_pixel(info.desiredFormat);
-    if (!dst_size) throw std::runtime_error
-        ("pixel format " + std::to_string(int(info.desiredFormat)) + " is not 8-bit RGB, BGR, RGBA or BGRA");
+    const size_t dst_size = size_t(image.width) * image.height * bytes_per_pixel(layout_of(info.desiredFormat));
     
     // Check to see if there is a destination provided to write into, and if that
     // destination buffer is sufficiently large to hold the unpacked data.

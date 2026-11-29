@@ -29,7 +29,7 @@ TEST_CASE("A tile declared TILE_ENCODING_AV1 reaches the AV1 decoder, which refu
         (AV1_TEMPORAL_DELIMITER.data(), AV1_TEMPORAL_DELIMITER.size());
     REQUIRE_THROWS_WITH(context.decompress_tile({
                             .compressed     = stream,
-                            .desiredFormat  = Iris::FORMAT_R8G8B8A8,
+                            .layout         = IrisSlide::TileLayout::RGBA8,
                             .encoding       = IrisSlide::TILE_ENCODING_AV1,
                         }),
                         ContainsSubstring("AV1 tile") && ContainsSubstring("0 frames"));

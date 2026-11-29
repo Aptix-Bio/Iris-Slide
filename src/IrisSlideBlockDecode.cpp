@@ -5,6 +5,7 @@
 // RTM Decode_11
 #include "IrisSlideBlockDecode.hpp"
 
+#include <cstring>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -24,29 +25,51 @@ void initialise_transcoder()
     std::call_once(once, [] { basist::basisu_transcoder_init(); });
 }
 
-/// @p rgba (length² RGBA8) into @p pixels in @p format's layout; checks @p pixels' size first.
-void write_pixels(const std::vector<std::uint8_t>& rgba, std::uint32_t length, Iris::Format format, std::span<std::uint8_t> pixels)
+/// Basis Universal's output for @p layout: a GPU block layout written as it comes, or RGBA8 for
+/// write_pixels to lay out.
+basist::transcoder_texture_format target_of(TileLayout layout)
 {
-    const PixelLayout layout = pixel_layout(format);
-    const std::size_t count = std::size_t{length} * length;
-    if (pixels.size() != count * layout.channels)
-        throw std::runtime_error("a block-compressed tile of " + std::to_string(length) + " pixels takes " +
-                                 std::to_string(count * layout.channels) + " bytes; " + std::to_string(pixels.size()) + " were given");
-    for (std::size_t i = 0; i < count; ++i) {
-        std::uint8_t* out = &pixels[i * layout.channels];
-        out[layout.red]   = rgba[i * RGBA_BYTES + 0];
-        out[layout.green] = rgba[i * RGBA_BYTES + 1];
-        out[layout.blue]  = rgba[i * RGBA_BYTES + 2];
-        if (layout.channels == RGBA_BYTES) out[3] = rgba[i * RGBA_BYTES + 3];
+    switch (layout) {
+        case TileLayout::ASTC_4X4: return basist::transcoder_texture_format::cTFASTC_LDR_4x4_RGBA;
+        case TileLayout::BC7:      return basist::transcoder_texture_format::cTFBC7_RGBA;
+        case TileLayout::RGB8:
+        case TileLayout::RGBA8:    return basist::transcoder_texture_format::cTFRGBA32;
     }
+    throw std::runtime_error("tile layout " + layout_name(layout) + " is not RGB8, RGBA8, ASTC_4X4 or BC7");
+}
+
+/// Where a transcode of a @p length-pixel tile in @p layout writes, and how many blocks or pixels
+/// Basis Universal is told it holds: @p pixels itself for a block layout, else @p rgba, an RGBA8
+/// scratch that write_pixels lays out. Throws naming both sizes when @p pixels is not the tile's.
+struct Destination { std::uint8_t* data; std::uint32_t units; };
+Destination destination_of(TileLayout layout, std::uint32_t length, std::span<std::uint8_t> pixels, std::vector<std::uint8_t>& rgba)
+{
+    const std::size_t bytes = tile_bytes(layout, length);
+    if (!bytes) throw std::runtime_error("tile layout " + layout_name(layout) + " is not RGB8, RGBA8, ASTC_4X4 or BC7");
+    if (pixels.size() != bytes)
+        throw std::runtime_error("a block-compressed tile of " + std::to_string(length) + " pixels in " + layout_name(layout) +
+                                 " takes " + std::to_string(bytes) + " bytes; " + std::to_string(pixels.size()) + " were given");
+    const std::uint32_t across = blocks_across(length);
+    if (is_block_layout(layout)) return {pixels.data(), across * across};
+    rgba.resize(std::size_t{length} * length * RGBA_BYTES);
+    return {rgba.data(), length * length};
+}
+
+/// @p rgba (length² RGBA8) into @p pixels in @p layout, its size checked by destination_of.
+void write_pixels(const std::vector<std::uint8_t>& rgba, std::uint32_t length, TileLayout layout, std::span<std::uint8_t> pixels)
+{
+    const std::size_t channels = pixel_channels(layout);
+    const std::size_t count = std::size_t{length} * length;
+    for (std::size_t i = 0; i < count; ++i)
+        std::memcpy(&pixels[i * channels], &rgba[i * RGBA_BYTES], channels);
 }
 } // namespace
 
 void decode_uastc_tile (std::span<const std::uint8_t> stream, std::uint32_t length, std::uint32_t mip_levels,
-                        Iris::Format format, std::span<std::uint8_t> pixels)
+                        TileLayout layout, std::span<std::uint8_t> pixels)
 {
     const std::uint32_t levels = mip_levels ? mip_levels : 1;   // IFE: 0 and 1 mean level 0 alone
-    if (length == 0 || (length >> (levels - 1)) < UASTC_BLOCK_EDGE)
+    if (length == 0 || (length >> (levels - 1)) < BLOCK_EDGE)
         throw std::runtime_error("UASTC tile: " + std::to_string(levels) + " mip levels of a " + std::to_string(length) +
                                  "-pixel tile leave a level under one 4-pixel block");
     std::size_t expected = 0;
@@ -73,30 +96,32 @@ void decode_uastc_tile (std::span<const std::uint8_t> stream, std::uint32_t leng
                                  (ZSTD_isError(inflated) ? std::string(ZSTD_getErrorName(inflated)) : std::to_string(inflated) + " bytes") +
                                  " of the " + std::to_string(expected) + " its frame records");
     initialise_transcoder();
-    const std::uint32_t across = (length + UASTC_BLOCK_EDGE - 1) / UASTC_BLOCK_EDGE;
+    const std::uint32_t across = blocks_across(length);
     const auto level0 = static_cast<std::uint32_t>(uastc_level_bytes(length, 0));
-    std::vector<std::uint8_t> rgba(std::size_t{length} * length * RGBA_BYTES);
+    std::vector<std::uint8_t> rgba;
+    const Destination out = destination_of(layout, length, pixels, rgba);
     basist::basisu_lowlevel_uastc_ldr_4x4_transcoder transcoder;
-    if (!transcoder.transcode_image(basist::transcoder_texture_format::cTFRGBA32, rgba.data(), length * length, blocks.data(), level0,
+    if (!transcoder.transcode_image(target_of(layout), out.data, out.units, blocks.data(), level0,
                                     across, across, length, length, 0, 0, level0))
         throw std::runtime_error("UASTC tile: Basis Universal refused level 0's " + std::to_string(level0) + " bytes of blocks");
-    write_pixels(rgba, length, format, pixels);
+    if (!is_block_layout(layout)) write_pixels(rgba, length, layout, pixels);
 }
 
-void decode_xuastc_tile (std::span<const std::uint8_t> stream, std::uint32_t length, Iris::Format format,
+void decode_xuastc_tile (std::span<const std::uint8_t> stream, std::uint32_t length, TileLayout layout,
                          std::span<std::uint8_t> pixels)
 {
     initialise_transcoder();
-    const std::uint32_t across = (length + UASTC_BLOCK_EDGE - 1) / UASTC_BLOCK_EDGE;
-    std::vector<std::uint8_t> rgba(std::size_t{length} * length * RGBA_BYTES);
+    const std::uint32_t across = blocks_across(length);
+    std::vector<std::uint8_t> rgba;
+    const Destination out = destination_of(layout, length, pixels, rgba);
     basist::basisu_lowlevel_xuastc_ldr_transcoder transcoder;
     // The stream's header names its decode profile; a bare stream records no deblocking choice, and
     // Basis Universal applies one only above 4x4 (`BASISU_DEBLOCKING_BLOCK_SIZE_THRESHOLD`, 80 texels).
-    if (!transcoder.transcode_image(basist::basis_tex_format::cXUASTC_LDR_4x4, true, basist::transcoder_texture_format::cTFRGBA32,
-                                    rgba.data(), length * length, stream.data(), static_cast<std::uint32_t>(stream.size()), across, across,
+    if (!transcoder.transcode_image(basist::basis_tex_format::cXUASTC_LDR_4x4, true, target_of(layout),
+                                    out.data, out.units, stream.data(), static_cast<std::uint32_t>(stream.size()), across, across,
                                     length, length, 0, 0, static_cast<std::uint32_t>(stream.size()), basist::cDecodeFlagsNoDeblockFiltering))
         throw std::runtime_error("XUASTC tile: Basis Universal could not read its " + std::to_string(stream.size()) + " bytes as a " +
                                  std::to_string(length) + "-pixel 4x4 bitstream");
-    write_pixels(rgba, length, format, pixels);
+    if (!is_block_layout(layout)) write_pixels(rgba, length, layout, pixels);
 }
 } // namespace IrisSlide

@@ -31,25 +31,24 @@ std::string colour_space_name (int space)
     if (space == TJCS_RGB) return "RGB";
     return "colour space " + std::to_string(space);
 }
-/// libjpeg-turbo's pixel layout and bytes per pixel for @p format; throws naming any other format.
-std::pair<TJPF, std::size_t> layout_of (Iris::Format format)
+/// libjpeg-turbo's pixel layout and bytes per pixel for @p layout; throws naming any other layout.
+std::pair<TJPF, std::size_t> turbo_layout (TileLayout layout)
 {
-    switch (format) {
-        case Iris::FORMAT_R8G8B8:   return {TJPF_RGB, RGB_BYTES};
-        case Iris::FORMAT_B8G8R8:   return {TJPF_BGR, RGB_BYTES};
-        case Iris::FORMAT_R8G8B8A8: return {TJPF_RGBA, RGBA_BYTES};
-        case Iris::FORMAT_B8G8R8A8: return {TJPF_BGRA, RGBA_BYTES};
-        case Iris::FORMAT_UNDEFINED: break;
+    switch (layout) {
+        case TileLayout::RGB8:     return {TJPF_RGB, RGB_BYTES};
+        case TileLayout::RGBA8:    return {TJPF_RGBA, RGBA_BYTES};
+        case TileLayout::ASTC_4X4:
+        case TileLayout::BC7:      break;
     }
-    refuse("pixel format " + std::to_string(int(format)) + " is not RGB, BGR, RGBA or BGRA");
+    refuse("tile layout " + layout_name(layout) + " is not RGB8 or RGBA8");
 }
 } // namespace
 
 // RTM Dicom_05
-void decode_jpeg (std::span<const std::uint8_t> stream, FrameShape expected, Iris::Format format,
+void decode_jpeg (std::span<const std::uint8_t> stream, FrameShape expected, TileLayout layout,
                   std::span<std::uint8_t> pixels, std::optional<FrameColor> stored)
 {
-    const auto [layout, pixel_bytes] = layout_of(format);
+    const auto [turbo, pixel_bytes] = turbo_layout(layout);
     std::unique_ptr<void, decltype(&tj3Destroy)> handle(tj3Init(TJINIT_DECOMPRESS), &tj3Destroy);
     if (!handle) refuse("libjpeg-turbo could not create a decompressor");
     // A warning (a truncated or corrupt stream libjpeg-turbo would otherwise pad) is an error.
@@ -78,13 +77,13 @@ void decode_jpeg (std::span<const std::uint8_t> stream, FrameShape expected, Iri
     const std::size_t needed = std::size_t(columns) * std::size_t(rows) * pixel_bytes;
     if (pixels.size() != needed)
         refuse("the destination holds " + std::to_string(pixels.size()) + " bytes where " + std::to_string(needed) + " are needed");
-    const int decoded = tj3Decompress8(handle.get(), stream.data(), stream.size(), pixels.data(), 0, layout);
+    const int decoded = tj3Decompress8(handle.get(), stream.data(), stream.size(), pixels.data(), 0, turbo);
     if (decoded != 0) refuse(std::string("its stream did not decode: ") + tj3GetErrorStr(handle.get()));
 }
 
 void decode_jpeg_frame (std::span<const std::uint8_t> stream, FrameColor stored, FrameShape expected,
                         std::span<std::uint8_t> rgb)
 {
-    decode_jpeg(stream, expected, Iris::FORMAT_R8G8B8, rgb, stored);
+    decode_jpeg(stream, expected, TileLayout::RGB8, rgb, stored);
 }
 } // END IRIS SLIDE NAMESPACE

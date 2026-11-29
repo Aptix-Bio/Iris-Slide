@@ -21,7 +21,7 @@
 
 namespace IrisSlide {
 namespace {
-constexpr std::size_t BLOCK_PIXELS = UASTC_BLOCK_EDGE * UASTC_BLOCK_EDGE;
+constexpr std::size_t BLOCK_PIXELS = BLOCK_EDGE * BLOCK_EDGE;
 /// The rate-distortion lambda per point of quality below QUALITY_MAX (UastcTileDesc).
 constexpr float LAMBDA_PER_QUALITY = 0.05f;
 
@@ -31,8 +31,8 @@ void block_pixels(std::span<const std::uint8_t> level, std::uint32_t length, std
                   basisu::color_rgba* out)
 {
     for (std::uint32_t i = 0; i < BLOCK_PIXELS; ++i) {
-        const std::uint32_t x = std::min(bx * UASTC_BLOCK_EDGE + i % UASTC_BLOCK_EDGE, length - 1);
-        const std::uint32_t y = std::min(by * UASTC_BLOCK_EDGE + i / UASTC_BLOCK_EDGE, length - 1);
+        const std::uint32_t x = std::min(bx * BLOCK_EDGE + i % BLOCK_EDGE, length - 1);
+        const std::uint32_t y = std::min(by * BLOCK_EDGE + i / BLOCK_EDGE, length - 1);
         std::memcpy(&out[i], &level[(std::size_t{y} * length + x) * RGBA_BYTES], RGBA_BYTES);
     }
 }
@@ -42,7 +42,7 @@ void block_pixels(std::span<const std::uint8_t> level, std::uint32_t length, std
 void pack_level(std::span<const std::uint8_t> level, std::uint32_t length, std::uint32_t flags, float lambda,
                 std::span<std::uint8_t> out)
 {
-    const std::uint32_t across = (length + UASTC_BLOCK_EDGE - 1) / UASTC_BLOCK_EDGE;
+    const std::uint32_t across = blocks_across(length);
     const std::size_t blocks = std::size_t{across} * across;
     std::vector<basisu::color_rgba> pixels(blocks * BLOCK_PIXELS);
     std::vector<basist::uastc_block> packed(blocks);
@@ -60,8 +60,8 @@ void pack_level(std::span<const std::uint8_t> level, std::uint32_t length, std::
             throw std::runtime_error("Basis Universal's rate-distortion pass failed on a level of " + std::to_string(length) +
                                      " pixels");
     }
-    static_assert(sizeof(basist::uastc_block) == UASTC_BLOCK_BYTES, "a UASTC block is 16 bytes");
-    std::memcpy(out.data(), packed.data(), blocks * UASTC_BLOCK_BYTES);
+    static_assert(sizeof(basist::uastc_block) == BLOCK_BYTES, "a UASTC block is 16 bytes");
+    std::memcpy(out.data(), packed.data(), blocks * BLOCK_BYTES);
 }
 } // namespace
 

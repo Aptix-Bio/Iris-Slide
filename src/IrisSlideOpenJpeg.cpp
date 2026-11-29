@@ -30,9 +30,9 @@ constexpr std::array<std::uint8_t, 12> JP2_SIGNATURE {0x00, 0x00, 0x00, 0x0C, 0x
 // opj_stream_read_fn).
 constexpr OPJ_SIZE_T STREAM_END = static_cast<OPJ_SIZE_T>(-1);
 
-using Codec  = std::unique_ptr<opj_codec_t,  decltype(&opj_destroy_codec)>;
-using Stream = std::unique_ptr<opj_stream_t, decltype(&opj_stream_destroy)>;
-using Image  = std::unique_ptr<opj_image_t,  decltype(&opj_image_destroy)>;
+using Codec    = std::unique_ptr<opj_codec_t,  decltype(&opj_destroy_codec)>;
+using Stream   = std::unique_ptr<opj_stream_t, decltype(&opj_stream_destroy)>;
+using OpjImage = std::unique_ptr<opj_image_t,  decltype(&opj_image_destroy)>;   // IrisSlide::Image is the public image type
 
 /// The codestream OpenJPEG reads from: the caller's bytes and the read position.
 struct MemorySource {
@@ -115,7 +115,7 @@ void decode_jpeg2000_frame (std::span<const std::uint8_t> codestream,
     const bool is_header_read = opj_read_header(stream.get(), codec.get(), &header);
     if (!is_header_read)
         refuse("its header could not be read from " + std::to_string(codestream.size()) + " bytes", errors);
-    const Image image(header, &opj_image_destroy);
+    const OpjImage image(header, &opj_image_destroy);
 
     // D3: the size comes from the codestream and is compared with what the instance declares.
     const std::uint64_t columns = image->x1 - image->x0;

@@ -6,7 +6,7 @@ from __future__ import annotations
 import numpy
 import numpy.typing
 import typing
-__all__ = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'Context', 'Encoding', 'Metadata', 'MetadataType', 'Slide', 'SlideInfo', 'TileReadInfo', 'get_codec_version', 'open_slide', 'validate_slide_path']
+__all__ = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'Context', 'Encoding', 'Metadata', 'MetadataType', 'Slide', 'SlideInfo', 'TileLayout', 'TileReadInfo', 'get_codec_version', 'open_slide', 'validate_slide_path']
 class AssociatedImageEncoding:
     """
     Members:
@@ -232,7 +232,7 @@ class Slide:
         """
     def get_info(self) -> tuple[Iris.Iris.Result, SlideInfo]:
         ...
-    def get_tile_read_info(self, layer: int = 0, tile: int = 0, z_plane: int | None = None) -> TileReadInfo:
+    def get_tile_read_info(self, layer: int = 0, tile: int = 0, z_plane: int | None = None, layout: TileLayout = TileLayout.RGBA8) -> TileReadInfo:
         """
         What read_tile would write, with nothing decoded
         """
@@ -250,9 +250,9 @@ class Slide:
         """
         The tile's red, green and blue as a [3, length, length] numpy array, length the slide's tile length
         """
-    def read_tile(self, layer: int = 0, tile: int = 0, z_plane: int | None = None) -> tuple[numpy.typing.NDArray[numpy.uint8], TileReadInfo]:
+    def read_tile(self, layer: int = 0, tile: int = 0, z_plane: int | None = None, layout: TileLayout = TileLayout.RGBA8) -> tuple[numpy.typing.NDArray[numpy.uint8], TileReadInfo]:
         """
-        Decode one tile: its [length, length, 4] RGBA array and what the read wrote (TileReadInfo). z_plane names the focal plane, the AV1 stream's shown frame from 0 (Iris-Slide's encoder writes them in Z order); left out, the plane Iris-Slide shows. A tile that is not encoded gives an empty array and z_planes 0. Raises RuntimeError when the tile cannot be read.
+        Decode one tile: its array in layout (RGBA8, [length, length, 4], unless another TileLayout is named: RGB8 [length, length, 3], or ASTC_4X4 or BC7 as [blocks down, blocks across, 16] bytes, which only a UASTC or XUASTC tile is transcoded to) and what the read wrote (TileReadInfo). z_plane names the focal plane, the AV1 stream's shown frame from 0 (Iris-Slide's encoder writes them in Z order); left out, the plane Iris-Slide shows. A tile that is not encoded gives an empty array and z_planes 0. Raises RuntimeError when the tile cannot be read.
         """
 class SlideInfo:
     """
@@ -269,6 +269,51 @@ class SlideInfo:
     @property
     def metadata(self) -> Metadata:
         ...
+class TileLayout:
+    """
+    The layout a tile read writes: 8-bit RGB or RGBA pixels, or ASTC 4x4 or BC7 blocks of 16 bytes for each 4 x 4 pixels, which only a UASTC or XUASTC tile is transcoded to
+    
+    Members:
+    
+      RGB8
+    
+      RGBA8
+    
+      ASTC_4X4
+    
+      BC7
+    """
+    ASTC_4X4: typing.ClassVar[TileLayout]  # value = <TileLayout.ASTC_4X4: 2>
+    BC7: typing.ClassVar[TileLayout]  # value = <TileLayout.BC7: 3>
+    RGB8: typing.ClassVar[TileLayout]  # value = <TileLayout.RGB8: 0>
+    RGBA8: typing.ClassVar[TileLayout]  # value = <TileLayout.RGBA8: 1>
+    __members__: typing.ClassVar[dict[str, TileLayout]]  # value = {'RGB8': <TileLayout.RGB8: 0>, 'RGBA8': <TileLayout.RGBA8: 1>, 'ASTC_4X4': <TileLayout.ASTC_4X4: 2>, 'BC7': <TileLayout.BC7: 3>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: int) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: int) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
 class TileReadInfo:
     """
     What a read of one tile wrote
@@ -276,7 +321,7 @@ class TileReadInfo:
     @property
     def bytes(self) -> int:
         """
-        The bytes of the pixels; 0 for a tile that is not encoded
+        The bytes of the tile in its layout; 0 for a tile that is not encoded
         """
     @property
     def encoding(self) -> Encoding:
@@ -284,14 +329,14 @@ class TileReadInfo:
         The tile byte-stream's encoding
         """
     @property
-    def format(self) -> Iris.Iris.Format:
-        """
-        The pixels' layout
-        """
-    @property
     def global_index(self) -> int:
         """
         The global tile index
+        """
+    @property
+    def layout(self) -> TileLayout:
+        """
+        The layout written, as asked
         """
     @property
     def length(self) -> int:

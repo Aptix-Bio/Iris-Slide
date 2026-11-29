@@ -24,12 +24,12 @@ namespace IrisSlide {
 constexpr std::uint16_t shown_plane (std::uint16_t planes) noexcept { return planes / 2; }
 
 /// Focal plane @p plane (Z order, the stream's frame order) of the AV1 tile @p stream, whose tile
-/// length is @p length, written to @p pixels as length x length pixels of @p format. The frames before it are decoded, since they
-/// predict it, and those after it are not. Each chroma sample covers its 2 × 2 pixels. Throws
+/// length is @p length, written to @p pixels as length x length pixels of @p layout. The frames
+/// before it are decoded, since they predict it, and those after it are not. Each chroma sample covers its 2 × 2 pixels. Throws
 /// std::runtime_error naming the value for an empty stream, one dav1d refuses, a frame that is not
 /// @p length square, 8-bit 4:2:0 and BT.601 at full range (D22), fewer frames than @p plane needs,
-/// a format that is not one of the four 8-bit layouts, or @p pixels too small.
-void decode_av1_tile (std::span<const std::uint8_t> stream, std::uint16_t plane, std::uint32_t length, Iris::Format format,
+/// a layout that is not RGB8 or RGBA8, or @p pixels too small.
+void decode_av1_tile (std::span<const std::uint8_t> stream, std::uint16_t plane, std::uint32_t length, TileLayout layout,
                       std::span<std::uint8_t> pixels);
 
 /// One pixel's R, G and B from 8-bit Y, Cb and Cr by ITU-T T.871 (BT.601 at full range), the exact

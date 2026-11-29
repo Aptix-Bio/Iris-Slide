@@ -50,10 +50,10 @@ std::vector<std::uint8_t> stream_of(std::uint16_t planes)
     const std::vector<std::span<const std::uint8_t>> spans(tiles.begin(), tiles.end());
     return IrisSlide::encode_av1_tile(spans, IrisSlide::QUALITY_DEFAULT);
 }
-std::vector<std::uint8_t> decoded(std::span<const std::uint8_t> stream, std::uint16_t plane, Iris::Format format, std::size_t channels)
+std::vector<std::uint8_t> decoded(std::span<const std::uint8_t> stream, std::uint16_t plane, IrisSlide::TileLayout layout, std::size_t channels)
 {
     std::vector<std::uint8_t> out(SIDE * SIDE * channels);
-    IrisSlide::decode_av1_tile(stream, plane, IrisSlide::RECUT_TILE, format, out);
+    IrisSlide::decode_av1_tile(stream, plane, IrisSlide::RECUT_TILE, layout, out);
     return out;
 }
 /// floor(@p n / @p d + 1/2) for d > 0: the exact quotient rounded half up.
@@ -86,7 +86,7 @@ TEST_CASE("An AV1 tile of another size, chroma or colour is refused, naming what
     INFO(foreign.what);
     const auto stream = foreign_stream(foreign);
     std::vector<std::uint8_t> out(SIDE * SIDE * RGB);
-    CHECK_THROWS_MATCHES(IrisSlide::decode_av1_tile(stream, 0, IrisSlide::RECUT_TILE, Iris::FORMAT_R8G8B8, out), std::runtime_error,
+    CHECK_THROWS_MATCHES(IrisSlide::decode_av1_tile(stream, 0, IrisSlide::RECUT_TILE, IrisSlide::TileLayout::RGB8, out), std::runtime_error,
                          MessageMatches(ContainsSubstring(foreign.named)));
 }
 
@@ -97,7 +97,7 @@ TEST_CASE("Each plane of an AV1 tile decodes to its own frame's pixels, BT.601 f
     REQUIRE(frames.size() == STACK);
     for (std::uint16_t plane = 0; plane < STACK; ++plane) {
         INFO("plane " << plane);
-        const auto rgb = decoded(stream, plane, Iris::FORMAT_R8G8B8, RGB);
+        const auto rgb = decoded(stream, plane, IrisSlide::TileLayout::RGB8, RGB);
         std::size_t differ = 0;
         for (std::size_t i = 0; i < SIDE * SIDE; ++i) {
             const std::size_t chroma = (i / SIDE / 2) * dav1d_test::CHROMA_SIDE + (i % SIDE) / 2;
@@ -119,18 +119,15 @@ TEST_CASE("The colour rule is the exact BT.601 formula rounded half up, for ever
     CHECK(differ == 0);
 }
 
-TEST_CASE("An AV1 tile's four layouts hold the same colours, alpha opaque", "[Decode_09]")
+TEST_CASE("An AV1 tile's two layouts hold the same colours, alpha opaque", "[Decode_09]")
 {
     const auto stream = stream_of(1);
-    const auto rgb = decoded(stream, 0, Iris::FORMAT_R8G8B8, RGB), bgr = decoded(stream, 0, Iris::FORMAT_B8G8R8, RGB);
-    const auto rgba = decoded(stream, 0, Iris::FORMAT_R8G8B8A8, RGB + 1), bgra = decoded(stream, 0, Iris::FORMAT_B8G8R8A8, RGB + 1);
+    const auto rgb = decoded(stream, 0, IrisSlide::TileLayout::RGB8, RGB);
+    const auto rgba = decoded(stream, 0, IrisSlide::TileLayout::RGBA8, RGB + 1);
     std::size_t differ = 0;
     for (std::size_t i = 0; i < SIDE * SIDE; ++i) {
-        for (std::size_t c = 0; c < RGB; ++c) {
-            const std::uint8_t value = rgb[i * RGB + c];
-            differ += bgr[i * RGB + RGB - 1 - c] != value || rgba[i * (RGB + 1) + c] != value || bgra[i * (RGB + 1) + RGB - 1 - c] != value;
-        }
-        differ += rgba[i * (RGB + 1) + RGB] != 0xFF || bgra[i * (RGB + 1) + RGB] != 0xFF;
+        for (std::size_t c = 0; c < RGB; ++c) differ += rgba[i * (RGB + 1) + c] != rgb[i * RGB + c];
+        differ += rgba[i * (RGB + 1) + RGB] != 0xFF;
     }
     CHECK(differ == 0);
 }
@@ -147,7 +144,7 @@ TEST_CASE("An AV1 tile the decode cannot give whole is refused, naming what diff
     const auto stream = stream_of(2);
     std::vector<std::uint8_t> out(SIDE * SIDE * RGB);
     const auto decode = [&out](std::span<const std::uint8_t> bytes, std::uint16_t plane) {
-        IrisSlide::decode_av1_tile(bytes, plane, IrisSlide::RECUT_TILE, Iris::FORMAT_R8G8B8, out);
+        IrisSlide::decode_av1_tile(bytes, plane, IrisSlide::RECUT_TILE, IrisSlide::TileLayout::RGB8, out);
     };
     CHECK_THROWS_MATCHES(decode(stream, 2), std::runtime_error, MessageMatches(ContainsSubstring("plane 2") && ContainsSubstring("2 frames")));
     CHECK_THROWS_MATCHES(decode(std::span(stream).first(stream.size() / 8), 0), std::runtime_error, MessageMatches(ContainsSubstring("AV1")));
@@ -155,7 +152,7 @@ TEST_CASE("An AV1 tile the decode cannot give whole is refused, naming what diff
     const std::vector<std::uint8_t> noise(1024, 0xA5);
     CHECK_THROWS_MATCHES(decode(noise, 0), std::runtime_error, MessageMatches(ContainsSubstring("AV1")));
     std::vector<std::uint8_t> small(out.size() - 1);
-    CHECK_THROWS_MATCHES(IrisSlide::decode_av1_tile(stream, 0, IrisSlide::RECUT_TILE, Iris::FORMAT_R8G8B8, small), std::runtime_error,
+    CHECK_THROWS_MATCHES(IrisSlide::decode_av1_tile(stream, 0, IrisSlide::RECUT_TILE, IrisSlide::TileLayout::RGB8, small), std::runtime_error,
                          MessageMatches(ContainsSubstring(std::to_string(small.size())) && ContainsSubstring(std::to_string(out.size()))));
 }
 
@@ -167,7 +164,7 @@ TEST_CASE("An AV1 tile cut short or with a byte flipped, sampled along the strea
     std::size_t decodes = 0, refusals = 0;
     const auto attempt = [&out, &decodes, &refusals](std::span<const std::uint8_t> bytes) {
         try {
-            IrisSlide::decode_av1_tile(bytes, 1, IrisSlide::RECUT_TILE, Iris::FORMAT_R8G8B8, out);
+            IrisSlide::decode_av1_tile(bytes, 1, IrisSlide::RECUT_TILE, IrisSlide::TileLayout::RGB8, out);
             ++decodes;
         } catch (const std::runtime_error&) {
             ++refusals;

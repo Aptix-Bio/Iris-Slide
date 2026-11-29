@@ -52,25 +52,36 @@ inline void raise_if_failed (const Iris::Result& result)
 {
     if (result.failed()) throw std::runtime_error(result.message);
 }
-inline TileReadDesc tile_read_desc (const Slide& slide, unsigned layer, unsigned tile, std::optional<std::uint16_t> z_plane)
+inline TileReadDesc tile_read_desc (const Slide& slide, unsigned layer, unsigned tile, std::optional<std::uint16_t> z_plane,
+                                    TileLayout layout)
 {
-    return {.slide = slide, .layer = layer, .tile = tile, .z_plane = z_plane.value_or(Z_PLANE_SHOWN)};
+    return {.slide = slide, .layer = layer, .tile = tile, .z_plane = z_plane.value_or(Z_PLANE_SHOWN), .layout = layout};
 }
-inline TileReadInfo _get_tile_read_info (const Slide& slide, unsigned layer, unsigned tile, std::optional<std::uint16_t> z_plane)
+inline TileReadInfo _get_tile_read_info (const Slide& slide, unsigned layer, unsigned tile, std::optional<std::uint16_t> z_plane,
+                                         TileLayout layout)
 {
     TileReadInfo info;
-    raise_if_failed(get_tile_read_info(tile_read_desc(slide, layer, tile, z_plane), info));
+    raise_if_failed(get_tile_read_info(tile_read_desc(slide, layer, tile, z_plane, layout), info));
     return info;
 }
-/// The tile as a [length, length, 4] RGBA array, and what the read wrote; a tile that is not encoded
-/// (NULL_TILE) gives an empty array. The interpreter lock is released while the tile decodes.
-inline std::pair<py::array_t<uint8_t>, TileReadInfo> _read_tile (const Slide& slide, unsigned layer, unsigned tile,
-                                                                std::optional<std::uint16_t> z_plane)
+// RTM Decode_11
+/// The array shape of a tile read in @p info's layout: [length, length, 3 or 4] pixels, or
+/// [blocks down, blocks across, 16] bytes of ASTC 4x4 or BC7 blocks.
+inline std::vector<size_t> tile_shape (const TileReadInfo& info)
 {
-    const TileReadDesc desc = tile_read_desc(slide, layer, tile, z_plane);
-    TileReadInfo info = _get_tile_read_info(slide, layer, tile, z_plane);
+    if (!is_block_layout(info.layout)) return {info.length, info.length, bytes_per_pixel(info.layout)};
+    const size_t across = blocks_across(info.length);
+    return {across, across, BLOCK_BYTES};
+}
+/// The tile as an array in @p layout (tile_shape), and what the read wrote; a tile that is not
+/// encoded (NULL_TILE) gives an empty array. The interpreter lock is released while the tile decodes.
+inline std::pair<py::array_t<uint8_t>, TileReadInfo> _read_tile (const Slide& slide, unsigned layer, unsigned tile,
+                                                                std::optional<std::uint16_t> z_plane, TileLayout layout)
+{
+    const TileReadDesc desc = tile_read_desc(slide, layer, tile, z_plane, layout);
+    TileReadInfo info = _get_tile_read_info(slide, layer, tile, z_plane, layout);
     if (!info.z_planes) return {py::array_t<uint8_t>(), info};
-    auto array  = py::array_t<uint8_t>(std::vector<size_t>{info.length, info.length, RGBA_BYTES});
+    auto array  = py::array_t<uint8_t>(tile_shape(info));
     auto pixels = Iris::Wrap_weak_buffer_fom_data(array.mutable_data(0), array.size());
     Iris::Result read;
     {
@@ -82,7 +93,7 @@ inline std::pair<py::array_t<uint8_t>, TileReadInfo> _read_tile (const Slide& sl
 }
 inline py::array_t<uint8_t> _read_slide_tile (const Slide& __sl, const unsigned __li, const unsigned __ti)
 {
-    return _read_tile(__sl, __li, __ti, std::nullopt).first;
+    return _read_tile(__sl, __li, __ti, std::nullopt, TileLayout::RGBA8).first;
 }
 inline py::array_t<uint8_t> _read_slide_tile_coords (const Slide& __sl, const unsigned __li, const unsigned __xi, const unsigned __yi)
 {
@@ -98,7 +109,7 @@ inline py::array_t<uint8_t> _read_slide_tile_coords (const Slide& __sl, const un
 /// The tile's red, green and blue as a [3, length, length] array.
 inline py::array_t<uint8_t> _read_slide_tile_channels (const Slide& __sl, const unsigned __li, const unsigned __ti)
 {
-    const auto [rgba, info] = _read_tile(__sl, __li, __ti, std::nullopt);
+    const auto [rgba, info] = _read_tile(__sl, __li, __ti, std::nullopt, TileLayout::RGBA8);
     if (!info.z_planes) return rgba;
     auto array = py::array_t<uint8_t>(std::vector<size_t>{RGB_BYTES, info.length, info.length});
     const uint8_t* from = rgba.data(0);
@@ -288,6 +299,15 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .value("TILE_ENCODING_DEFAULT",     TILE_ENCODING_DEFAULT)
         .def("__repr__",                    &PRINT_ENCODING);
 
+    // RTM Decode_11, Decode_12
+    // The docstring is the constructor's argument: an enumeration's __doc__ cannot be set after it is made.
+    py::enum_<TileLayout>                                   (m, "TileLayout",
+        "The layout a tile read writes: 8-bit RGB or RGBA pixels, or ASTC 4x4 or BC7 blocks of 16 bytes for each 4 x 4 pixels, which only a UASTC or XUASTC tile is transcoded to")
+        .value("RGB8",                      TileLayout::RGB8)
+        .value("RGBA8",                     TileLayout::RGBA8)
+        .value("ASTC_4X4",                  TileLayout::ASTC_4X4)
+        .value("BC7",                       TileLayout::BC7);
+
     py::enum_<MetadataType>                                 (m, "MetadataType")
         .value("METADATA_UNDEFINED",        METADATA_UNDEFINED)
         .value("METADATA_I2S",              METADATA_I2S)
@@ -347,8 +367,8 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
     
     py::class_<TileReadInfo>                                (m, "TileReadInfo")
         .def_readonly("length",             &TileReadInfo::length,       "The tile length: pixels across and down")
-        .def_readonly("bytes",              &TileReadInfo::bytes,        "The bytes of the pixels; 0 for a tile that is not encoded")
-        .def_readonly("format",             &TileReadInfo::format,       "The pixels' layout")
+        .def_readonly("bytes",              &TileReadInfo::bytes,        "The bytes of the tile in its layout; 0 for a tile that is not encoded")
+        .def_readonly("layout",             &TileReadInfo::layout,       "The layout written, as asked")
         .def_readonly("encoding",           &TileReadInfo::encoding,     "The tile byte-stream's encoding")
         .def_readonly("z_plane",            &TileReadInfo::z_plane,      "The focal plane read (asked for, for a tile not encoded)")
         .def_readonly("z_planes",           &TileReadInfo::z_planes,     "The focal planes the tile carries; 0 for a tile that is not encoded")
@@ -369,15 +389,17 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
              py::arg("x_tile_index")= 0,
              py::arg("y_tile_index")= 0)
         .def("read_tile",                   &_read_tile,
-             "Decode one tile: its [length, length, 4] RGBA array and what the read wrote (TileReadInfo). z_plane names the focal plane, the AV1 stream's shown frame from 0 (Iris-Slide's encoder writes them in Z order); left out, the plane Iris-Slide shows. A tile that is not encoded gives an empty array and z_planes 0. Raises RuntimeError when the tile cannot be read.",
+             "Decode one tile: its array in layout (RGBA8, [length, length, 4], unless another TileLayout is named: RGB8 [length, length, 3], or ASTC_4X4 or BC7 as [blocks down, blocks across, 16] bytes, which only a UASTC or XUASTC tile is transcoded to) and what the read wrote (TileReadInfo). z_plane names the focal plane, the AV1 stream's shown frame from 0 (Iris-Slide's encoder writes them in Z order); left out, the plane Iris-Slide shows. A tile that is not encoded gives an empty array and z_planes 0. Raises RuntimeError when the tile cannot be read.",
              py::arg("layer") = 0,
              py::arg("tile") = 0,
-             py::arg("z_plane") = py::none())
+             py::arg("z_plane") = py::none(),
+             py::arg_v("layout", TileLayout::RGBA8, "TileLayout.RGBA8"))
         .def("get_tile_read_info",          &_get_tile_read_info,
              "What read_tile would write, with nothing decoded",
              py::arg("layer") = 0,
              py::arg("tile") = 0,
-             py::arg("z_plane") = py::none())
+             py::arg("z_plane") = py::none(),
+             py::arg_v("layout", TileLayout::RGBA8, "TileLayout.RGBA8"))
         .def("read_slide_tile_channels",    &_read_slide_tile_channels,
              "The tile's red, green and blue as a [3, length, length] numpy array, length the slide's tile length",
              py::arg("layer_index") = 0,

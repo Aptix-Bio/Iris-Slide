@@ -9,6 +9,10 @@
  * A focal plane is numbered by the AV1 stream's shown frames, in decode order; the specification
  * leaves how they map to focal depth open, and Iris-Slide's encoder writes them in Z order (its
  * ARCHITECTURE Q24).
+ *
+ * A read writes the tile in a TileLayout, Iris-Slide's own: the file's stored FORMAT
+ * (Iris::Format, the Iris File Extension's pixel formats) records the slide's source and is not
+ * what a decoder writes (ARCHITECTURE D33).
  */
 #ifndef IrisSlideTiles_hpp
 #define IrisSlideTiles_hpp
@@ -20,6 +24,18 @@
 #include "IrisTypes.hpp"
 
 namespace IrisSlide {
+// RTM Decode_11, Decode_12
+/// The layout a tile read writes. RGB8 and RGBA8 are 8-bit pixels, red first, row-major from the
+/// upper left; RGBA8's alpha is opaque. ASTC_4X4 (LDR) and BC7 are GPU block layouts, 16 bytes
+/// for each 4 x 4 pixels in raster order, which only a TILE_ENCODING_UASTC or
+/// TILE_ENCODING_XUASTC tile is transcoded to (ARCHITECTURE D32, D33).
+enum class TileLayout : std::uint8_t {
+    RGB8,
+    RGBA8,
+    ASTC_4X4,
+    BC7,
+};
+
 // RTM Api_04, Decode_08
 /// The focal plane Iris-Slide shows when the caller names none. Today it is the middle plane; a
 /// better choice changes no caller, and TileReadInfo::z_plane says which plane was read.
@@ -34,14 +50,14 @@ struct TileReadDesc {
     std::uint32_t layer   = 0;                        ///< from the lowest resolution, layer 0
     std::uint32_t tile    = 0;                        ///< within the layer, row-major from the upper left
     std::uint16_t z_plane = Z_PLANE_SHOWN;            ///< the focal plane: the stream's shown frame, from 0
-    Iris::Format  format  = Iris::FORMAT_R8G8B8A8;    ///< the pixels' layout: 8-bit RGB, BGR, RGBA or BGRA
+    TileLayout    layout  = TileLayout::RGBA8;        ///< what the read writes
 };
 
 /// What a read of one tile writes; filled by the calls below.
 struct TileReadInfo {
     std::uint32_t  length       = 0;                            ///< the tile length: pixels across and down
-    std::size_t    bytes        = 0;                            ///< length x length pixels of format; 0 for a tile not encoded
-    Iris::Format   format       = Iris::FORMAT_UNDEFINED;       ///< the pixels' layout, as asked
+    std::size_t    bytes        = 0;                            ///< the tile in layout: length² pixels or ceil(length / 4)² blocks; 0 for a tile not encoded
+    TileLayout     layout       = TileLayout::RGBA8;            ///< the layout written, as asked
     Iris::Encoding encoding     = Iris::TILE_ENCODING_UNDEFINED; ///< the tile byte-stream's encoding
     std::uint16_t  z_plane      = 0;                            ///< the focal plane read (asked for, for a tile not encoded)
     std::uint16_t  z_planes     = 0;                            ///< the focal planes the tile carries; 0 for a tile not encoded
@@ -52,7 +68,8 @@ struct TileReadInfo {
 
 /// What read_tile would write for @p desc, into @p info, with nothing decoded, so a caller can size
 /// its buffer first. Fails as read_tile does for a tile the slide does not have, a focal plane the
-/// tile does not carry, a format not listed, or a tile length above TILE_LENGTH_MAX.
+/// tile does not carry, a layout not listed or one the tile's encoding is not transcoded to, or a
+/// tile length above TILE_LENGTH_MAX.
 [[nodiscard]] IRIS_EXPORT Iris::Result get_tile_read_info (const TileReadDesc& desc, TileReadInfo& info) noexcept;
 
 /// Decodes the tile @p desc names into @p pixels and says what it wrote in @p info. A @p pixels

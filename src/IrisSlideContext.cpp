@@ -407,17 +407,15 @@ inline Buffer COMPRESS_JPEG (const Buffer &src,
 /// bits by throwing, so a corrupt tile is an error the caller sees.
 inline Buffer DECOMPRESS_JPEG (const Buffer &compressed,
                                Buffer dst_buffer,
-                               Format desired_format,
+                               TileLayout layout,
                                uint32_t width,
                                uint32_t height)
 {
-    const size_t buffer_size = size_t(width) * height * bytes_per_pixel(desired_format);
-    if (!buffer_size) throw std::runtime_error
-        ("DECOMPRESS_JPEG failed due to undefined destination pixel format " + std::to_string(int(desired_format)));
+    const size_t buffer_size = size_t(width) * height * pixel_channels(layout);
     if (!dst_buffer || buffer_size > dst_buffer->capacity())
         dst_buffer = Create_strong_buffer(buffer_size);
     decode_jpeg({static_cast<const std::uint8_t*>(compressed->data()), compressed->size()},
-                {.columns = width, .rows = height}, desired_format,
+                {.columns = width, .rows = height}, layout,
                 {static_cast<std::uint8_t*>(dst_buffer->data()), buffer_size});
     dst_buffer->set_size(buffer_size);
     return dst_buffer;
@@ -427,33 +425,33 @@ inline Buffer DECOMPRESS_JPEG (const Buffer &compressed,
 /// by throwing.
 inline Buffer DECOMPRESS_AV1 (const Buffer &compressed,
                               Buffer dst_buffer,
-                              Format desired_format,
+                              TileLayout layout,
                               uint16_t plane,
                               uint32_t length)
 {
-    const size_t buffer_size = size_t(length) * length * bytes_per_pixel(desired_format);
+    const size_t buffer_size = size_t(length) * length * pixel_channels(layout);
     if (!dst_buffer || buffer_size > dst_buffer->capacity())
         dst_buffer = Create_strong_buffer(buffer_size);
-    decode_av1_tile({static_cast<const std::uint8_t*>(compressed->data()), compressed->size()}, plane, length, desired_format,
+    decode_av1_tile({static_cast<const std::uint8_t*>(compressed->data()), compressed->size()}, plane, length, layout,
                     {static_cast<std::uint8_t*>(dst_buffer->data()), buffer_size});
     dst_buffer->set_size(buffer_size);
     return dst_buffer;
 }
-// RTM Decode_11: a UASTC or XUASTC tile's pixels (D32), sized from the file's tile length as AV1's are.
+// RTM Decode_11: a UASTC or XUASTC tile's pixels or GPU blocks (D32, D33), sized from the file's tile length.
 inline Buffer DECOMPRESS_BLOCKS (const Buffer &compressed,
                                  Buffer dst_buffer,
-                                 Format desired_format,
+                                 TileLayout layout,
                                  Encoding encoding,
                                  uint16_t mip_levels,
                                  uint32_t length)
 {
-    const size_t buffer_size = size_t(length) * length * bytes_per_pixel(desired_format);
+    const size_t buffer_size = tile_bytes(layout, length);
     if (!dst_buffer || buffer_size > dst_buffer->capacity())
         dst_buffer = Create_strong_buffer(buffer_size);
     const std::span<const std::uint8_t> stream {static_cast<const std::uint8_t*>(compressed->data()), compressed->size()};
     const std::span<std::uint8_t> pixels {static_cast<std::uint8_t*>(dst_buffer->data()), buffer_size};
-    if (encoding == TILE_ENCODING_UASTC) decode_uastc_tile(stream, length, mip_levels, desired_format, pixels);
-    else decode_xuastc_tile(stream, length, desired_format, pixels);
+    if (encoding == TILE_ENCODING_UASTC) decode_uastc_tile(stream, length, mip_levels, layout, pixels);
+    else decode_xuastc_tile(stream, length, layout, pixels);
     dst_buffer->set_size(buffer_size);
     return dst_buffer;
 }
@@ -484,7 +482,7 @@ inline Buffer COMPRESS_AVIF_CPU (const Buffer &src_buffer,
         rgb.format      = CONVERT_TO_AVIF_RGBFORMAT(format);
         rgb.maxThreads  = 1;
         rgb.pixels      = (uint8_t*)src_buffer->data();
-        rgb.rowBytes    = width * bytes_per_pixel(format);
+        rgb.rowBytes    = width * bytes_per_pixel(layout_of(format));
         
         auto result = avifImageRGBToYUV(image, &rgb);
         if (result != AVIF_RESULT_OK) throw std::runtime_error
@@ -534,7 +532,7 @@ inline Buffer DECOMPRESS_AVIF_CPU (const Buffer &compressed,
 {
     auto&           src_buffer  = compressed;
     avifDecoder*    decoder     = NULL;
-    size_t          buffer_size = width*height*bytes_per_pixel(desired_format);
+    size_t          buffer_size = width*height*bytes_per_pixel(layout_of(desired_format));
     
     // Reallocate buffer if insufficient space provided
     if (!dst_buffer || dst_buffer->size() < buffer_size)
@@ -543,7 +541,7 @@ inline Buffer DECOMPRESS_AVIF_CPU (const Buffer &compressed,
     try {
         avifRGBImage rgb    = AVIF_RGB_BLANK_IMAGE;
         rgb.format          = CONVERT_TO_AVIF_RGBFORMAT(desired_format);
-        rgb.rowBytes        = width * bytes_per_pixel(desired_format);
+        rgb.rowBytes        = width * bytes_per_pixel(layout_of(desired_format));
         rgb.depth           = BIT_DEPTH(desired_format);
         rgb.pixels          = (uint8_t*)dst_buffer->data();
         
@@ -629,20 +627,20 @@ Buffer Context_t::decompress_tile(const DecompressTileInfo &info) const
         case TILE_ENCODING_JPEG:
             return DECOMPRESS_JPEG      (info.compressed,
                                          info.optionalDestination,
-                                         info.desiredFormat,
+                                         info.layout,
                                          info.length,
                                          info.length);
         case TILE_ENCODING_AV1:
             return DECOMPRESS_AV1       (info.compressed,
                                          info.optionalDestination,
-                                         info.desiredFormat,
+                                         info.layout,
                                          info.plane,
                                          info.length);
         case TILE_ENCODING_UASTC:
         case TILE_ENCODING_XUASTC:
             return DECOMPRESS_BLOCKS    (info.compressed,
                                          info.optionalDestination,
-                                         info.desiredFormat,
+                                         info.layout,
                                          info.encoding,
                                          info.mip_levels,
                                          info.length);
@@ -682,6 +680,8 @@ Buffer Context_t::compress_image(const CompressImageInfo &info) const
 }
 Buffer Context_t::decompress_image(const DecompressImageInfo &info) const
 {
+    // RTM Decode_12: the one place an image read's Iris::Format becomes the layout every decoder writes.
+    const TileLayout layout = layout_of(info.desiredFormat);
     switch (info.encoding) {
         case IMAGE_ENCODING_UNDEFINED:
             throw std::runtime_error("Encoding format in DecompressImageInfo is undefined");
@@ -696,7 +696,7 @@ Buffer Context_t::decompress_image(const DecompressImageInfo &info) const
         case IMAGE_ENCODING_JPEG:
             return DECOMPRESS_JPEG      (info.compressed,
                                          info.optionalDestination,
-                                         info.desiredFormat,
+                                         layout,
                                          info.width,
                                          info.height);
             
