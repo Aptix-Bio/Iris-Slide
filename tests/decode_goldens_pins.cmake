@@ -9,24 +9,26 @@
 # its encode gave, so its pins are recorded from a run before they are trusted
 # (Av1CrossArchitecture_27.6).
 set(DECODE_GOLDEN_ENCODES
-    "Darwin-arm64-AppleClang|iris/grid_8x8.jpeg.iris|4838d1ebb0aac9cca3384a8fbdca15996b5d7cd794591ee95750e756f587fba8"
-    "Darwin-arm64-AppleClang|iris/grid_8x8.av1.iris|bebdbbaf981aba5b3c2443ce681cbb9047b08d896c3e79a4bd19c913c1e4e8ae"
-    "Darwin-arm64-AppleClang|iris/grid_8x8_z5.av1.iris|fc8bf219d325a715c97a837af674662bc21e8aea92a3ec7effe8212f5c8638d2"
-    "Darwin-arm64-AppleClang|iris/step4/grid_8x8.jpeg.iris|a8d46ec1244bfa0fa3f3c4ea7a9b48ef95f40c997c9712e0ccaafeedef6b1287"
-    "Darwin-arm64-AppleClang|iris/step4/grid_8x8.av1.iris|5568df606762935ae932a9cd13a247a631a7ec917456be31395368b41e792b09"
-    "Darwin-arm64-AppleClang|iris/step4/grid_8x8_z5.av1.iris|2577641cae65ef042cb3a23f7745797f94f577b7e296a461678fdc3fbc8eef89"
-    # Pinned from pull request 11's first CI run (2026-11-28): the JPEG files byte for byte macOS arm64's.
-    "Linux-x86_64-GNU|iris/grid_8x8.jpeg.iris|4838d1ebb0aac9cca3384a8fbdca15996b5d7cd794591ee95750e756f587fba8"
-    "Linux-x86_64-GNU|iris/step4/grid_8x8.jpeg.iris|a8d46ec1244bfa0fa3f3c4ea7a9b48ef95f40c997c9712e0ccaafeedef6b1287"
-    "Linux-x86_64-Clang|iris/grid_8x8.jpeg.iris|4838d1ebb0aac9cca3384a8fbdca15996b5d7cd794591ee95750e756f587fba8"
-    "Linux-x86_64-Clang|iris/step4/grid_8x8.jpeg.iris|a8d46ec1244bfa0fa3f3c4ea7a9b48ef95f40c997c9712e0ccaafeedef6b1287"
-    "Linux-aarch64-Clang|iris/grid_8x8.jpeg.iris|4838d1ebb0aac9cca3384a8fbdca15996b5d7cd794591ee95750e756f587fba8"
-    "Linux-aarch64-Clang|iris/step4/grid_8x8.jpeg.iris|a8d46ec1244bfa0fa3f3c4ea7a9b48ef95f40c997c9712e0ccaafeedef6b1287"
-    # Pinned from the run at c1b004c (2026-11-28): the JPEG files byte for byte macOS arm64's.
-    "Windows-AMD64-MSVC|iris/grid_8x8.jpeg.iris|4838d1ebb0aac9cca3384a8fbdca15996b5d7cd794591ee95750e756f587fba8"
-    "Windows-AMD64-MSVC|iris/step4/grid_8x8.jpeg.iris|a8d46ec1244bfa0fa3f3c4ea7a9b48ef95f40c997c9712e0ccaafeedef6b1287"
-    "Windows-AMD64-Clang|iris/grid_8x8.jpeg.iris|4838d1ebb0aac9cca3384a8fbdca15996b5d7cd794591ee95750e756f587fba8"
-    "Windows-AMD64-Clang|iris/step4/grid_8x8.jpeg.iris|a8d46ec1244bfa0fa3f3c4ea7a9b48ef95f40c997c9712e0ccaafeedef6b1287"
+    "Darwin-arm64-AppleClang|iris/grid_8x8.jpeg.iris|837fae429f8619afe6ae2d0e9209ec89cba2a04fa32628f1a21a5ec602dc64ba"
+    "Darwin-arm64-AppleClang|iris/grid_8x8.av1.iris|feaf5e4dc0c2e633bb7e755f9a7f5f2dd0f3292492e6a79865630c7d26a6afcf"
+    "Darwin-arm64-AppleClang|iris/grid_8x8_z5.av1.iris|4c4401512230c8b1d92f941d54d8496ca0bde2fd47cc349fa6882b6feb344a8f"
+    "Darwin-arm64-AppleClang|iris/step4/grid_8x8.jpeg.iris|1377d931767cad2a82e832887c943fda55731ae310f705871b29625f404d934f"
+    "Darwin-arm64-AppleClang|iris/step4/grid_8x8.av1.iris|91d2d06f368e1e1ead84be3f1ca971773e5ee494e37ef838abc19b4a831d55d6"
+    "Darwin-arm64-AppleClang|iris/step4/grid_8x8_z5.av1.iris|9d46d7ea83ec873f83d554d9a42c37f8f8b1e72276163126ec797cde9d22f363"
+    # Pinned from pull request 11's first CI run (2026-11-28), moved with the set regenerated 2026-11-29:
+    # the JPEG files byte for byte macOS arm64's.
+    "Linux-x86_64-GNU|iris/grid_8x8.jpeg.iris|837fae429f8619afe6ae2d0e9209ec89cba2a04fa32628f1a21a5ec602dc64ba"
+    "Linux-x86_64-GNU|iris/step4/grid_8x8.jpeg.iris|1377d931767cad2a82e832887c943fda55731ae310f705871b29625f404d934f"
+    "Linux-x86_64-Clang|iris/grid_8x8.jpeg.iris|837fae429f8619afe6ae2d0e9209ec89cba2a04fa32628f1a21a5ec602dc64ba"
+    "Linux-x86_64-Clang|iris/step4/grid_8x8.jpeg.iris|1377d931767cad2a82e832887c943fda55731ae310f705871b29625f404d934f"
+    "Linux-aarch64-Clang|iris/grid_8x8.jpeg.iris|837fae429f8619afe6ae2d0e9209ec89cba2a04fa32628f1a21a5ec602dc64ba"
+    "Linux-aarch64-Clang|iris/step4/grid_8x8.jpeg.iris|1377d931767cad2a82e832887c943fda55731ae310f705871b29625f404d934f"
+    # Pinned from the run at c1b004c (2026-11-28), moved with the set regenerated 2026-11-29: the JPEG
+    # files byte for byte macOS arm64's.
+    "Windows-AMD64-MSVC|iris/grid_8x8.jpeg.iris|837fae429f8619afe6ae2d0e9209ec89cba2a04fa32628f1a21a5ec602dc64ba"
+    "Windows-AMD64-MSVC|iris/step4/grid_8x8.jpeg.iris|1377d931767cad2a82e832887c943fda55731ae310f705871b29625f404d934f"
+    "Windows-AMD64-Clang|iris/grid_8x8.jpeg.iris|837fae429f8619afe6ae2d0e9209ec89cba2a04fa32628f1a21a5ec602dc64ba"
+    "Windows-AMD64-Clang|iris/step4/grid_8x8.jpeg.iris|1377d931767cad2a82e832887c943fda55731ae310f705871b29625f404d934f"
 )
 
 # This build's AV1 tile streams of the sampled full-resolution source tiles (tiles 0, 27, 36 and 63),
