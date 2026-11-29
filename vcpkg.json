@@ -60,6 +60,11 @@
   },
   "overrides": [
     {
+      "name": "basisu",
+      "version": "2.50",
+      "port-version": 1
+    },
+    {
       "name": "catch2",
       "version": "3.15.1"
     },
@@ -104,6 +109,10 @@
     {
       "name": "vulkan-memory-allocator",
       "version": "3.4.0"
+    },
+    {
+      "name": "zstd",
+      "version": "1.5.7"
     }
   ]
 }

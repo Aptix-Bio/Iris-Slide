@@ -5,10 +5,12 @@
 // RTM Decode_11
 #include "IrisSlideBlockDecode.hpp"
 
+#include <bit>
 #include <cstring>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <zstd.h>
@@ -55,6 +57,18 @@ Destination destination_of(TileLayout layout, std::uint32_t length, std::span<st
     return {rgba.data(), length * length};
 }
 
+// RTM Decode_11
+/// The width and height an XUASTC stream's own header records, read without decoding a block:
+/// Basis Universal calls the init callback once it has read them, and the callback stops the
+/// decode, so the call's own result is false by design. Both are 0 when no header could be read.
+std::pair<std::uint32_t, std::uint32_t> xuastc_size(std::span<const std::uint8_t> stream)
+{
+    basist::xuastc_decoded_image header;
+    const auto stop = [](std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, bool, float, bool, void*) { return false; };
+    header.decode(stream.data(), static_cast<std::uint32_t>(stream.size()), stop, nullptr, nullptr, nullptr);
+    return {header.m_actual_width, header.m_actual_height};
+}
+
 /// @p rgba (length² RGBA8) into @p pixels in @p layout, its size checked by destination_of.
 void write_pixels(const std::vector<std::uint8_t>& rgba, std::uint32_t length, TileLayout layout, std::span<std::uint8_t> pixels)
 {
@@ -69,7 +83,9 @@ void decode_uastc_tile (std::span<const std::uint8_t> stream, std::uint32_t leng
                         TileLayout layout, std::span<std::uint8_t> pixels)
 {
     const std::uint32_t levels = mip_levels ? mip_levels : 1;   // IFE: 0 and 1 mean level 0 alone
-    if (length == 0 || (length >> (levels - 1)) < BLOCK_EDGE)
+    // A tile carries bit_width(length / 4) levels down to one block, compared before any level is
+    // sized, since a 16-bit MIP_LEVELS would otherwise shift a 32-bit length by 32 or more.
+    if (length < BLOCK_EDGE || levels > static_cast<std::uint32_t>(std::bit_width(length / BLOCK_EDGE)))
         throw std::runtime_error("UASTC tile: " + std::to_string(levels) + " mip levels of a " + std::to_string(length) +
                                  "-pixel tile leave a level under one 4-pixel block");
     std::size_t expected = 0;
@@ -111,6 +127,13 @@ void decode_xuastc_tile (std::span<const std::uint8_t> stream, std::uint32_t len
                          std::span<std::uint8_t> pixels)
 {
     initialise_transcoder();
+    // D3: the stream's own size, compared with the file's tile length before any block is decoded.
+    const auto [width, height] = xuastc_size(stream);
+    if (width == 0 && height == 0)
+        throw std::runtime_error("XUASTC tile: no XUASTC LDR header could be read from its " + std::to_string(stream.size()) + " bytes");
+    if (width != length || height != length)
+        throw std::runtime_error("XUASTC tile: its header records " + std::to_string(width) + " x " + std::to_string(height) +
+                                 " pixels where the tile length is " + std::to_string(length));
     const std::uint32_t across = blocks_across(length);
     std::vector<std::uint8_t> rgba;
     const Destination out = destination_of(layout, length, pixels, rgba);

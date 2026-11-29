@@ -82,7 +82,6 @@ std::uint32_t default_mip_levels (std::uint32_t layer_step)
 
 std::vector<std::vector<std::uint8_t>> uastc_tile_levels (std::span<const std::uint8_t> rgba, std::uint32_t mip_levels)
 {
-    constexpr std::size_t TILE_BYTES = std::size_t{RECUT_TILE} * RECUT_TILE * RGBA_BYTES;
     if (rgba.size() != TILE_BYTES)
         throw std::invalid_argument("a UASTC tile takes " + std::to_string(TILE_BYTES) + " bytes of RGBA; " +
                                     std::to_string(rgba.size()) + " bytes were given");

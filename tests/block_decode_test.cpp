@@ -18,6 +18,7 @@
 #include "IrisSlidePriv.hpp"
 #include "IrisSlideTiles.hpp"
 #include "IrisSlideUastcTiles.hpp"
+#include "IrisSlideXuastcTiles.hpp"
 #include "encoder_test_support.hpp"
 #include "stack_source_support.hpp"
 
@@ -194,4 +195,31 @@ TEST_CASE("A JPEG or AV1 tile asked for a GPU block layout is refused naming the
     REQUIRE(refused.failed());
     CHECK_THAT(refused.message, ContainsSubstring("layout BC7") &&
                                 ContainsSubstring("encoding " + std::to_string(int(encoding))));
+}
+
+TEST_CASE("A UASTC tile declaring more mip levels than its tile length's blocks is refused before any level is sized", "[Decode_11]")
+{
+    // A 256-pixel tile has 7 levels down to one 4-pixel block; MIP_LEVELS is 16-bit, so a count that
+    // would shift a 32-bit length by 32 or more is refused before the levels are sized.
+    const IrisSlide::Context_t context {IrisSlide::ContextCreateInfo {}};
+    const std::vector<std::uint8_t> stream(64, 0x11);
+    for (const std::uint16_t levels : {std::uint16_t{8}, std::uint16_t{40}, std::uint16_t{65535}}) {
+        INFO("mip levels " << levels);
+        CHECK_THROWS_WITH(context.decompress_tile({.compressed = Iris::Wrap_weak_buffer_fom_data(stream.data(), stream.size()),
+                                                   .layout = IrisSlide::TileLayout::RGBA8, .encoding = IrisSlide::TILE_ENCODING_UASTC,
+                                                   .length = std::uint32_t(SIDE), .mip_levels = levels}),
+                          ContainsSubstring(std::to_string(levels) + " mip levels"));
+    }
+}
+
+TEST_CASE("An XUASTC stream whose header records another size than the tile length is refused naming both", "[Decode_11]")
+{
+    const auto stream = IrisSlide::encode_xuastc_tile(stack_test::in_focus_tile(), {.quality = 90});
+    const IrisSlide::Context_t context {IrisSlide::ContextCreateInfo {}};
+    constexpr std::uint32_t DECLARED = SIDE / 2;
+    CHECK_THROWS_WITH(context.decompress_tile({.compressed = Iris::Wrap_weak_buffer_fom_data(stream.data(), stream.size()),
+                                               .layout = IrisSlide::TileLayout::RGBA8, .encoding = IrisSlide::TILE_ENCODING_XUASTC,
+                                               .length = DECLARED}),
+                      ContainsSubstring(std::to_string(SIDE) + " x " + std::to_string(SIDE)) &&
+                      ContainsSubstring("tile length is " + std::to_string(DECLARED)));
 }

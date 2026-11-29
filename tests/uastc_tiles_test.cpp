@@ -227,3 +227,16 @@ TEST_CASE("A UASTC encode takes 4:4:4 when no subsampling is named, and refuses 
     REQUIRE(chroma.failed());
     CHECK_THAT(chroma.message, ContainsSubstring("4:4:4"));
 }
+
+TEST_CASE("A UASTC encode refuses a layer step whose mip levels a tile cannot carry, before the source is read", "[Encode_14]")
+{
+    // round(log2(128)) + 1 = 8 levels, one more than a 256-pixel tile's 7 down to one 4-pixel block.
+    const encoder_test::ScratchFolder folder;
+    IrisSlide::EncoderDesc desc {.source = folder.path / "stack.dcm", .destination = folder.path, .layer_step = 128};
+    desc.encoding = IrisSlide::TILE_ENCODING_UASTC;
+    IrisSlide::Encoder encoder;
+    const auto refused = IrisSlide::create_encoder(desc, std::make_unique<stack_test::StackSource>(stack_test::SLIDE, 1), encoder);
+    REQUIRE(refused.failed());
+    CHECK_THAT(refused.message, ContainsSubstring("layer step 128") && ContainsSubstring("8 mip levels") &&
+                                ContainsSubstring(std::to_string(IrisSlide::UASTC_LEVELS_MAX)));
+}

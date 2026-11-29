@@ -17,7 +17,6 @@
 namespace IrisSlide {
 std::vector<std::uint8_t> encode_xuastc_tile (std::span<const std::uint8_t> rgba, const XuastcTileDesc& desc)
 {
-    constexpr std::size_t TILE_BYTES = std::size_t{RECUT_TILE} * RECUT_TILE * RGBA_BYTES;
     if (rgba.size() != TILE_BYTES)
         throw std::invalid_argument("an XUASTC tile takes " + std::to_string(TILE_BYTES) + " bytes of RGBA; " +
                                     std::to_string(rgba.size()) + " bytes were given");
@@ -30,8 +29,11 @@ std::vector<std::uint8_t> encode_xuastc_tile (std::span<const std::uint8_t> rgba
     initialise_basis_universal();
 
     basisu::astc_ldr::astc_ldr_encode_config config;
-    config.m_astc_block_width  = XUASTC_BLOCK_EDGE;
-    config.m_astc_block_height = XUASTC_BLOCK_EDGE;
+    // 4x4, the footprint of every UASTC tile and the one BC7 is transcoded to directly for every
+    // block (D19; decided 2026-11-28, D31, another footprint left until a reader takes it; IFE's
+    // OD-T3 leaves the footprint open).
+    config.m_astc_block_width  = BLOCK_EDGE;
+    config.m_astc_block_height = BLOCK_EDGE;
     config.m_astc_decode_mode_srgb = false;   // linear, as the UASTC tiles are unpacked
     config.m_compressed_syntax = basist::astc_ldr_t::xuastc_ldr_syntax::cFullZStd;
     config.m_effort_level = XUASTC_EFFORT_OFFSET + desc.effort;

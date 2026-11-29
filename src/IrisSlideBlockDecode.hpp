@@ -36,7 +36,8 @@ void decode_uastc_tile (std::span<const std::uint8_t> stream, std::uint32_t leng
 /// @p stream, an XUASTC tile of @p length pixels in 4x4 blocks, in @p layout into @p pixels (sized
 /// as tile_bytes gives), read as Basis Universal's low-level transcoder reads it: the stream's own header naming
 /// its decode profile, no deblocking filter. Throws std::runtime_error naming the stream's size when
-/// Basis Universal cannot read it, and the sizes when @p pixels is another size.
+/// Basis Universal cannot read its header or blocks, both sizes when the header records another
+/// width or height than @p length, and the sizes when @p pixels is another size.
 void decode_xuastc_tile (std::span<const std::uint8_t> stream, std::uint32_t length, TileLayout layout,
                          std::span<std::uint8_t> pixels);
 } // namespace IrisSlide

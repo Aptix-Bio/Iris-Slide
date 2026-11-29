@@ -10,9 +10,9 @@
  * leaves how they map to focal depth open, and Iris-Slide's encoder writes them in Z order (its
  * ARCHITECTURE Q24).
  *
- * A read writes the tile in a TileLayout, Iris-Slide's own: the file's stored FORMAT
- * (Iris::Format, the Iris File Extension's pixel formats) records the slide's source and is not
- * what a decoder writes (ARCHITECTURE D33).
+ * A read writes the tile in a TileLayout, Iris-Slide's own enumeration. The file's stored FORMAT
+ * (Iris::Format, the Iris File Extension's pixel formats) records the slide's source layout, which
+ * no decoder reads, so the layout a read writes has a type of its own (ARCHITECTURE D33).
  */
 #ifndef IrisSlideTiles_hpp
 #define IrisSlideTiles_hpp

@@ -800,6 +800,11 @@ void check_desc (const EncoderDesc& desc)
         throw std::runtime_error("layer step " + std::to_string(desc.layer_step) + " is not a power of two from 2");
     if (!is_written_encoding(desc.encoding))
         throw std::runtime_error(std::string("the encoder does not write ") + encoding_name(desc.encoding));
+    // RTM Encode_14: the layer step's default level count (D11) must fit a tile's levels down to one block.
+    if (desc.encoding == TILE_ENCODING_UASTC && default_mip_levels(desc.layer_step) > UASTC_LEVELS_MAX)
+        throw std::runtime_error("layer step " + std::to_string(desc.layer_step) + " needs " +
+                                 std::to_string(default_mip_levels(desc.layer_step)) + " mip levels; a " + std::to_string(RECUT_TILE) +
+                                 "-pixel UASTC tile carries at most " + std::to_string(UASTC_LEVELS_MAX));
     if (desc.quality < QUALITY_MIN || desc.quality > QUALITY_MAX)
         throw std::runtime_error("quality " + std::to_string(desc.quality) + " is outside 1-100");
     // RTM Encode_16: effort is AV1's speed setting (D25); the JPEG path sets nothing an effort could

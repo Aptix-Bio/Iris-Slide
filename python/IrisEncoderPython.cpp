@@ -85,7 +85,7 @@ PYBIND11_MODULE(encoder, m)
     m.def("create_encoder", &create,
           "An encoder for one slide (a DICOM whole-slide instance: JPEG, JPEG 2000 or HTJ2K frames), writing "
           "<source stem>.<encoding>.iris into destination, its tiles 'jpeg', 'av1', 'uastc' or 'xuastc'; subsampling left as None "
-          "takes the encoding's default ('422' for jpeg; av1 is '420' alone, uastc and xuastc '444' alone); effort is how hard to work on each tile, 0 (fastest) to 6 for av1 and xuastc or 4 for uastc, not jpeg; raises RuntimeError naming what it refuses",
+          "takes the encoding's default ('422' for jpeg; av1 is '420' alone, uastc and xuastc '444' alone); effort is how hard to work on each tile, 0 (fastest) to 6 for av1 and xuastc or 4 for uastc, while jpeg takes 0 alone; raises RuntimeError naming what it refuses",
           py::arg("source"), py::arg("destination"), py::arg("quality") = std::uint64_t{DEFAULTS.quality},
           py::arg("subsampling") = std::optional<std::string>(),
           py::arg("memory_budget") = DEFAULTS.memory_budget,

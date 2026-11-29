@@ -16,10 +16,6 @@
 
 namespace IrisSlide {
 // RTM Encode_14
-/// The ASTC block footprint an XUASTC tile is written in: 4x4, the footprint of every UASTC
-/// tile and the one BC7 is transcoded to directly for every block (D19; decided 2026-11-28, D31,
-/// with another footprint left until a reader takes it; IFE's OD-T3 leaves the footprint open).
-constexpr std::uint32_t XUASTC_BLOCK_EDGE = 4;
 /// The effort an encode's EFFORT_MIN maps to on Basis Universal's XUASTC scale (0 to 10): its own
 /// default, 3, since its 0 disables subsets (decided 2026-11-28, D31).
 constexpr std::uint32_t XUASTC_EFFORT_OFFSET = 3;
