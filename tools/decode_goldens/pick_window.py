@@ -17,6 +17,7 @@ from pathlib import Path
 
 from decode_goldens import RecipeError
 from decode_goldens.dicom_frames import Frames
+from decode_goldens.htj2k import decode_frame
 
 # Frames on a side of a window.
 WINDOW = 9
@@ -65,7 +66,12 @@ def rank_windows(tissue: Mapping[Frame, float], centre: Frame, radius: int) -> l
     windows = []
     for y in _origins(centre[1], radius):
         for x in _origins(centre[0], radius):
-            shares = [tissue[(column, row)] for row in range(y, y + WINDOW) for column in range(x, x + WINDOW)]
+            covered = [(column, row) for row in range(y, y + WINDOW) for column in range(x, x + WINDOW)]
+            missing = next((frame for frame in covered if frame not in tissue), None)
+            if missing is not None:
+                raise RecipeError(f"frame ({missing[0]}, {missing[1]}) has no share of tissue; the window at "
+                                  f"({x}, {y}) covers it")
+            shares = [tissue[frame] for frame in covered]
             windows.append(Window(min(shares), math.fsum(shares) / len(shares), x, y))
     return sorted(windows, reverse=True)
 
@@ -84,11 +90,10 @@ def report(across: int, down: int, centre: Frame, ranked: Sequence[Window]) -> l
     return lines
 
 
-def tissue_share(frame: bytes) -> float:
-    """The share of a JPEG 2000 or HTJ2K frame's pixels darker than the glass."""
-    import imagecodecs
-
-    pixels = imagecodecs.jpeg2k_decode(frame)
+def tissue_share(frame: bytes, name: str) -> float:
+    """The share of a JPEG 2000 or HTJ2K frame's pixels darker than the glass; `name` names the
+    frame in the error."""
+    pixels = decode_frame(frame, name)
     return float((pixels.mean(axis=2) < GLASS).mean())
 
 
@@ -99,5 +104,5 @@ def pick_window(slide: Path, radius: int) -> list[str]:
     down = frames.grid.down
     centre = (across // 2, down // 2)
     columns, rows = decode_square(centre, radius, across, down)
-    tissue = {(x, y): tissue_share(frames.frame(0, x, y)) for y in rows for x in columns}
+    tissue = {(x, y): tissue_share(frames.frame(0, x, y), f"frame ({x}, {y})") for y in rows for x in columns}
     return report(across, down, centre, rank_windows(tissue, centre, radius))

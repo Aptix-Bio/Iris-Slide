@@ -25,9 +25,10 @@ flowchart LR
   and the encoder re-cuts the frames to its tiles. Tissue is high-entropy, so a decoder or an
   encoder path that diverges shows. The window was chosen on 2026-11-28 by eye, on the slide's
   layer-3 thumbnail, inside its largest tissue section. The `window` step ranks the 9 x 9-frame
-  windows near the slide's centre by the share of each frame darker than the glass (mean channel
-  below 220), the least tissue frame first, as a guide to choosing a window in another slide; by
-  that measure the window at (36, 26) has a sparsest frame of 2 % at its top-left corner and ranks
+  windows near the slide's centre, as a guide to choosing a window in another slide: a frame's
+  tissue is the share of its pixels darker than the glass (mean channel below 220), and a window
+  ranks by the tissue of its sparsest frame, highest first, then by its frames' mean; by that
+  measure the window at (36, 26) has a sparsest frame of 2 % at its top-left corner and ranks
   464th of 4,356 within 33 frames of the centre (measured 2026-11-28).
 - **The Z-stack.** Five focal planes made from the same window, in Z order -2 to +2, each the
   window moved by its own drift and blurred by its own Gaussian sigma (`make_sources.py`,
@@ -50,10 +51,20 @@ flowchart LR
 
 ## Requirements
 
-- Python 3.11 or later. The convert, window and sources steps need the pinned libraries in
-  [requirements.txt](requirements.txt), installed into a virtual environment of their own and run
-  with that interpreter isolated from the environment's paths (`python -I`). The encode and pins
-  steps, and the recipe's tests (`tools/tests/test_golden_*.py`), use the standard library alone.
+- Python 3.12 or later for the convert, window and sources steps, which need the pinned libraries
+  in [requirements.txt](requirements.txt) (imagecodecs 2026.11.11 and numpy 2.5.5 require 3.12),
+  installed into a virtual environment of their own and run with that interpreter isolated from
+  the environment's paths (`python -I`):
+
+  ```sh
+  python3.12 -m venv <venv>
+  <venv>/bin/python -m pip install -r tools/decode_goldens/requirements.txt
+  ```
+
+  The encode and pins steps, and the recipe's tests (`tools/tests/test_golden_*.py`), use the
+  standard library alone, from Python 3.11. The libraries serve this recipe, run by hand to make or
+  check the set; no build or CI job installs them, and the library's own dependencies come through
+  vcpkg (development/PIPELINE.md, rule 1).
 - `IrisSlideEncoder`, built from this repository: `cmake --preset ci` and
   `cmake --build --preset ci --target IrisSlideEncoder` (development/PIPELINE.md, "Building
   locally").
@@ -73,9 +84,20 @@ codecs' versions are imagecodecs' `htj2k_version()` and `jpeg2k_version()` (read
 Run from the repository's root. `<venv>` is the virtual environment holding requirements.txt,
 `<work>` any folder outside the repository.
 
-1. **The lossless source.** Download the JPEG 2000 Lossless instance named under
-   [Provenance](#provenance) from the NCI Imaging Data Commons; its SHA-256 is
-   `c7f53a30342f97ef862f03eef1a18d4e1618ada79332c4eb1e28d8af2a379bf7` (1,206,364,138 bytes).
+1. **The lossless source.** Download the JPEG 2000 Lossless series named under
+   [Provenance](#provenance) from the NCI Imaging Data Commons into a folder of its series UID, for
+   example with IDC's `idc-index` (`<venv>/bin/python -m pip install idc-index`), then check the
+   one file's SHA-256:
+
+   ```sh
+   <venv>/bin/idc download 1.3.6.1.4.1.5962.99.1.2183851124.724311964.1685811063924.4.0 --download-dir <work>/J2K --dir-template %SeriesInstanceUID
+   shasum -a 256 <work>/J2K/1.3.6.1.4.1.5962.99.1.2183851124.724311964.1685811063924.4.0/*.dcm
+   ```
+
+   The instance is `9a98aa37-5728-467e-889e-5f0a0704fb21.dcm`, 1,206,364,138 bytes, SHA-256
+   `c7f53a30342f97ef862f03eef1a18d4e1618ada79332c4eb1e28d8af2a379bf7`. The `idc download` line
+   follows idc-index's documentation (read 2026-11-28) and was not run for the measurements below,
+   which started from a copy downloaded 2026-11-25; the hash checks the file however it is fetched.
 2. **Convert it to HTJ2K Lossless RPCL**, frame by frame, each frame checked to decode to the
    source's samples:
 
@@ -99,7 +121,7 @@ Run from the repository's root. `<venv>` is the virtual environment holding requ
    <venv>/bin/python -I tools/decode_goldens/recipe.py sources --slide <work>/HTJ2K/<series UID>/<file>.dcm --origin 36 26 -o <work>/set
    ```
 
-5. **Encode the six goldens** with the built encoder:
+5. **Encode the six goldens** with the built encoder (on Windows, `IrisSlideEncoder.exe`):
 
    ```sh
    python3 tools/decode_goldens/recipe.py encode --encoder build/ci/IrisSlideEncoder <work>/set
@@ -124,7 +146,8 @@ done privately and is not part of this repository.
 Measured 2026-11-28 on macOS arm64 (M5 Pro, the pinned libraries on Python 3.14.6, the encoder
 built at this repository's 4cb15ed): every one of the eight files equals its pin, the converter's
 output equals the slide the goldens were cut from, and both `.rgb` files equal those made with the
-goldens. Whether OpenJPH writes the stack's frames byte for byte the same on other platforms is
+goldens; after the recipe's failures were given their names, the sources, encode and pins steps
+made the eight files again, equal to their pins. Whether OpenJPH writes the stack's frames byte for byte the same on other platforms is
 *(not measured)*.
 
 ## Provenance

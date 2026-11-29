@@ -24,11 +24,13 @@ from enum import StrEnum
 from functools import partial
 from pathlib import Path
 
-from decode_goldens.dicom_frames import extended_offsets, written_atomically
-from decode_goldens.htj2k import Htj2kOptions, Refused, TransferSyntax, encode_lossless, options_for
+from decode_goldens.dicom_frames import extended_offsets, read_dataset, require, written_atomically
+from decode_goldens.htj2k import Htj2kOptions, Refused, TransferSyntax, decode_frame, encode_lossless, options_for
 
 # Bytes in a mebibyte, for the summary line.
 _MIB = 2**20
+# What the converter reads of a source besides its frames.
+_CONVERTED_ATTRIBUTES = ("PhotometricInterpretation", "BitsStored", "Rows", "Columns", "PixelData")
 
 
 class Syntax(StrEnum):
@@ -55,29 +57,31 @@ def source_pairs(sources: Sequence[Path], output: Path) -> list[tuple[Path, Path
 
 
 def _transcode_frame(options: Htj2kOptions, numbered: tuple[int, bytes]) -> bytes:
-    import imagecodecs
-
     index, source = numbered
-    return encode_lossless(imagecodecs.jpeg2k_decode(source), options, f"frame {index}")
+    name = f"frame {index}"
+    return encode_lossless(decode_frame(source, name), options, name)
 
 
 def transcode(source: Path, output: Path, syntax: Syntax, workers: int | None) -> str:
     """Transcodes `source` into `output`; its summary line. Raises Refused for a source it skips."""
-    import pydicom
     from pydicom.encaps import encapsulate_extended, generate_frames
     from pydicom.uid import UID
 
-    dataset = pydicom.dcmread(source)
+    dataset = read_dataset(source)
+    require(dataset.file_meta, ("TransferSyntaxUID",), source)
     source_syntax = str(dataset.file_meta.TransferSyntaxUID)
     if source_syntax != TransferSyntax.JPEG_2000_LOSSLESS:
         raise Refused(f"{source_syntax} ({dataset.file_meta.TransferSyntaxUID.name}); only "
                       f"{TransferSyntax.JPEG_2000_LOSSLESS} is transcoded bit-exactly")
+    require(dataset, _CONVERTED_ATTRIBUTES, source)
     options = options_for(SYNTAXES[syntax], str(dataset.PhotometricInterpretation), int(dataset.BitsStored),
                           int(dataset.Rows), int(dataset.Columns))
 
     frame_count = int(dataset.get("NumberOfFrames", 1))
     sources = generate_frames(dataset.PixelData, number_of_frames=frame_count, extended_offsets=extended_offsets(dataset))
     started = time.monotonic()
+    # Every frame is held until the file is written: pydicom writes the Extended Offset Table, which
+    # needs every frame's length, ahead of the frames (5.8 GB at its peak on the goldens' slide).
     with ThreadPoolExecutor(max_workers=workers) as pool:
         frames = list(pool.map(partial(_transcode_frame, options), enumerate(sources)))
 

@@ -76,10 +76,10 @@ class Ranking(unittest.TestCase):
         with self.assertRaisesRegex(RecipeError, "radius 0"):
             decode_square(_CENTRE, 0, _GRID, _GRID)
 
-    def test_a_frame_missing_from_the_map_fails(self) -> None:
+    def test_a_frame_missing_from_the_map_fails_naming_it(self) -> None:
         tissue = _tissue()
         del tissue[(_BLOCK[0], _BLOCK[1])]
-        with self.assertRaises(KeyError):
+        with self.assertRaisesRegex(RecipeError, rf"frame \({_BLOCK[0]}, {_BLOCK[1]}\) has no share of tissue"):
             rank_windows(tissue, _CENTRE, _RADIUS)
 
 

@@ -8,7 +8,8 @@
   pins    FOLDER                                                       print the set's entries for tests/decode_goldens.cmake
 
 DecodeGoldens_30 (GoldenRecipe_30.8). Exit status 0 on success, 1 on a failure, its message on standard error, and 2
-on a usage error. `convert`, `window` and `sources` need requirements.txt's libraries; `encode`
+on a usage error. A convert whose every source is skipped fails, so a wrong folder does not pass for
+a converted one. `convert`, `window` and `sources` need requirements.txt's libraries; `encode`
 and `pins` need the standard library alone. Run the first three with the interpreter that has
 them, isolated from the environment's paths (`python -I`); this script puts the folder holding
 the `decode_goldens` package on sys.path itself, which -I leaves off.
@@ -55,6 +56,7 @@ def _convert(arguments: argparse.Namespace) -> int:
         print(f"no .dcm files in {' '.join(str(source) for source in sources)}", file=sys.stderr)
         return USAGE
     failed = 0
+    refused = 0
     for number, (source, output) in enumerate(pairs, 1):
         label = f"[{number}/{len(pairs)}] {source}"
         if output.exists():
@@ -63,10 +65,14 @@ def _convert(arguments: argparse.Namespace) -> int:
         try:
             print(f"{label}: {transcode(source, output, syntax, workers)}", flush=True)
         except Refused as reason:
+            refused += 1
             print(f"{label}: skipped, {reason}", flush=True)
         except RoundTripError as error:
             failed += 1
             print(f"{label}: FAILED, {error}; nothing written", file=sys.stderr, flush=True)
+    if refused == len(pairs):
+        print(f"every source was skipped: each of the {len(pairs)} refused, its reason above", file=sys.stderr)
+        return FAILURE
     return FAILURE if failed else SUCCESS
 
 
@@ -128,7 +134,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return step(arguments)
     except (RecipeError, OSError) as error:
         print(f"{arguments.command}: {error}", file=sys.stderr)
-        return FAILURE
+    except ImportError as error:
+        print(f"{arguments.command}: {error.name or error} is not installed; run this step with the interpreter "
+              f"of a virtual environment holding tools/decode_goldens/requirements.txt (README.md)", file=sys.stderr)
+    except Exception as error:  # the last handler at the command line's boundary: named, never silent
+        print(f"{arguments.command}: unexpected {type(error).__name__}: {error}", file=sys.stderr)
+    return FAILURE
 
 
 if __name__ == "__main__":
