@@ -1,15 +1,18 @@
-// RTM Decode_09, Decode_10
+// RTM Decode_09, Decode_13
 // Decided 2026-11-25: tile encoding 3 is TILE_ENCODING_AV1, a bare AV1 sequence in the Low Overhead
 // Bitstream Format, and the AVIF tile encoding is removed. The codec context decodes it
 // (Av1TileDecode_5.4; av1_decode_test.cpp covers the decode) and leaves its encode to the encoder.
 #include <array>
 #include <cstdint>
+#include <string>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "IrisSlidePriv.hpp"
+#include "encoder_test_support.hpp"
 
 using Catch::Matchers::ContainsSubstring;
 
@@ -48,39 +51,32 @@ TEST_CASE("A tile requested as TILE_ENCODING_AV1 is refused on encode, naming th
                         ContainsSubstring("TILE_ENCODING_AV1"));
 }
 
-// TileEncodingBlocksRefused_3.7. Decided 2026-11-25: tile encodings 4 and 5 are the GPU
-// block-compressed TILE_ENCODING_UASTC and TILE_ENCODING_XUASTC. Iris-Slide neither transcodes
-// nor encodes them yet (development/ARCHITECTURE.md Q13, Q14), so a tile table that declares
-// one is refused with an error naming it.
+// BlockReadsRemoved_31.2. Decided 2026-11-28: no file stores a GPU block encoding, so Iris-Slide
+// reads JPEG and AV1 tiles alone, and a tile table declaring any other value, the former 4 and 5
+// included, is refused as an encoding Iris-Slide does not read, naming the value.
 namespace {
-struct BlockEncoding {
-    IrisSlide::Encoding encoding;
-    const char*         name;
-};
-// The bytes of a Zstandard frame's magic number, little-endian (RFC 8878 section 3.1.1). The
-// refusal comes before the stream is read, so its content only has to be non-empty.
-constexpr std::array<std::uint8_t, 4> ZSTANDARD_MAGIC {0x28, 0xB5, 0x2F, 0xFD};
+// The refusal comes before the stream is read, so its content only has to be non-empty.
+constexpr std::array<std::uint8_t, 1> ANY_STREAM {0x00};
 }
 
-TEST_CASE("A tile declared TILE_ENCODING_UASTC or TILE_ENCODING_XUASTC is refused on decode "
-          "and on encode, naming the encoding", "[Decode][Encode][Decode_10]")
+TEST_CASE("A tile declared in an encoding Iris-Slide does not read is refused on decode and on encode, "
+          "naming its value", "[Decode][Encode][Decode_13]")
 {
-    const auto block = GENERATE(BlockEncoding {IrisSlide::TILE_ENCODING_UASTC,  "TILE_ENCODING_UASTC"},
-                                BlockEncoding {IrisSlide::TILE_ENCODING_XUASTC, "TILE_ENCODING_XUASTC"});
+    const IrisSlide::Encoding unread = GENERATE(from_range(encoder_test::UNREAD_ENCODINGS));
+    const std::string named = encoder_test::unread_encoding_name(unread);
     const IrisSlide::Context_t context {IrisSlide::ContextCreateInfo {}};
-    const Iris::Buffer stream = Iris::Wrap_weak_buffer_fom_data
-        (ZSTANDARD_MAGIC.data(), ZSTANDARD_MAGIC.size());
+    const Iris::Buffer stream = Iris::Wrap_weak_buffer_fom_data(ANY_STREAM.data(), ANY_STREAM.size());
     REQUIRE_THROWS_WITH(context.decompress_tile({
                             .compressed     = stream,
                             .desiredFormat  = Iris::FORMAT_R8G8B8A8,
-                            .encoding       = block.encoding,
+                            .encoding       = unread,
                         }),
-                        ContainsSubstring(block.name));
+                        ContainsSubstring(named) && ContainsSubstring("does not read"));
     const Iris::Buffer pixels = Iris::Create_strong_buffer(TILE_SIDE * TILE_SIDE * RGBA_BYTES);
     REQUIRE_THROWS_WITH(context.compress_tile({
                             .pixelArray = pixels,
                             .format     = Iris::FORMAT_R8G8B8A8,
-                            .encoding   = block.encoding,
+                            .encoding   = unread,
                         }),
-                        ContainsSubstring(block.name));
+                        ContainsSubstring(named) && ContainsSubstring("does not read"));
 }

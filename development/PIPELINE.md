@@ -183,6 +183,14 @@ flowchart LR
     tile tests naming the hashes its encode gave, which are pinned from that run. A regenerated
     set replaces the hosted files under `decode-goldens/`, and its pins change in the same commit,
     so the cache key moves with them.
+12. **The goldens' recipe is a developer's tool, pinned apart.** `tools/decode_goldens/` makes the
+    decode goldens again from their lossless source (ARCHITECTURE D27). Its convert, window and
+    sources steps import pydicom, imagecodecs, numpy and Pillow, pinned in
+    `tools/decode_goldens/requirements.txt` and installed into a virtual environment of their
+    own, since vcpkg packages none of the four and the recipe is run by hand. No build and no CI
+    job installs them: the library's dependencies stay rule 1's, and CI runs only the recipe's
+    tests, which use the standard library alone. The source's download by `idc-index` is pinned
+    by version in the recipe's README, and the downloaded file is checked by its SHA-256.
 
 ## Pins
 

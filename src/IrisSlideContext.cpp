@@ -592,12 +592,14 @@ Buffer Context_t::compress_tile(const CompressTileInfo &info) const
         case TILE_ENCODING_AV1: throw std::runtime_error
             ("compress_tile refused TILE_ENCODING_AV1: the encoder writes AV1 tiles, every focal plane "
              "of a tile in one stream (encode_av1_tile, ARCHITECTURE D22)");
-        case TILE_ENCODING_UASTC:
-        case TILE_ENCODING_XUASTC: throw std::runtime_error
-            (unbuilt_tiles_refused("compress_tile refused", unbuilt_tile_encoding(info.encoding)));
         case TILE_ENCODING_IRIS: throw std::runtime_error
             ("compress_tile refused TILE_ENCODING_IRIS: the licensed codec is loaded at run time by its licensees (D5)");
-    } throw std::runtime_error("compress_tile refused tile encoding " + std::to_string(int(info.encoding)) + ", which IFE does not define");
+        // RTM Decode_13: encodings Iris-Slide does not read, refused below as an undeclared value
+        // is; the two cases leave when the Iris-Headers pin moves past Aptix-Bio/Iris-Headers#20,
+        // which removes them from Iris::Encoding.
+        case TILE_ENCODING_UASTC:
+        case TILE_ENCODING_XUASTC: break;
+    } throw std::runtime_error(unread_encoding_refused("compress_tile refused", info.encoding));
 }
 Buffer Context_t::decompress_tile(const DecompressTileInfo &info) const
 {
@@ -618,12 +620,14 @@ Buffer Context_t::decompress_tile(const DecompressTileInfo &info) const
                                          info.desiredFormat,
                                          info.plane,
                                          info.length);
-        case TILE_ENCODING_UASTC:
-        case TILE_ENCODING_XUASTC: throw std::runtime_error
-            (unbuilt_tiles_refused("decompress_tile refused", unbuilt_tile_encoding(info.encoding)));
         case TILE_ENCODING_IRIS: throw std::runtime_error
             ("decompress_tile refused TILE_ENCODING_IRIS: the licensed codec is loaded at run time by its licensees (D5)");
-    } throw std::runtime_error("decompress_tile refused tile encoding " + std::to_string(int(info.encoding)) + ", which IFE does not define");
+        // RTM Decode_13: encodings Iris-Slide does not read, refused below as an undeclared value
+        // is; the two cases leave when the Iris-Headers pin moves past Aptix-Bio/Iris-Headers#20,
+        // which removes them from Iris::Encoding.
+        case TILE_ENCODING_UASTC:
+        case TILE_ENCODING_XUASTC: break;
+    } throw std::runtime_error(unread_encoding_refused("decompress_tile refused", info.encoding));
 }
 Buffer Context_t::compress_image(const CompressImageInfo &info) const
 {

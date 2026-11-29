@@ -146,30 +146,18 @@ inline py::array_t<uint8_t> _read_associated_image (const Slide& __sl, const std
 }
 inline std::string PRINT_ENCODING (Encoding encoding)
 {
-    std::stringstream descr;
-    descr << "Slide Tile Encoding: ";
     switch (encoding) {
-        case TILE_ENCODING_UNDEFINED:
-            descr << "Undefined encoding";
-            break;
-        case TILE_ENCODING_IRIS:
-            descr << "Iris Slide Encoded";
-            break;
-        case TILE_ENCODING_JPEG:
-            descr << "Jpeg Encoded";
-            break;
-        case TILE_ENCODING_AV1:
-            descr << "AV1 Encoded";
-            break;
+        case TILE_ENCODING_UNDEFINED:   return "Slide Tile Encoding: Undefined encoding\n";
+        case TILE_ENCODING_IRIS:        return "Slide Tile Encoding: Iris Slide Encoded\n";
+        case TILE_ENCODING_JPEG:        return "Slide Tile Encoding: Jpeg Encoded\n";
+        case TILE_ENCODING_AV1:         return "Slide Tile Encoding: AV1 Encoded\n";
+        // Encodings Iris Slide does not read, described below by value as an undeclared value is;
+        // the two cases leave when the Iris-Headers pin moves past Aptix-Bio/Iris-Headers#20,
+        // which removes them from Encoding.
         case TILE_ENCODING_UASTC:
-            descr << "UASTC Encoded (not transcoded by Iris Slide)";
-            break;
-        case TILE_ENCODING_XUASTC:
-            descr << "XUASTC Encoded (not transcoded by Iris Slide)";
-            break;
+        case TILE_ENCODING_XUASTC:      break;
     }
-    descr << "\n";
-    return descr.str();
+    return "Slide Tile Encoding: tile encoding " + std::to_string(int(encoding)) + ", which Iris Slide does not read\n";
 }
 inline std::string PRINT_METADATA_TYPE (MetadataType type)
 {
@@ -282,8 +270,6 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .value("TILE_ENCODING_UNDEFINED",   TILE_ENCODING_UNDEFINED)
         .value("TILE_ENCODING_JPEG",        TILE_ENCODING_JPEG)
         .value("TILE_ENCODING_AV1",         TILE_ENCODING_AV1)
-        .value("TILE_ENCODING_UASTC",       TILE_ENCODING_UASTC)
-        .value("TILE_ENCODING_XUASTC",      TILE_ENCODING_XUASTC)
         .value("TILE_ENCODING_IRIS",        TILE_ENCODING_IRIS)
         .value("TILE_ENCODING_DEFAULT",     TILE_ENCODING_DEFAULT)
         .def("__repr__",                    &PRINT_ENCODING);

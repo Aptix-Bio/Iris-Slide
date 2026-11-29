@@ -29,8 +29,8 @@ struct EncodingName {
     std::string_view name;
     Encoding         encoding;
 };
-/// Every tile encoding the encoder writes; adding one (UASTC, XUASTC) is a row here and a case in
-/// the encoder's compress_tile.
+/// Every tile encoding the encoder writes; adding one is a row here and a case in the encoder's
+/// compress_tile.
 constexpr std::array<EncodingName, 2> ENCODING_NAMES {{
     {"jpeg", TILE_ENCODING_JPEG},
     {"av1",  TILE_ENCODING_AV1},    // D22, Av1TileEncode_27

@@ -1,7 +1,9 @@
 // What the encoder's tests share (EncoderRewrite_24, Av1TileEncode_27): a scratch folder removed
-// with everything in it, and the wait for an encode to leave ACTIVE.
+// with everything in it, the wait for an encode to leave ACTIVE, and the tile encodings
+// Iris-Slide does not read (BlockReadsRemoved_31.2).
 #ifndef IrisSlideTestEncoderSupport_hpp
 #define IrisSlideTestEncoderSupport_hpp
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -15,6 +17,23 @@
 #include "IrisSlideCore.hpp"
 
 namespace encoder_test {
+// RTM Decode_13
+/// Tile encodings Iris-Slide does not read, each its raw value through a named constant, so a test
+/// of their refusal compiles whether or not Iris::Encoding names the value: 4 and 5 held IFE's two
+/// GPU block encodings, which leave IFE by the decision of 2026-11-28 that no file stores one, and
+/// all three are undefined in IFE's tile_encodings, as every value it does not list is (decided
+/// 2026-11-29), an invalid encoding.
+constexpr auto FORMER_BLOCK_ENCODING_4 = static_cast<IrisSlide::Encoding>(4);
+constexpr auto FORMER_BLOCK_ENCODING_5 = static_cast<IrisSlide::Encoding>(5);
+constexpr auto UNDEFINED_ENCODING_6    = static_cast<IrisSlide::Encoding>(6);
+constexpr std::array<IrisSlide::Encoding, 3> UNREAD_ENCODINGS {FORMER_BLOCK_ENCODING_4, FORMER_BLOCK_ENCODING_5,
+                                                               UNDEFINED_ENCODING_6};
+/// How a refusal names @p encoding, an encoding Iris-Slide does not read: by its value.
+inline std::string unread_encoding_name(IrisSlide::Encoding encoding)
+{
+    return "tile encoding " + std::to_string(static_cast<int>(encoding));
+}
+
 /// The PSNR a peak of 255 gives at @p squared_error summed over @p samples, and IDENTICAL_DB when
 /// they are equal, so the tests that compare decoded pixels share one formula (DecodeGoldens_30).
 constexpr double IDENTICAL_DB = 99.0;
