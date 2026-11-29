@@ -21,12 +21,13 @@ namespace encoder_test {
 /// Tile encodings Iris-Slide does not read, each its raw value through a named constant, so a test
 /// of their refusal compiles whether or not Iris::Encoding names the value: 4 and 5 held IFE's two
 /// GPU block encodings, which leave IFE by the decision of 2026-11-28 that no file stores one, and
-/// 6 is a value IFE has not assigned (its tile_encodings, read 2026-11-29).
+/// all three are undefined in IFE's tile_encodings, as every value it does not list is (decided
+/// 2026-11-29), an invalid encoding.
 constexpr auto FORMER_BLOCK_ENCODING_4 = static_cast<IrisSlide::Encoding>(4);
 constexpr auto FORMER_BLOCK_ENCODING_5 = static_cast<IrisSlide::Encoding>(5);
-constexpr auto UNASSIGNED_ENCODING_6   = static_cast<IrisSlide::Encoding>(6);
+constexpr auto UNDEFINED_ENCODING_6    = static_cast<IrisSlide::Encoding>(6);
 constexpr std::array<IrisSlide::Encoding, 3> UNREAD_ENCODINGS {FORMER_BLOCK_ENCODING_4, FORMER_BLOCK_ENCODING_5,
-                                                               UNASSIGNED_ENCODING_6};
+                                                               UNDEFINED_ENCODING_6};
 /// How a refusal names @p encoding, an encoding Iris-Slide does not read: by its value.
 inline std::string unread_encoding_name(IrisSlide::Encoding encoding)
 {
