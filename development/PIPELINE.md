@@ -56,6 +56,10 @@ flowchart LR
    uncommitted changes are written into the port, so a package built from
    other source is never restored for it. Iris-Headers' downstream cell builds
    Iris-Slide this way.
+   One exception, D31: a parent CMake project that has made Iris-Headers and IFE from
+   source, and defines `irisheaders_SOURCE_DIR` and their targets before it adds
+   Iris-Slide, has its own copies used in place of these ports, pinned by the parent;
+   `parent_build_names_its_target` checks the refusal when a target is missing.
 5. **Prebuilt over built.** Every package is static and release-only (`triplets/`). On Windows,
    aom is compiled by Visual Studio's clang-cl and every other package by MSVC, since MSVC 19.44
    (Visual Studio 2022 17.14) miscompiles libaom's inter-frame mode search into an aligned SSE
@@ -231,3 +235,7 @@ later build folder. vcpkg needs `pkg-config` on macOS and Linux (Homebrew's
 `cmake --workflow --preset wasm` in `javascript/`, which also fetches the
 Emscripten SDK. `-DIRIS_SYSTEM_DEPENDENCIES=ON` skips vcpkg and finds the same
 packages installed on the system.
+Added to a parent project as a subdirectory after that project has made
+Iris-Headers and IFE (rule 4's exception, D31), Iris-Slide takes the parent's
+`Iris::IrisHeaders` and `IrisFileExtensionStatic` and still finds its third-party
+libraries through vcpkg.json.
