@@ -1,13 +1,13 @@
 # VcpkgCaching_2 (FirstPartyPorts_2.7; RTM Build_01): Iris-Headers at a commit, verified by the
-# archive's SHA-512, in place of FetchContent at the tip of a branch. The commit is main's merge of
-# Aptix-Bio/Iris-Headers#20, which removes TILE_ENCODING_UASTC and TILE_ENCODING_XUASTC from
-# Iris::Encoding (BlockEnumCases_31.3; PortsPinMain_17.6).
+# archive's SHA-512, in place of FetchContent at the tip of a branch. The commit is the head of
+# Aptix-Bio/Iris-Headers#23 (Result::where an Iris::Location, ResultLocation_12.7), the paired
+# branch's commit until it merges, then main's merge (development/PIPELINE.md, rule 4).
 set(VCPKG_BUILD_TYPE release)   # headers and sources only: nothing is compiled here
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO Aptix-Bio/Iris-Headers
-    REF 1cb43f4780a79399f0837c17f1752832e975033c
-    SHA512 95adef20fa8a9c5982124988add17ae17c8c04b9e333a92e9e3d7a5cbb942448af1f57d7259787efd728f9c9d1cf0334d757118ecccbc4a877862345b965be48
+    REF c465bba631c4260e3a80eef17970e9e7d6758271
+    SHA512 3ec10384d9ce6d964af79fede03e78ee9409498e55f1944e521a65789bd4a571eaf06be576c523ff0041810f9c5379c1e48c597ceb7cfb5c5c3671529d3fdaae
     HEAD_REF main
 )
 vcpkg_cmake_configure(SOURCE_PATH "${SOURCE_PATH}" OPTIONS -DIRIS_HEADERS_CHECK_STANDALONE=OFF)
