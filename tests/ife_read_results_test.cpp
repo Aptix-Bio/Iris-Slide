@@ -12,6 +12,7 @@
 #include <iterator>
 #include <random>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -160,5 +161,19 @@ TEST_CASE("An IFE failure thrown inside Iris-Slide keeps IFE's domain, code and 
         CHECK(is_ife_failure(result, Iris::File::FileError::NOT_MAPPED));
         CHECK_THAT(result.message, ContainsSubstring(missing));
         CHECK_THAT(thrown.what(), ContainsSubstring(missing));
+        // ResultLocation_12.7: the rethrown failure keeps the place IFE recorded.
+        CHECK(result.where.line == opened.where.line);
+        CHECK(std::string_view(result.where.file) == std::string_view(opened.where.file));
     }
+}
+
+TEST_CASE("A codec failure records the file and line of its caller", "[Api_06]")
+{
+    // ResultLocation_12.7, decided 2026-11-30: codec_failure's default place is
+    // Iris::Location::here(), filled at the call, so it names this file and this
+    // line instead of the header that declares codec_failure.
+    const auto line = static_cast<std::uint32_t>(__LINE__ + 1);
+    const Iris::Result failed = IrisSlide::codec_failure(IrisSlide::SlideError::TILE_UNREADABLE, "layer 0, tile 0");
+    CHECK(failed.where.line == line);
+    CHECK(std::string_view(failed.where.file).ends_with("ife_read_results_test.cpp"));
 }

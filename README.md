@@ -22,9 +22,12 @@ This repository provides extremely fast slide access through a simple API. Avail
 > **This tool is in Beta**: There may be minor bugs present (some major) with edge conditions. If you notice them, please [open an issue](https://github.com/Aptix-Bio/Iris-Slide/issues) and we will address them as soon as we are able.
 
 # Example Slides
-The following example WSI files are publically available from AWS S3:
-* [cervix_2x_jpeg.iris (jpeg encoded at 2x downsampling)](https://irisdigitalpathology.s3.us-east-2.amazonaws.com/example-slides/cervix_2x_jpeg.iris)
-* [cervix_4x_jpeg.iris (jpeg encoded at 4x downsampling)](https://irisdigitalpathology.s3.us-east-2.amazonaws.com/example-slides/cervix_4x_jpeg.iris)
+The following Iris slides are publicly available at [examples.iris.aptix.bio/test-slides](https://examples.iris.aptix.bio/test-slides/SHA256SUMS), each listed with its SHA-256 in [SHA256SUMS](https://examples.iris.aptix.bio/test-slides/SHA256SUMS):
+* [htj2k_rpcl.jpeg.iris](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg.iris) (158 MB): JPEG tiles
+* [htj2k_rpcl.av1.iris](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.av1.iris) (137 MB): AV1 tiles
+* [htj2k_rpcl_z5.av1.iris](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl_z5.av1.iris) (179 MB): AV1 tiles in a five-plane Z-stack, emulated from the same slide by blurring each plane by its distance from focus
+
+All three are encoded by Iris Slide from one H&E whole-slide image of rhabdomyosarcoma, *DICOM converted whole slide hematoxylin and eosin images of rhabdomyosarcoma from Children's Oncology Group trials* (Clunie et al., NCI Imaging Data Commons collection RMS-Mutation-Prediction, [doi:10.5281/zenodo.8225131](https://doi.org/10.5281/zenodo.8225131)), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: re-encoded from the DICOM source's HTJ2K tiles into Iris files, and the Z-stack's planes emulated.
 
 # Encoding Slide Files
 
@@ -221,14 +224,17 @@ stream, got = slide.get_tile(layer=0, tile=0)
 ```javascript
 import createModule from 'https://cdn.jsdelivr.net/npm/iris-slide@latest/iris-slide.js';
 
+// A hosted example slide (Example Slides, above); its bucket allows cross-origin range reads.
+const url = 'https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg.iris';
+
 (async () => {
   const irisSlide = await createModule();
-  const validationResult = await irisSlide.validateFileStructure('https://example.com/slide.iris');
+  const validationResult = await irisSlide.validateFileStructure(url);
   if (validationResult.severity === irisSlide.Severity.FAILURE) {
     throw new Error(`Validation failed: ${validationResult.message}`);
   }
 
-  const slide = await irisSlide.openIrisSlide('https://example.com/slide.iris');
+  const slide = await irisSlide.openIrisSlide(url);
   const info = slide.getSlideInfo();
 })();
 ```

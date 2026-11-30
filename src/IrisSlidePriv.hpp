@@ -32,15 +32,15 @@
 #include "IrisSlide.hpp"
 
 #include <cstdint>
-#include <source_location>
 #include <stdexcept>
 #include <string>
 #include <utility>
 namespace IrisSlide {
+// RTM Api_06
 /// Every failure the codec reports: its own domain and code, the message
-/// naming the offending value, and the caller's location.
+/// naming the offending value, and the caller's file and line (an Iris::Location).
 inline Iris::Result codec_failure (SlideError code, std::string message,
-                                   std::source_location where = std::source_location::current()) noexcept
+                                   Iris::Location where = Iris::Location::here()) noexcept
 {
     return Iris::Result::failure(Iris::Domain::IRIS_SLIDE, code, std::move(message), where);
 }
@@ -96,7 +96,7 @@ public:
 private:
     Iris::Domain         _domain;
     std::uint32_t        _code;
-    std::source_location _where;
+    Iris::Location       _where;
 };
 /// IFE's read calls return a Result and never throw (IFE R-8, D30). Inside this library a failure
 /// is thrown on as a ResultFailure, and the public function's boundary returns it.
