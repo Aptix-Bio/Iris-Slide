@@ -224,14 +224,17 @@ stream, got = slide.get_tile(layer=0, tile=0)
 ```javascript
 import createModule from 'https://cdn.jsdelivr.net/npm/iris-slide@latest/iris-slide.js';
 
+// A hosted example slide (Example Slides, above); its bucket allows cross-origin range reads.
+const url = 'https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg.iris';
+
 (async () => {
   const irisSlide = await createModule();
-  const validationResult = await irisSlide.validateFileStructure('https://example.com/slide.iris');
+  const validationResult = await irisSlide.validateFileStructure(url);
   if (validationResult.severity === irisSlide.Severity.FAILURE) {
     throw new Error(`Validation failed: ${validationResult.message}`);
   }
 
-  const slide = await irisSlide.openIrisSlide('https://example.com/slide.iris');
+  const slide = await irisSlide.openIrisSlide(url);
   const info = slide.getSlideInfo();
 })();
 ```
