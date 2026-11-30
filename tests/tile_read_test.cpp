@@ -326,6 +326,13 @@ TEST_CASE("A tile that cannot be got fails as read_tile does and leaves the info
     REQUIRE(too_long.failed());
     CHECK_THAT(too_long.message, ContainsSubstring(std::to_string(HUGE_LENGTH)));
     CHECK(got.global_index == MARK);
+    // A JPEG tile whose frame claims several focal planes, which one JPEG stream cannot carry.
+    const encoder_test::ScratchFolder framed_folder;
+    const auto framed = open(write_slide(framed_folder.path, Iris::TILE_ENCODING_JPEG, HALF_LENGTH, grey_jpeg(HALF_LENGTH), STACK));
+    const Iris::Result several = IrisSlide::get_tile({.slide = framed}, got);
+    REQUIRE(several.failed());
+    CHECK_THAT(several.message, ContainsSubstring("3 focal planes") && ContainsSubstring("one stream is one plane"));
+    CHECK(got.global_index == MARK);
 }
 
 TEST_CASE("Tiles read from several threads at once give what one thread reads", "[Api_04]")
