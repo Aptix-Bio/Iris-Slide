@@ -80,6 +80,18 @@ inline std::pair<py::array_t<uint8_t>, TileReadInfo> _read_tile (const Slide& sl
     raise_if_failed(read);
     return {array, info};
 }
+// RTM Api_07
+/// The tile's stream as the file stores it, as bytes, and what get_tile says of it; a tile that is
+/// not encoded gives empty bytes. The bytes are a copy and the info's weak stream is dropped, since a
+/// Python object can outlive the slide's mapping the stream lies in.
+inline std::pair<py::bytes, TileGetInfo> _get_tile (const Slide& slide, unsigned layer, unsigned tile)
+{
+    TileGetInfo info;
+    raise_if_failed(get_tile({.slide = slide, .layer = layer, .tile = tile}, info));
+    const py::bytes stream = info.stream ? py::bytes(static_cast<const char*>(info.stream->data()), info.bytes) : py::bytes();
+    info.stream = nullptr;
+    return {stream, info};
+}
 inline py::array_t<uint8_t> _read_slide_tile (const Slide& __sl, const unsigned __li, const unsigned __ti)
 {
     return _read_tile(__sl, __li, __ti, std::nullopt).first;
@@ -339,6 +351,15 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .def_readonly("global_index",       &TileReadInfo::global_index, "The global tile index")
         .doc() = "What a read of one tile wrote";
 
+    py::class_<TileGetInfo>                                 (m, "TileGetInfo")
+        .def_readonly("length",             &TileGetInfo::length,        "The tile length: pixels across and down")
+        .def_readonly("bytes",              &TileGetInfo::bytes,         "The stream's length in bytes; 0 for a tile that is not encoded")
+        .def_readonly("encoding",           &TileGetInfo::encoding,      "The tile byte-stream's encoding")
+        .def_readonly("z_planes",           &TileGetInfo::z_planes,      "The focal planes the stream carries; 0 for a tile that is not encoded")
+        .def_readonly("scale",              &TileGetInfo::scale,         "The layer's SCALE as the file records it")
+        .def_readonly("global_index",       &TileGetInfo::global_index,  "The global tile index")
+        .doc() = "What get_tile says of a tile, beside its stream";
+
     py::class_<IrisSlide::Context_t,  IrisSlide::Context> (m, "Context")
         .doc() = "Iris Slide Context helper class used for access to GPU encoding and decoding methods. Use of a context is most beneficial when encoding or decoding multiple files as it can optimize and orchistrate an encoding queue.";
     
@@ -356,6 +377,10 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
              py::arg("layer") = 0,
              py::arg("tile") = 0,
              py::arg("z_plane") = py::none())
+        .def("get_tile",                    &_get_tile,
+             "The tile's stream as the file stores it, still encoded, as bytes (a copy), and what get_tile says of it (TileGetInfo); a Z-stacked tile's focal planes are all in its one stream. A tile that is not encoded gives empty bytes and z_planes 0. Raises RuntimeError when the tile cannot be got.",
+             py::arg("layer") = 0,
+             py::arg("tile") = 0)
         .def("get_tile_read_info",          &_get_tile_read_info,
              "What read_tile would write, with nothing decoded",
              py::arg("layer") = 0,

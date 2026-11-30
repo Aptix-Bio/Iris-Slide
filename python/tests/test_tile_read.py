@@ -1,5 +1,6 @@
-# RTM Api_04, Bindings_01
-"""Iris.Slide's tile reads (TileRead_12.6, decided 2026-11-28), against the installed module.
+# RTM Api_04, Api_07, Bindings_01
+"""Iris.Slide's tile reads (TileRead_12.6, decided 2026-11-28) and get_tile (GetTileBindings_34.2,
+decided 2026-11-29), against the installed module.
 
 The slides are the hosted decode goldens, which the Python build's python_goldens_fetch test fetches
 and names in IRIS_SLIDE_GOLDENS; a run without them fails naming the variable. Each full-resolution
@@ -86,6 +87,24 @@ class TileReadTest(unittest.TestCase):
         for thread in threads:
             thread.join()
         self.assertEqual(differ, [0, 0, 0, 0])
+
+    # RTM Api_07
+    def test_a_tile_is_got_as_the_file_stores_it(self) -> None:
+        for name, planes in (("iris/grid_8x8.jpeg.iris", 1), ("iris/grid_8x8_z5.av1.iris", STACK)):
+            with self.subTest(slide=name):
+                slide = self.open(name)
+                stream, info = slide.get_tile(TOP_LAYER, 5)
+                self.assertIsInstance(stream, bytes)
+                self.assertEqual(len(stream), info.bytes)
+                self.assertNotEqual(info.bytes, LENGTH * LENGTH * RGBA)   # still encoded
+                read = slide.get_tile_read_info(TOP_LAYER, 5)
+                self.assertEqual((info.length, info.encoding, info.z_planes, info.scale, info.global_index),
+                                 (read.length, read.encoding, read.z_planes, read.scale, read.global_index))
+                self.assertEqual(info.z_planes, planes)
+        jpeg, _ = self.open("iris/grid_8x8.jpeg.iris").get_tile(TOP_LAYER, 0)
+        self.assertEqual(jpeg[:2], b"\xff\xd8")   # a JPEG stream's start-of-image marker
+        with self.assertRaisesRegex(RuntimeError, "layer 9"):
+            self.open("iris/grid_8x8.jpeg.iris").get_tile(9, 0)
 
     def test_channels_are_red_green_blue_at_the_tile_length(self) -> None:
         slide = self.open("iris/grid_8x8.jpeg.iris")

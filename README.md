@@ -197,6 +197,10 @@ get_slide_info(slide, info);
 Iris::Buffer pixels;   // empty: the call makes the buffer
 TileReadInfo read;     // what it wrote: tile length, focal plane, layer scale, ...
 Iris::Result result = read_tile({.slide = slide, .layer = 0, .tile = 0}, pixels, read);
+
+// Or get a tile as the file stores it, still encoded, with nothing copied: read_* decodes, get_* does not
+TileGetInfo got;       // the stream, weak and read-only, valid while the slide is open; its bytes, encoding, ...
+result = get_tile({.slide = slide, .layer = 0, .tile = 0}, got);
 ```
 
 **Python:**
@@ -208,6 +212,9 @@ result, info = slide.get_info()
 
 # Read tiles
 tile_data = slide.read_slide_tile(layer=0, tile=0)
+
+# Or get a tile's stream as the file stores it, still encoded (bytes, a copy)
+stream, got = slide.get_tile(layer=0, tile=0)
 ```
 
 **JavaScript:**

@@ -1,7 +1,8 @@
-// RTM Testing_05
+// RTM Testing_05, Api_07
 // DecodeGoldens_30: the hosted decode goldens (tests/decode_goldens.cmake) read on every cell. Each
 // tile of each golden slide is read through Iris-Slide's own read path (read_slide_tile, RGB; a
-// Z-stack's shown plane), an AV1 tile's every frame by dav1d too, and each layer's decode is hashed.
+// Z-stack's shown plane), an AV1 tile's every frame by dav1d too, and each layer's decode is hashed;
+// each layer's first tile is also got still encoded (get_tile, GetTile_34.1) and equals IFE's stream.
 //
 // Every decode is hashed and compared with its pin (tests/decode_goldens_pins.cmake,
 // DECODE_GOLDEN_PIXELS), one value for every cell: the sources' pixels as their DICOM source reads
@@ -396,6 +397,15 @@ void check_slide(const Golden& golden)
     for (std::size_t layer = 0; layer < golden.layers; ++layer) {
         REQUIRE(table.planes[layer] == golden.planes);
         check_layer(golden, slide, parser, table, layer);
+        // RTM Api_07: the layer's first tile is got as IFE hands it out, still encoded.
+        IrisSlide::TileGetInfo got;
+        REQUIRE(IrisSlide::get_tile({.slide = slide, .layer = std::uint32_t(layer)}, got).succeeded());
+        std::span<const Iris::File::BYTE> stream;
+        REQUIRE(parser.tile(std::uint32_t(layer), 0, stream).succeeded());
+        REQUIRE(got.stream);
+        REQUIRE(got.bytes == stream.size());
+        CHECK(std::equal(stream.begin(), stream.end(), static_cast<const Iris::File::BYTE*>(got.stream->data())));
+        CHECK(got.z_planes == golden.planes);
     }
 }
 
