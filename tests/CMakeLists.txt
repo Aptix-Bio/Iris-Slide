@@ -92,6 +92,14 @@ if (IRIS_BUILD_ENCODER)
     set(IRIS_SLIDE_PLATFORM "${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}-${CMAKE_CXX_COMPILER_ID}")
     target_compile_definitions(IrisSlideTests PRIVATE IRIS_SLIDE_PLATFORM="${IRIS_SLIDE_PLATFORM}")
     target_include_directories(IrisSlideTests PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+    # RTM Build_09
+    # ParentBuild_34.4: a parent project that defines irisheaders_SOURCE_DIR and makes IFE's
+    # target, but not Iris-Headers', has its configure refused, naming the target it lacks.
+    add_test(NAME parent_build_names_its_target
+             COMMAND ${CMAKE_COMMAND} -S ${CMAKE_CURRENT_SOURCE_DIR}/parent_build -B ${CMAKE_CURRENT_BINARY_DIR}/parent_build
+                     -DIRIS_SLIDE_SOURCE=${PROJECT_SOURCE_DIR})
+    set_tests_properties(parent_build_names_its_target PROPERTIES
+        PASS_REGULAR_EXPRESSION "Iris-Slide needs the target Iris::IrisHeaders" LABELS Build_09)
     add_test(NAME decode_goldens_fetch
              COMMAND ${CMAKE_COMMAND} -DDEST=${IRIS_SLIDE_GOLDENS} -P ${PROJECT_SOURCE_DIR}/scripts/fetch_decode_goldens.cmake)
     set_tests_properties(decode_goldens_fetch PROPERTIES FIXTURES_SETUP decode_goldens)

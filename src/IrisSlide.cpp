@@ -129,6 +129,12 @@ Result read_tile(const TileReadDesc& desc, Buffer& pixels, TileReadInfo& info) n
         slide.read_tile(desc, info, pixels);
     });
 }
+// RTM Api_07
+Result get_tile(const TileReadDesc& desc, TileGetInfo& info) noexcept
+{
+    // Assigned only once the slide's call returns, so a failure leaves @p info unchanged.
+    return tile_boundary(desc, [&desc, &info](const Slide_t& slide) { info = slide.get_tile(desc); });
+}
 Result get_associated_image_info(const Slide &slide, AssociatedImageInfo &info) noexcept
 {
     try {
@@ -219,11 +225,23 @@ const Iris::File::Abstraction::File& Slide_t::abstraction() const
 {
     return *_abstraction;
 }
-Buffer Slide_t::get_slide_tile_entry(uint32_t layer, uint32_t tile_indx) const
+// RTM Api_07
+TileGetInfo Slide_t::get_tile(const TileReadDesc& desc) const
 {
-    std::span<const Iris::BYTE> stream;
-    throw_if_failed(_parser.tile(layer, tile_indx, stream));
-    return Iris::Copy_strong_buffer_from_data(stream.data(), stream.size());
+    // The tile's own checks, as read_tile makes them: the info of the default pixel layout and the
+    // shown plane, which every tile accepts, since nothing here is decoded (D30).
+    const TileReadInfo read = tile_read_info({.slide = desc.slide, .layer = desc.layer, .tile = desc.tile});
+    std::span<const Iris::BYTE> stream;   // in the parser's mapping, which this slide holds open
+    throw_if_failed(_parser.tile(desc.layer, desc.tile, stream));
+    return {
+        .stream         = stream.empty() ? nullptr : Iris::Wrap_weak_buffer_fom_data(stream.data(), stream.size()),
+        .length         = read.length,
+        .bytes          = stream.size(),
+        .encoding       = read.encoding,
+        .z_planes       = read.z_planes,
+        .scale          = read.scale,
+        .global_index   = read.global_index,
+    };
 }
 // RTM Api_04, Decode_08
 TileReadInfo Slide_t::tile_read_info(const TileReadDesc& desc) const

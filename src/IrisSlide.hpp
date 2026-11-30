@@ -28,8 +28,8 @@ public:
     const Iris::File::Parser& get_slide_parser  () const;
     // Return the slide's lifted structure (the parser's cached lift)
     const Iris::File::Abstraction::File& abstraction          () const;
-    // Get the compressed slide tile entry
-    Buffer              get_slide_tile_entry    (uint32_t layer, uint32_t tile_indx) const;
+    // The tile's stream as the file stores it, weak over the mapping, with its info (RTM Api_07)
+    TileGetInfo         get_tile                (const TileReadDesc&) const;
     // What a read of the tile writes, nothing decoded (RTM Api_04)
     TileReadInfo        tile_read_info          (const TileReadDesc&) const;
     // Decode the tile into pixels, the caller's buffer or a new one, as info (tile_read_info's) says

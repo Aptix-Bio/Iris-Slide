@@ -8,7 +8,7 @@ import numpy.typing
 import typing
 from .iris_core import Format, Result, Version, Extent
 
-__all__ = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'Context', 'Encoding', 'Metadata', 'MetadataType', 'Slide', 'SlideInfo', 'TileReadInfo', 'get_codec_version', 'open_slide', 'validate_slide_path']
+__all__ = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'Context', 'Encoding', 'Metadata', 'MetadataType', 'Slide', 'SlideInfo', 'TileGetInfo', 'TileReadInfo', 'get_codec_version', 'open_slide', 'validate_slide_path']
 class AssociatedImageEncoding:
     """
     Members:
@@ -228,6 +228,10 @@ class Slide:
         """
     def get_info(self) -> tuple[Result, SlideInfo]:
         ...
+    def get_tile(self, layer: int = 0, tile: int = 0) -> tuple[bytes, TileGetInfo]:
+        """
+        The tile's stream as the file stores it, still encoded, as bytes (a copy), and what get_tile says of it (TileGetInfo); a Z-stacked tile's focal planes are all in its one stream. A tile that is not encoded gives empty bytes and z_planes 0. Raises RuntimeError when the tile cannot be got.
+        """
     def get_tile_read_info(self, layer: int = 0, tile: int = 0, z_plane: int | None = None) -> TileReadInfo:
         """
         What read_tile would write, with nothing decoded
@@ -265,6 +269,40 @@ class SlideInfo:
     @property
     def metadata(self) -> Metadata:
         ...
+class TileGetInfo:
+    """
+    What get_tile says of a tile, beside its stream
+    """
+    @property
+    def bytes(self) -> int:
+        """
+        The stream's length in bytes; 0 for a tile that is not encoded
+        """
+    @property
+    def encoding(self) -> Encoding:
+        """
+        The tile byte-stream's encoding
+        """
+    @property
+    def global_index(self) -> int:
+        """
+        The global tile index
+        """
+    @property
+    def length(self) -> int:
+        """
+        The tile length: pixels across and down
+        """
+    @property
+    def scale(self) -> float:
+        """
+        The layer's SCALE as the file records it
+        """
+    @property
+    def z_planes(self) -> int:
+        """
+        The focal planes the stream carries; 0 for a tile that is not encoded
+        """
 class TileReadInfo:
     """
     What a read of one tile wrote

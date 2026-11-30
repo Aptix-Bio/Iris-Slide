@@ -86,9 +86,23 @@ include(GNUInstallDirs)
 # Iris-Headers and Iris-File-Extension (ports/, each pinned by commit and SHA-512). Iris-Slide
 # compiles some of Iris-Headers' sources and private headers into its own binaries; the port
 # installs them beside its config (ports/iris-headers).
-find_package(IrisHeaders CONFIG REQUIRED)
-find_package(IrisFileExtension CONFIG REQUIRED)
-set(irisheaders_SOURCE_DIR "${IrisHeaders_DIR}/source")
+# RTM Build_09
+# A parent project that builds Iris-Headers and IFE from their sources (ParentBuild_34.4) defines
+# irisheaders_SOURCE_DIR and the targets Iris::IrisHeaders and IrisFileExtensionStatic before it
+# adds this directory, as IFE accepts a parent's Iris-Headers (its CMakeLists.txt): one copy of each
+# then reaches that build, where a second, from these ports, could differ from the parent's.
+if(NOT DEFINED irisheaders_SOURCE_DIR)
+    find_package(IrisHeaders CONFIG REQUIRED)
+    set(irisheaders_SOURCE_DIR "${IrisHeaders_DIR}/source")
+endif()
+if(NOT TARGET IrisFileExtensionStatic)
+    find_package(IrisFileExtension CONFIG REQUIRED)
+endif()
+foreach(target IN ITEMS Iris::IrisHeaders IrisFileExtensionStatic)
+    if(NOT TARGET ${target})
+        message(FATAL_ERROR "Iris-Slide needs the target ${target}: from its vcpkg port, or defined by the parent project that sets irisheaders_SOURCE_DIR")
+    endif()
+endforeach()
 
 # Threading
 set(THREADS_PREFER_PTHREAD_FLAG ON)
@@ -236,6 +250,13 @@ if (IRIS_BUILD_STATIC)
         IrisSlideStatic
         PRIVATE ${IrisSlideDependencies} IrisFileExtensionStatic
     )
+    # RTM Build_09
+    # A parent project that builds this directory (ParentBuild_34.4) links the static library and
+    # includes its public headers from the source tree: include/ and the Iris-Headers they name
+    # (IrisSlideCore.hpp). An installed package gives the same through its config, so neither
+    # reaches the exported target.
+    target_include_directories(IrisSlideStatic INTERFACE $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>)
+    target_link_libraries(IrisSlideStatic INTERFACE $<BUILD_INTERFACE:Iris::IrisHeaders>)
     set(IrisSlideTargets ${IrisSlideTargets} IrisSlideStatic)
 endif(IRIS_BUILD_STATIC)
 
