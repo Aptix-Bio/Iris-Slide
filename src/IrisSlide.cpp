@@ -210,18 +210,12 @@ Version Slide_t::get_slide_codec_version() const
 SlideInfo Slide_t::get_slide_info() const
 {
     const auto& file = *_abstraction;
-    SlideInfo info {
+    return SlideInfo {
         .format         = file.tileTable.format,
         .encoding       = file.tileTable.encoding,
         .extent         = file.tileTable.extent,
         .metadata       = file.metadata,
     };
-    // RTM Identity_04 (ClinicalStreamAppend_6.9): where the clinical stream lies and which parser
-    // it needs, as IFE lifts them, until IFE fills them into the Metadata it lifts (ClinicalRange_5.3).
-    info.metadata.clinicalOffset   = file.clinicalOffset;
-    info.metadata.clinicalSize     = file.clinicalSize;
-    info.metadata.clinicalEncoding = static_cast<Iris::ClinicalEncoding>(file.clinicalEncoding);
-    return info;
 }
 const Iris::File::Parser& Slide_t::get_slide_parser() const
 {

@@ -30,17 +30,19 @@ constexpr std::string_view HELP =
     "  -e, --encoding NAME   the stream's serialization: fhir-json, hl7-v2 or fastfhir (default fhir-json)\n"
     "  -h, --help            this text\n";
 
-Iris::ClinicalEncoding encoding_of(std::string_view name)
+using Iris::File::constants::ClinicalEncodings;
+
+ClinicalEncodings encoding_of(std::string_view name)
 {
-    if (name == "fhir-json") return Iris::CLINICAL_FHIR_JSON;
-    if (name == "hl7-v2") return Iris::CLINICAL_HL7_V2;
-    if (name == "fastfhir") return Iris::CLINICAL_FASTFHIR;
+    if (name == "fhir-json") return ClinicalEncodings::CLINICAL_FHIR_JSON;
+    if (name == "hl7-v2") return ClinicalEncodings::CLINICAL_HL7_V2;
+    if (name == "fastfhir") return ClinicalEncodings::CLINICAL_FASTFHIR;
     throw std::invalid_argument("encoding \"" + std::string(name) + "\" is not fhir-json, hl7-v2 or fastfhir");
 }
 
 IrisSlide::ClinicalAppendDesc desc_of(int argc, char const* argv[])
 {
-    IrisSlide::ClinicalAppendDesc desc {.encoding = Iris::CLINICAL_FHIR_JSON};
+    IrisSlide::ClinicalAppendDesc desc {.encoding = ClinicalEncodings::CLINICAL_FHIR_JSON};
     std::filesystem::path clinical;
     for (int i = 1; i < argc; ++i) {
         const std::string_view flag = argv[i];

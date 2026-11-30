@@ -65,7 +65,7 @@ HeaderFields header_of(const File::Parser& parser)
 std::vector<File::BYTE> clinical_block(const ClinicalAppendDesc& desc, File::Offset offset)
 {
     const blocks::ClinicalMetadataCreateInfo info {
-        .ENCODING = static_cast<File::constants::ClinicalEncodings>(desc.encoding),
+        .ENCODING = desc.encoding,
         .bytes    = reinterpret_cast<const File::BYTE*>(desc.stream.data()),
         .count    = desc.stream.size()};
     std::vector<File::BYTE> block(blocks::size_of(info));
@@ -116,8 +116,7 @@ void append_clinical_stream(const ClinicalAppendDesc& desc)
     if (desc.stream.empty()) throw std::invalid_argument("the clinical stream is empty");
     if (desc.stream.size() > std::numeric_limits<std::uint32_t>::max())
         throw std::invalid_argument("a " + std::to_string(desc.stream.size()) + "-byte clinical stream is past CLINICAL_METADATA's 32-bit COUNT");
-    const auto encoding = static_cast<File::constants::ClinicalEncodings>(desc.encoding);
-    if (desc.encoding == Iris::CLINICAL_UNDEFINED || File::constants::member_name(encoding).empty())
+    if (desc.encoding == File::constants::ClinicalEncodings::CLINICAL_UNDEFINED || File::constants::member_name(desc.encoding).empty())
         throw std::invalid_argument("clinical encoding " + std::to_string(int(desc.encoding)) + " names no serialization IFE defines");
 
     HeaderFields header;

@@ -511,15 +511,18 @@ TEST_CASE("Attributes IFE cannot hold, or an I2S claim with no version, are refu
 
 // RTM Identity_04
 // ClinicalStreamAppend_6.9 (decided 2026-11-30, Q6): the caller's clinical stream, appended byte
-// for byte to a slide already written, in place, and read back through get_slide_info. The test
-// patient is made up.
+// for byte to a slide already written, in place, and read back through IFE's lifted file, whose
+// clinical_encodings is the one enumeration of it (no copy in Iris-Headers). The test patient is
+// made up.
 namespace {
+using Iris::File::constants::ClinicalEncodings;
+
 constexpr std::string_view TEST_PATIENT =
     R"({"resourceType":"Patient","identifier":[{"type":{"coding":[{"system":"http://terminology.hl7.org/CodeSystem/v2-0203","code":"MR"}]},"value":"MRN-0000001"}],"name":[{"family":"PATIENT","given":["Test"]}]})";
 
 IrisSlide::ClinicalAppendDesc patient_desc(const std::filesystem::path& slide)
 {
-    return {.slide = slide, .encoding = Iris::CLINICAL_FHIR_JSON, .stream = std::string(TEST_PATIENT)};
+    return {.slide = slide, .encoding = ClinicalEncodings::CLINICAL_FHIR_JSON, .stream = std::string(TEST_PATIENT)};
 }
 
 /// The message @p desc's append is refused with, or "(not refused)".
@@ -532,6 +535,16 @@ std::string refusal(const IrisSlide::ClinicalAppendDesc& desc)
     }
     return "(not refused)";
 }
+
+/// What IFE lifts from @p slide: its clinical stream's range and encoding among the rest.
+Iris::File::Abstraction::File lifted(const std::filesystem::path& slide)
+{
+    Iris::File::Parser parser;
+    REQUIRE(Iris::File::create_parser({.filepath = slide}, parser).succeeded());
+    Iris::File::Abstraction::File file;
+    REQUIRE(parser.abstract_file_structure(file).succeeded());
+    return file;
+}
 }  // namespace
 
 TEST_CASE("A clinical stream appended to a slide reads back where it was written, the slide's tiles unchanged", "[Identity_04]")
@@ -541,35 +554,33 @@ TEST_CASE("A clinical stream appended to a slide reads back where it was written
     const auto before = bytes_of(done.file);
     IrisSlide::append_clinical_stream(patient_desc(done.file));
     REQUIRE(IrisSlide::validate_slide({.filePath = done.file.string()}).succeeded());
-    const auto slide = IrisSlide::open_slide({.filePath = done.file.string()});
-    REQUIRE(slide);
-    IrisSlide::SlideInfo info;
-    REQUIRE(IrisSlide::get_slide_info(slide, info).succeeded());
-    CHECK(info.metadata.clinicalEncoding == Iris::CLINICAL_FHIR_JSON);
-    REQUIRE(info.metadata.clinicalSize == TEST_PATIENT.size());
+    const Iris::File::Abstraction::File file = lifted(done.file);
+    CHECK(file.clinicalEncoding == static_cast<std::uint8_t>(ClinicalEncodings::CLINICAL_FHIR_JSON));
+    REQUIRE(file.clinicalSize == TEST_PATIENT.size());
     const auto after = bytes_of(done.file);
-    REQUIRE(info.metadata.clinicalOffset + info.metadata.clinicalSize == after.size());
-    CHECK(std::string(after.begin() + std::ptrdiff_t(info.metadata.clinicalOffset), after.end()) == TEST_PATIENT);
+    REQUIRE(file.clinicalOffset + file.clinicalSize == after.size());
+    CHECK(std::string(after.begin() + std::ptrdiff_t(file.clinicalOffset), after.end()) == TEST_PATIENT);
     // Only the header's size and revision and METADATA's pointer change before the old end: every
     // tile byte is where it was.
     REQUIRE(after.size() > before.size());
     std::size_t changed = 0;
     for (std::size_t i = 0; i < before.size(); ++i) changed += before[i] != after[i];
     CHECK(changed <= 8 + 4 + 8);
-    CHECK(info.metadata.micronsPerPixel == 1.0f);   // 3 layers: 0.25 um/px at the lowest, 4x smaller
-}
-
-TEST_CASE("A slide with no clinical stream reports none", "[Identity_04]")
-{
-    const ScratchFolder folder;
-    const auto done = encode({.width = 600, .height = 600}, folder.path);
     const auto slide = IrisSlide::open_slide({.filePath = done.file.string()});
     REQUIRE(slide);
     IrisSlide::SlideInfo info;
     REQUIRE(IrisSlide::get_slide_info(slide, info).succeeded());
-    CHECK(info.metadata.clinicalSize == 0);
-    CHECK(info.metadata.clinicalEncoding == Iris::CLINICAL_UNDEFINED);
-    CHECK(info.metadata.clinicalOffset == std::numeric_limits<Iris::Offset>::max());
+    CHECK(info.metadata.micronsPerPixel == 1.0f);   // 3 layers: 0.25 um/px at the lowest, 4x smaller
+}
+
+TEST_CASE("A slide with no clinical stream has none", "[Identity_04]")
+{
+    const ScratchFolder folder;
+    const auto done = encode({.width = 600, .height = 600}, folder.path);
+    const Iris::File::Abstraction::File file = lifted(done.file);
+    CHECK(file.clinicalSize == 0);
+    CHECK(file.clinicalEncoding == static_cast<std::uint8_t>(ClinicalEncodings::CLINICAL_UNDEFINED));
+    CHECK(file.clinicalOffset == Iris::File::constants::NULL_OFFSET);
 }
 
 TEST_CASE("An append that cannot be made is refused naming why, and leaves the slide as it was", "[Identity_04]")
@@ -581,10 +592,10 @@ TEST_CASE("An append that cannot be made is refused naming why, and leaves the s
     empty.stream.clear();
     CHECK_THAT(refusal(empty), ContainsSubstring("empty"));
     auto undefined = patient_desc(done.file);
-    undefined.encoding = Iris::CLINICAL_UNDEFINED;
+    undefined.encoding = ClinicalEncodings::CLINICAL_UNDEFINED;
     CHECK_THAT(refusal(undefined), ContainsSubstring("names no serialization"));
     auto unknown = patient_desc(done.file);
-    unknown.encoding = static_cast<Iris::ClinicalEncoding>(9);
+    unknown.encoding = static_cast<ClinicalEncodings>(9);
     CHECK_THAT(refusal(unknown), ContainsSubstring("clinical encoding 9"));
     CHECK_THAT(refusal(patient_desc(folder.path / "absent.iris")), ContainsSubstring("could not be read"));
     CHECK(bytes_of(done.file) == before);
