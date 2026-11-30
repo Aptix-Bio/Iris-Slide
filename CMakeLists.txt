@@ -182,6 +182,7 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideReduce.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideAv1Tiles.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideMemoryPressure.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideClinical.cpp
 )
 set (
     IrisSlideInclude
@@ -274,6 +275,15 @@ if (IRIS_BUILD_ENCODER AND (IRIS_BUILD_SHARED OR IRIS_BUILD_STATIC))
         PRIVATE ${IrisSlideEncoderDependencies}
     )
     set(IrisSlideTargets ${IrisSlideTargets} IrisSlideEncoder)
+    # ClinicalStreamAppend_6.9: a slide's clinical stream appended to a copy of it.
+    add_executable (
+        IrisSlideClinical
+        ${SLIDE_SOURCE_DIR}/IrisSlideClinical.cpp
+        ${SLIDE_SOURCE_DIR}/ClinicalMain.cpp
+    )
+    iris_slide_compile_settings(IrisSlideClinical)
+    target_link_libraries (IrisSlideClinical PRIVATE Iris::IrisHeaders IrisFileExtensionStatic)
+    set(IrisSlideTargets ${IrisSlideTargets} IrisSlideClinical)
 endif()
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
