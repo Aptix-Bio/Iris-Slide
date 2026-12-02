@@ -17,26 +17,32 @@
 
 namespace IrisSlide {
 namespace {
-constexpr unsigned REFILL_BITS = 16;
-constexpr std::uint64_t COUNTS_LIMIT = std::uint64_t{1} << 48;   // a count times 2^16 still fits 64 bits
+constexpr unsigned BYTE_BITS = 8;
+constexpr unsigned REFILL_BITS = RANS_REFILL_BYTES * BYTE_BITS;
+/// The counts' sum stays below 2^48, so a count times a share of at most 2^16 still fits 64 bits.
+constexpr std::uint64_t COUNTS_LIMIT = std::uint64_t{1} << (64 - RANS_PRECISION_MAX);
 
+/// The state at the front of a lane's run, and written there, little-endian, as IFE's integers are.
 std::uint32_t load_state (const std::uint8_t* at) noexcept
 {
-    return std::uint32_t{at[0]} | std::uint32_t{at[1]} << 8 | std::uint32_t{at[2]} << 16 | std::uint32_t{at[3]} << 24;
+    std::uint32_t state = 0;
+    for (std::size_t b = 0; b < RANS_STATE_BYTES; ++b) state |= std::uint32_t{at[b]} << (BYTE_BITS * b);
+    return state;
 }
 void store_state (std::uint8_t* at, std::uint32_t state) noexcept
 {
-    for (std::size_t b = 0; b < RANS_STATE_BYTES; ++b) at[b] = static_cast<std::uint8_t>(state >> (8 * b));
+    for (std::size_t b = 0; b < RANS_STATE_BYTES; ++b) at[b] = static_cast<std::uint8_t>(state >> (BYTE_BITS * b));
 }
-/// The rule IFE states for a row, checked where a row is built and where one is computed.
+/// The rule IFE states for a row's shape, checked where a row is built and where one is computed.
 void check_shape (std::uint8_t precision, std::size_t symbols)
 {
-    if (precision < 1 || precision > RANS_PRECISION_MAX)
-        throw std::runtime_error("rANS table: precision " + std::to_string(precision) + " is outside 1 to " +
-                                 std::to_string(RANS_PRECISION_MAX));
-    if (symbols < 2 || symbols > (std::size_t{1} << precision))
-        throw std::runtime_error("rANS table: " + std::to_string(symbols) + " symbol" + (symbols == 1 ? "" : "s") +
-                                 ", where 2 to " + std::to_string(std::size_t{1} << precision) + " fit precision " +
+    if (precision < RANS_PRECISION_MIN || precision > RANS_PRECISION_MAX)
+        throw std::runtime_error("rANS table: precision " + std::to_string(precision) + " is outside " +
+                                 std::to_string(RANS_PRECISION_MIN) + " to " + std::to_string(RANS_PRECISION_MAX));
+    const std::size_t slots = std::size_t{1} << precision;
+    if (symbols < RANS_SYMBOLS_MIN || symbols > slots)
+        throw std::runtime_error("rANS table: " + std::to_string(symbols) + " symbol" + (symbols == 1 ? "" : "s") + ", where " +
+                                 std::to_string(RANS_SYMBOLS_MIN) + " to " + std::to_string(slots) + " fit precision " +
                                  std::to_string(precision));
 }
 void check_lanes (std::size_t lanes)
@@ -51,6 +57,7 @@ void check_lanes (std::size_t lanes)
 RansTable::RansTable (std::uint8_t precision, std::span<const std::uint16_t> frequencies) :
 _precision(precision)
 {
+    // Pre: none; the row is checked against IFE's rule before the tables are built from it.
     check_shape(precision, frequencies.size());
     _frequency.assign(frequencies.begin(), frequencies.end());
     _cumulative.assign(frequencies.size() + 1, 0);
@@ -71,30 +78,32 @@ _precision(precision)
 // RTM Entropy_04
 std::vector<std::uint16_t> rans_frequencies_from_counts (std::span<const std::uint64_t> counts, std::uint8_t precision)
 {
+    // Pre: none; the shape and the counts' sum are checked before any arithmetic on them.
     check_shape(precision, counts.size());
     std::uint64_t total = 0;
     for (const std::uint64_t c : counts) {
         if (c >= COUNTS_LIMIT || total + c >= COUNTS_LIMIT)
-            throw std::runtime_error("rANS table: the counts sum past 2^48 at a count of " + std::to_string(c));
+            throw std::runtime_error("rANS table: the counts sum to 2^48 or more at a count of " + std::to_string(c));
         total += c;
     }
     const bool none = total == 0;   // no symbol seen: shared as if each were seen once
     if (none) total = counts.size();
-    const std::uint64_t share = (std::uint64_t{1} << precision) - counts.size();
+    const std::uint64_t slots = std::uint64_t{1} << precision;
+    const std::uint64_t share = slots - counts.size();
+    const auto weight = [&counts, none](std::size_t s) { return none ? std::uint64_t{1} : counts[s]; };
     std::vector<std::uint16_t> frequencies(counts.size());
     std::vector<std::size_t> order(counts.size());
     std::uint64_t given = 0;
     for (std::size_t s = 0; s < counts.size(); ++s) {
-        const std::uint64_t weight = none ? 1 : counts[s];
-        frequencies[s] = static_cast<std::uint16_t>(1 + weight * share / total);
+        frequencies[s] = static_cast<std::uint16_t>(1 + weight(s) * share / total);
         given += frequencies[s];
         order[s] = s;
     }
     // What the rounding left goes one each to the largest remainders; stable_sort keeps a tie in
     // symbol order, so the lower symbol takes it.
-    const auto remainder = [&](std::size_t s) { return (none ? 1 : counts[s]) * share % total; };
-    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return remainder(a) > remainder(b); });
-    for (std::size_t k = 0; given < (std::uint64_t{1} << precision); ++k, ++given) ++frequencies[order[k]];
+    const auto remainder = [&weight, share, total](std::size_t s) { return weight(s) * share % total; };
+    std::stable_sort(order.begin(), order.end(), [&remainder](std::size_t a, std::size_t b) { return remainder(a) > remainder(b); });
+    for (std::size_t k = 0; given < slots; ++k, ++given) ++frequencies[order[k]];
     return frequencies;
 }
 
@@ -102,10 +111,11 @@ std::vector<std::uint16_t> rans_frequencies_from_counts (std::span<const std::ui
 void encode_rans_lanes (const RansTable& table, std::span<const RansSymbol> symbols, std::span<std::uint8_t> scratch,
                         std::span<std::span<const std::uint8_t>> lanes)
 {
-    // Pre: none; the lane count, the scratch and every symbol are checked before anything is written.
+    // Pre: 1 to RANS_LANES_MAX lanes, scratch of rans_scratch_bytes, every symbol below
+    // table.symbols(); each is checked here before anything is written.
     check_lanes(lanes.size());
     const std::size_t count = lanes.size();
-    const std::size_t slice = rans_lane_bound((symbols.size() + count - 1) / count);
+    const std::size_t slice = rans_lane_bound(rans_lane_symbols(symbols.size(), count));
     if (scratch.size() < count * slice)
         throw std::runtime_error("rANS: " + std::to_string(scratch.size()) + " bytes of scratch, where " +
                                  std::to_string(count) + " lanes of " + std::to_string(symbols.size()) + " symbols need " +
@@ -123,15 +133,15 @@ void encode_rans_lanes (const RansTable& table, std::span<const RansSymbol> symb
         std::uint8_t* const end = scratch.data() + (lane + 1) * slice;
         std::uint8_t* at = end;
         std::uint32_t x = RANS_STATE_FLOOR;
-        const std::size_t mine = symbols.size() > lane ? (symbols.size() - lane + count - 1) / count : 0;
+        const std::size_t mine = symbols.size() > lane ? rans_lane_symbols(symbols.size() - lane, count) : 0;
         for (std::size_t k = mine; k-- > 0;) {
             const RansSymbol s = symbols[lane + k * count];
             const std::uint32_t f = frequency[s];
-            // x stays below 2^(32 - P) * f, so the encoded state stays below 2^32.
-            if (std::uint64_t{x} >= (std::uint64_t{1} << (32 - precision)) * f) {
+            // Refilled down below 2^(32 - P) * f first, so the encoded state stays below 2^32.
+            if (std::uint64_t{x} >= (std::uint64_t{1} << (RANS_STATE_BITS - precision)) * f) {
                 at -= RANS_REFILL_BYTES;
                 at[0] = static_cast<std::uint8_t>(x);
-                at[1] = static_cast<std::uint8_t>(x >> 8);
+                at[1] = static_cast<std::uint8_t>(x >> BYTE_BITS);
                 x >>= REFILL_BITS;
             }
             x = ((x / f) << precision) + x % f + cumulative[s];
@@ -146,10 +156,11 @@ void encode_rans_lanes (const RansTable& table, std::span<const RansSymbol> symb
 void decode_rans_lanes (const RansTable& table, std::span<const std::span<const std::uint8_t>> lanes,
                         std::span<RansSymbol> symbols)
 {
-    // Pre: none; each run is checked before it is read, and every refill against its run's end.
+    // Pre: 1 to RANS_LANES_MAX runs, each holding at least its state; checked here. A run's length is
+    // otherwise unchecked until each refill, which is checked against the run's end before it reads.
     check_lanes(lanes.size());
-    // Only the first lanes.size() entries are written and read, so the rest are left unset: zeroing
-    // all RANS_LANES_MAX of them would cost a tile's decode more than its 4 lanes need.
+    // Only the first lanes.size() entries are set and read, so the rest are left unset: zeroing all
+    // RANS_LANES_MAX of them took a 4-lane tile's decode from 7.2 to 8.4 us (macOS arm64, 2026-12-02).
     std::array<std::uint32_t, RANS_LANES_MAX> x;
     std::array<const std::uint8_t*, RANS_LANES_MAX> at, end;
     for (std::size_t lane = 0; lane < lanes.size(); ++lane) {
@@ -179,7 +190,7 @@ void decode_rans_lanes (const RansTable& table, std::span<const std::span<const 
             if (end[lane] - at[lane] < static_cast<std::ptrdiff_t>(RANS_REFILL_BYTES))
                 throw std::runtime_error("rANS: lane " + std::to_string(lane) + " ends before block " + std::to_string(i) +
                                          "'s refill");
-            x[lane] = x[lane] << REFILL_BITS | std::uint32_t{at[lane][0]} | std::uint32_t{at[lane][1]} << 8;
+            x[lane] = x[lane] << REFILL_BITS | std::uint32_t{at[lane][0]} | std::uint32_t{at[lane][1]} << BYTE_BITS;
             at[lane] += RANS_REFILL_BYTES;
         }
         lane = lane + 1 == lanes.size() ? 0 : lane + 1;

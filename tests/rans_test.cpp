@@ -1,14 +1,16 @@
 // RTM Entropy_01, Entropy_02, Entropy_03, Entropy_04, Entropy_05
 // IndexStreamCoder_36: the rANS coder of the CIPHER block's per-tile index streams (ARCHITECTURE
 // D32): a 32-bit state with 16-bit refills, each lane its own run, block i in lane i mod the lane
-// count. The known vectors were written by an independent encoder, in Python, from the stream's
-// text alone (the expected bytes below are its output, 2026-12-02), so the C++ coder is checked
-// against a second implementation instead of against itself.
+// count. The known vectors were written by an encoder built separately, in Python, from the
+// stream's text alone (the expected bytes below are its output, 2026-12-02), so a fault the C++
+// encoder and decoder share, which a round trip would pass, shows as a byte that differs.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <random>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -22,12 +24,21 @@
 
 using Catch::Matchers::ContainsSubstring;
 using Catch::Matchers::MessageMatches;
+using IrisSlide::RANS_LANES_DEFAULT;
+using IrisSlide::RANS_LANES_MAX;
+using IrisSlide::RANS_PRECISION_DEFAULT;
+using IrisSlide::RANS_PRECISION_MAX;
+using IrisSlide::RANS_PRECISION_MIN;
+using IrisSlide::RANS_STATE_BYTES;
 using IrisSlide::RansSymbol;
 using IrisSlide::RansTable;
 
 namespace {
 constexpr std::uint64_t SEED = 20261202;
 constexpr std::size_t TILE_BLOCKS = 4096;   // one index a 4x4 block of a 256-pixel tile
+constexpr std::size_t ROW_SYMBOLS = 16;     // the 16-entry codebooks the vectors use
+constexpr unsigned DRAW_BITS = 64;          // splitmix64's width: a slot is its top `precision` bits
+constexpr std::size_t CHECKED_FIRST = 8;    // the drawn symbols checked one by one against the Python draw
 using Bytes = std::vector<std::uint8_t>;
 
 /// One known vector: a table, the symbols, and the lane runs the independent encoder wrote.
@@ -45,33 +56,34 @@ std::vector<RansSymbol> joined (std::vector<RansSymbol> a, const std::vector<Ran
     a.insert(a.end(), b.begin(), b.end());
     return a;
 }
+/// 0, 1, ..., 15, 0, 1, ...: each symbol of a 16-entry row in turn.
 std::vector<RansSymbol> counting (std::size_t count)
 {
     std::vector<RansSymbol> out(count);
-    for (std::size_t i = 0; i < count; ++i) out[i] = RansSymbol(i % 16);
+    for (std::size_t i = 0; i < count; ++i) out[i] = RansSymbol(i % ROW_SYMBOLS);
     return out;
 }
-/// The λ 10 operating point's shape (entry 0 at 4 %), as the independent encoder made its 12-bit row
-/// from counts 164, 256 × 15.
-const std::vector<std::uint16_t> LAMBDA_10 = {168, 262, 262, 262, 262, 262, 262, 262, 262, 262, 262, 262, 262, 262, 261, 261};
+/// A 16-entry row with entry 0 at 4 % and the rest even, the shape of a codebook whose entries are
+/// chosen almost uniformly, as the independent encoder made it at 12 bits from counts 164, 256 x 15.
+const std::vector<std::uint16_t> SKEWED_16 = {168, 262, 262, 262, 262, 262, 262, 262, 262, 262, 262, 262, 262, 262, 261, 261};
 
 std::vector<Known> known_vectors ()
 {
     return {
-        {"two symbols at precision 1", 1, {1, 1}, {0, 1, 1, 0, 1, 0, 0, 0}, {{0x16, 0x00, 0x00, 0x01}}},
-        {"sixteen uniform symbols at precision 12", 12, repeated(256, 16), counting(16),
+        {"two symbols at the least precision", RANS_PRECISION_MIN, {1, 1}, {0, 1, 1, 0, 1, 0, 0, 0}, {{0x16, 0x00, 0x00, 0x01}}},
+        {"sixteen uniform symbols at the default precision", RANS_PRECISION_DEFAULT, repeated(256, ROW_SYMBOLS), counting(16),
          {{0x43, 0x00, 0x01, 0x00, 0x87, 0x21, 0xCB, 0x65, 0x0F, 0xA9, 0x00, 0xED}}},
-        {"sixteen uniform symbols at precision 16 in 4 lanes", 16, repeated(4096, 16), counting(32),
+        {"sixteen uniform symbols at the most precision in 4 lanes", RANS_PRECISION_MAX, repeated(4096, ROW_SYMBOLS), counting(32),
          {{0xC8, 0x00, 0x01, 0x00, 0xC8, 0x40, 0x00, 0x40}, {0xD9, 0x11, 0x01, 0x00, 0xD9, 0x50, 0x00, 0x50},
           {0xEA, 0x22, 0x01, 0x00, 0xEA, 0x60, 0x00, 0x60}, {0xFB, 0x33, 0x01, 0x00, 0xFB, 0x70, 0x00, 0x70}}},
-        {"a symbol of frequency 1 at precision 16, every step refilling", 16,
-         joined({65521}, repeated(1, 15)), joined(run_of(15, 8), run_of(0, 8)),
+        {"a symbol of frequency 1 at the most precision, every step refilling", RANS_PRECISION_MAX,
+         joined({65521}, repeated(1, ROW_SYMBOLS - 1)), joined(run_of(15, 8), run_of(0, 8)),
          {{0xFF, 0xFF, 0x01, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x78, 0x00}}},
-        {"the most skewed row at precision 16", 16, {65535, 1}, joined(joined(run_of(0, 20), {1}), run_of(0, 3)),
+        {"the most skewed row at the most precision", RANS_PRECISION_MAX, {65535, 1}, joined(joined(run_of(0, 20), {1}), run_of(0, 3)),
          {{0x13, 0x00, 0x02, 0x00, 0x01, 0x00}, {0x0C, 0x00, 0x01, 0x00}}},
-        {"no symbols in 4 lanes", 12, repeated(256, 16), {},
+        {"no symbols in 4 lanes", RANS_PRECISION_DEFAULT, repeated(256, ROW_SYMBOLS), {},
          {{0x00, 0x00, 0x01, 0x00}, {0x00, 0x00, 0x01, 0x00}, {0x00, 0x00, 0x01, 0x00}, {0x00, 0x00, 0x01, 0x00}}},
-        {"five symbols in 4 lanes, a partial last round", 12, LAMBDA_10, {3, 0, 15, 7, 1},
+        {"five symbols in 4 lanes, a partial last round", RANS_PRECISION_DEFAULT, SKEWED_16, {3, 0, 15, 7, 1},
          {{0xE2, 0x52, 0xF4, 0x00}, {0x10, 0x60, 0x18, 0x00}, {0x14, 0xBF, 0x0F, 0x00}, {0xF0, 0xA6, 0x0F, 0x00}}},
     };
 }
@@ -109,7 +121,7 @@ std::vector<RansSymbol> drawn (const std::vector<std::uint16_t>& frequencies, st
     std::uint64_t state = SEED;
     std::vector<RansSymbol> out(count);
     for (auto& s : out) {
-        std::uint64_t slot = splitmix64(state) >> (64 - precision);
+        std::uint64_t slot = splitmix64(state) >> (DRAW_BITS - precision);
         s = 0;
         while (slot >= frequencies[s]) slot -= frequencies[s++];
     }
@@ -128,27 +140,39 @@ std::vector<std::size_t> sizes_of (const std::vector<Bytes>& lanes)
     for (const auto& lane : lanes) out.push_back(lane.size());
     return out;
 }
+/// Whether the decoder refuses @p lanes with bit @p bit of byte @p byte of lane @p lane flipped.
+bool refused_after_flip (const RansTable& table, std::vector<Bytes> lanes, std::size_t lane, std::size_t byte, unsigned bit,
+                         std::size_t count)
+{
+    lanes[lane][byte] ^= std::uint8_t(1u << bit);
+    try {
+        decoded(table, lanes, count);
+    } catch (const std::runtime_error&) {
+        return true;
+    }
+    return false;
+}
 } // namespace
 
 TEST_CASE("A table is built only from a row meeting the format's rule, and a row breaking it is refused naming it",
           "[Entropy_01]")
 {
-    struct Broken { const char* what; std::uint8_t precision; std::vector<std::uint16_t> frequencies; const char* named; };
+    struct Broken { const char* what; std::uint8_t precision; std::vector<std::uint16_t> frequencies; std::string named; };
     const auto broken = GENERATE(
-        Broken {"precision 0", 0, {1, 1}, "precision 0"},
-        Broken {"precision 17", 17, {1, 1}, "precision 17"},
+        Broken {"precision below the least", RANS_PRECISION_MIN - 1, {1, 1}, "precision 0"},
+        Broken {"precision above the most", RANS_PRECISION_MAX + 1, {1, 1}, "precision 17"},
         Broken {"one symbol", 4, {16}, "1 symbol"},
         Broken {"a zero frequency", 4, {8, 0, 8}, "symbol 1 has frequency 0"},
         Broken {"a sum one short", 4, {8, 7}, "sum to 15"},
         Broken {"a sum one over", 4, {8, 9}, "sum to 17"},
-        Broken {"more symbols than slots", 1, {1, 1, 1}, "3 symbols"});
+        Broken {"more symbols than slots", RANS_PRECISION_MIN, {1, 1, 1}, "3 symbols"});
     INFO(broken.what);
     CHECK_THROWS_MATCHES(RansTable(broken.precision, broken.frequencies), std::runtime_error,
                          MessageMatches(ContainsSubstring(broken.named)));
 
-    const RansTable table(12, LAMBDA_10);
-    CHECK(table.precision() == 12);
-    CHECK(table.symbols() == LAMBDA_10.size());
+    const RansTable table(RANS_PRECISION_DEFAULT, SKEWED_16);
+    CHECK(table.precision() == RANS_PRECISION_DEFAULT);
+    CHECK(table.symbols() == SKEWED_16.size());
 }
 
 TEST_CASE("Each known vector encodes to the independent encoder's lane runs byte for byte and decodes back",
@@ -162,7 +186,7 @@ TEST_CASE("Each known vector encodes to the independent encoder's lane runs byte
     }
 }
 
-TEST_CASE("A tile of indices drawn by the lambda 10 table encodes to the independent encoder's bytes",
+TEST_CASE("A tile of indices drawn by the skewed 16-entry row encodes to the independent encoder's bytes",
           "[Entropy_03][Entropy_05]")
 {
     // The independent encoder's figures for this draw: 4,096 and 4,095 symbols, 4 lanes.
@@ -170,10 +194,10 @@ TEST_CASE("A tile of indices drawn by the lambda 10 table encodes to the indepen
     const auto draw = GENERATE(Drawn {TILE_BLOCKS, {516, 514, 514, 514}, 0x4E38A54F85080657ull},
                                Drawn {TILE_BLOCKS - 1, {516, 514, 514, 514}, 0x11029660516B264Full});
     INFO(draw.count << " symbols");
-    const RansTable table(12, LAMBDA_10);
-    const auto symbols = drawn(LAMBDA_10, 12, draw.count);
-    CHECK(std::vector<RansSymbol>(symbols.begin(), symbols.begin() + 8) == std::vector<RansSymbol> {6, 15, 4, 0, 7, 0, 1, 0});
-    const auto lanes = encoded(table, symbols, IrisSlide::RANS_LANES_DEFAULT);
+    const RansTable table(RANS_PRECISION_DEFAULT, SKEWED_16);
+    const auto symbols = drawn(SKEWED_16, RANS_PRECISION_DEFAULT, draw.count);
+    CHECK(std::vector<RansSymbol>(symbols.begin(), symbols.begin() + CHECKED_FIRST) == std::vector<RansSymbol> {6, 15, 4, 0, 7, 0, 1, 0});
+    const auto lanes = encoded(table, symbols, RANS_LANES_DEFAULT);
     CHECK(sizes_of(lanes) == draw.sizes);
     CHECK(fnv1a(lanes) == draw.hash);
     CHECK(decoded(table, lanes, draw.count) == symbols);
@@ -181,9 +205,10 @@ TEST_CASE("A tile of indices drawn by the lambda 10 table encodes to the indepen
 
 TEST_CASE("One lane codes a 4,096-block tile within 1 % of its entropy", "[Entropy_03]")
 {
-    const RansTable table(12, LAMBDA_10);
-    const auto symbols = drawn(LAMBDA_10, 12, TILE_BLOCKS);
-    std::array<double, 16> count {};
+    constexpr double ENTROPY_MARGIN = 1.01;
+    const RansTable table(RANS_PRECISION_DEFAULT, SKEWED_16);
+    const auto symbols = drawn(SKEWED_16, RANS_PRECISION_DEFAULT, TILE_BLOCKS);
+    std::array<double, ROW_SYMBOLS> count {};
     for (const auto s : symbols) count[s] += 1;
     double bits = 0;
     for (const double c : count)
@@ -191,7 +216,7 @@ TEST_CASE("One lane codes a 4,096-block tile within 1 % of its entropy", "[Entro
     const auto lanes = encoded(table, symbols, 1);
     const double coded_bits = 8.0 * double(lanes[0].size());
     INFO("coded " << coded_bits << " bits against an entropy of " << bits);
-    CHECK(coded_bits < 1.01 * bits);
+    CHECK(coded_bits < ENTROPY_MARGIN * bits);
 }
 
 TEST_CASE("Encoding then decoding gives the symbols back for random tables, lane counts and lengths",
@@ -200,14 +225,17 @@ TEST_CASE("Encoding then decoding gives the symbols back for random tables, lane
     constexpr int SEEDS = 20;
     for (int seed = 0; seed < SEEDS; ++seed) {
         std::mt19937_64 random(SEED + std::uint64_t(seed));
-        const auto precision = std::uint8_t(1 + random() % IrisSlide::RANS_PRECISION_MAX);
+        const auto precision = std::uint8_t(RANS_PRECISION_MIN + random() % RANS_PRECISION_MAX);
         const std::size_t slots = std::size_t{1} << precision;
-        const std::size_t symbols = 2 + random() % std::min<std::size_t>(slots - 1, TILE_BLOCKS);
-        // Every symbol 1, then the rest of the slots given one at a time to random symbols, so some
-        // stay at 1 (the rarest a symbol can be) and some take most of the range.
+        const std::size_t symbols = IrisSlide::RANS_SYMBOLS_MIN + random() % std::min<std::size_t>(slots - 1, TILE_BLOCKS);
+        // Every symbol 1, then the rest of the slots given one at a time to random symbols, biased to
+        // the low ones, so some stay at 1 (the rarest a symbol can be) and some take most of the range.
         std::vector<std::uint16_t> frequencies(symbols, 1);
-        for (std::size_t left = slots - symbols; left > 0; --left) ++frequencies[random() % (random() % symbols + 1)];
-        const std::size_t lanes = 1 + random() % IrisSlide::RANS_LANES_MAX;
+        for (std::size_t left = slots - symbols; left > 0; --left) {
+            const std::size_t reach = random() % symbols + 1;   // drawn first: a call's arguments have no order
+            ++frequencies[random() % reach];
+        }
+        const std::size_t lanes = 1 + random() % RANS_LANES_MAX;
         const std::size_t length = random() % (2 * TILE_BLOCKS + 1);
         std::vector<RansSymbol> sequence(length);
         for (auto& s : sequence) s = RansSymbol(random() % symbols);
@@ -215,7 +243,7 @@ TEST_CASE("Encoding then decoding gives the symbols back for random tables, lane
                      << length << " blocks");
         const RansTable table(precision, frequencies);
         const auto runs = encoded(table, sequence, lanes);
-        for (const auto& run : runs) CHECK(run.size() <= IrisSlide::rans_lane_bound((length + lanes - 1) / lanes));
+        for (const auto& run : runs) CHECK(run.size() <= IrisSlide::rans_lane_bound(IrisSlide::rans_lane_symbols(length, lanes)));
         CHECK(decoded(table, runs, length) == sequence);
     }
 }
@@ -223,9 +251,9 @@ TEST_CASE("Encoding then decoding gives the symbols back for random tables, lane
 TEST_CASE("A stream that breaks the format is refused naming its lane, and nothing outside a run is read",
           "[Entropy_02]")
 {
-    const RansTable table(12, LAMBDA_10);
-    const auto symbols = drawn(LAMBDA_10, 12, 256);
-    const auto lanes = encoded(table, symbols, IrisSlide::RANS_LANES_DEFAULT);
+    const RansTable table(RANS_PRECISION_DEFAULT, SKEWED_16);
+    const auto symbols = drawn(SKEWED_16, RANS_PRECISION_DEFAULT, 256);
+    const auto lanes = encoded(table, symbols, RANS_LANES_DEFAULT);
 
     SECTION("every truncation of a lane") {
         for (std::size_t lane = 0; lane < lanes.size(); ++lane)
@@ -245,8 +273,9 @@ TEST_CASE("A stream that breaks the format is refused naming its lane, and nothi
     }
     SECTION("a state below 2^16") {
         auto damaged = lanes;
-        damaged[1][2] = 0;
-        damaged[1][3] = 0;
+        // The state's two high bytes cleared (little-endian), leaving it below 2^16.
+        damaged[1][RANS_STATE_BYTES - 2] = 0;
+        damaged[1][RANS_STATE_BYTES - 1] = 0;
         CHECK_THROWS_MATCHES(decoded(table, damaged, symbols.size()), std::runtime_error,
                              MessageMatches(ContainsSubstring("lane 1")));
     }
@@ -257,7 +286,7 @@ TEST_CASE("A stream that breaks the format is refused naming its lane, and nothi
     SECTION("no lanes, and more lanes than the format allows") {
         CHECK_THROWS_MATCHES(decoded(table, {}, symbols.size()), std::runtime_error,
                              MessageMatches(ContainsSubstring("0 lanes")));
-        const std::vector<Bytes> many(IrisSlide::RANS_LANES_MAX + 1, Bytes {0x00, 0x00, 0x01, 0x00});
+        const std::vector<Bytes> many(RANS_LANES_MAX + 1, Bytes {0x00, 0x00, 0x01, 0x00});
         CHECK_THROWS_MATCHES(decoded(table, many, 0), std::runtime_error, MessageMatches(ContainsSubstring("256 lanes")));
     }
 }
@@ -269,35 +298,27 @@ TEST_CASE("Every bit flip of a stream is refused or decodes, reading nothing out
     // indices, since the stream carries no hash. The counts are exact for this fixed stream, so a
     // change to either means the coder's bytes or its checks changed. What holds for every flip is
     // that the decode stays inside the runs, which the AddressSanitizer build checks.
-    const RansTable table(12, LAMBDA_10);
-    const auto symbols = drawn(LAMBDA_10, 12, 256);
-    const auto lanes = encoded(table, symbols, IrisSlide::RANS_LANES_DEFAULT);
+    constexpr unsigned BYTE_BITS = 8;
+    const RansTable table(RANS_PRECISION_DEFAULT, SKEWED_16);
+    const auto symbols = drawn(SKEWED_16, RANS_PRECISION_DEFAULT, 256);
+    const auto lanes = encoded(table, symbols, RANS_LANES_DEFAULT);
     std::size_t flips = 0, refused = 0;
     for (std::size_t lane = 0; lane < lanes.size(); ++lane)
-        for (std::size_t byte = 0; byte < lanes[lane].size(); ++byte)
-            for (int bit = 0; bit < 8; ++bit) {
-                auto damaged = lanes;
-                damaged[lane][byte] ^= std::uint8_t(1u << bit);
-                ++flips;
-                try {
-                    decoded(table, damaged, symbols.size());
-                } catch (const std::runtime_error&) {
-                    ++refused;
-                }
-            }
+        for (std::size_t bit = 0; bit < lanes[lane].size() * BYTE_BITS; ++bit, ++flips)
+            refused += refused_after_flip(table, lanes, lane, bit / BYTE_BITS, unsigned(bit % BYTE_BITS), symbols.size());
     CHECK(flips == 1120);
     CHECK(refused == 1000);
 }
 
 TEST_CASE("The encoder refuses a symbol outside its table, no lanes, and scratch too small", "[Entropy_03]")
 {
-    const RansTable table(12, LAMBDA_10);
-    const std::vector<RansSymbol> symbols {3, 16, 1};
+    const RansTable table(RANS_PRECISION_DEFAULT, SKEWED_16);
+    const std::vector<RansSymbol> symbols {3, RansSymbol(ROW_SYMBOLS), 1};
     CHECK_THROWS_MATCHES(encoded(table, symbols, 1), std::runtime_error, MessageMatches(ContainsSubstring("symbol 16")));
     CHECK_THROWS_MATCHES(encoded(table, {}, 0), std::runtime_error, MessageMatches(ContainsSubstring("0 lanes")));
-    Bytes scratch(IrisSlide::rans_scratch_bytes(TILE_BLOCKS, 4) - 1);
-    std::vector<std::span<const std::uint8_t>> runs(4);
-    const auto tile = drawn(LAMBDA_10, 12, TILE_BLOCKS);
+    Bytes scratch(IrisSlide::rans_scratch_bytes(TILE_BLOCKS, RANS_LANES_DEFAULT) - 1);
+    std::vector<std::span<const std::uint8_t>> runs(RANS_LANES_DEFAULT);
+    const auto tile = drawn(SKEWED_16, RANS_PRECISION_DEFAULT, TILE_BLOCKS);
     CHECK_THROWS_MATCHES(IrisSlide::encode_rans_lanes(table, tile, scratch, runs), std::runtime_error,
                          MessageMatches(ContainsSubstring("bytes of scratch")));
 }
@@ -307,30 +328,42 @@ TEST_CASE("Frequencies from counts meet the format's rule, ties going to the low
 {
     struct Counted { std::vector<std::uint64_t> counts; std::uint8_t precision; std::vector<std::uint16_t> frequencies; };
     const auto counted = GENERATE(
-        Counted {{164, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256}, 12, LAMBDA_10},
+        Counted {{164, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256}, RANS_PRECISION_DEFAULT, SKEWED_16},
         Counted {{0, 0, 5, 1}, 4, {1, 1, 11, 3}},
         Counted {{0, 0, 0}, 2, {2, 1, 1}},
         Counted {{7, 7, 7}, 3, {3, 3, 2}});
     const auto frequencies = IrisSlide::rans_frequencies_from_counts(counted.counts, counted.precision);
     CHECK(frequencies == counted.frequencies);
     CHECK_NOTHROW(RansTable(counted.precision, frequencies));
-    CHECK_THROWS_MATCHES(IrisSlide::rans_frequencies_from_counts(std::vector<std::uint64_t> {1, 2, 3, 4, 5}, 2),
-                         std::runtime_error, MessageMatches(ContainsSubstring("5 symbols")));
+}
+
+TEST_CASE("Frequencies from counts are refused for a shape or sum the format cannot hold", "[Entropy_04]")
+{
+    const std::vector<std::uint64_t> two {1, 1};
+    CHECK_THROWS_MATCHES(IrisSlide::rans_frequencies_from_counts(std::vector<std::uint64_t> {1, 2, 3, 4, 5}, 2), std::runtime_error,
+                         MessageMatches(ContainsSubstring("5 symbols")));
+    CHECK_THROWS_MATCHES(IrisSlide::rans_frequencies_from_counts(two, RANS_PRECISION_MIN - 1), std::runtime_error,
+                         MessageMatches(ContainsSubstring("precision 0")));
+    CHECK_THROWS_MATCHES(IrisSlide::rans_frequencies_from_counts(two, RANS_PRECISION_MAX + 1), std::runtime_error,
+                         MessageMatches(ContainsSubstring("precision 17")));
+    const std::vector<std::uint64_t> huge {std::uint64_t{1} << 47, std::uint64_t{1} << 47};   // together 2^48
+    CHECK_THROWS_MATCHES(IrisSlide::rans_frequencies_from_counts(huge, RANS_PRECISION_DEFAULT), std::runtime_error,
+                         MessageMatches(ContainsSubstring("2^48 or more")));
 }
 
 TEST_CASE("The encoder writes 12-bit tables up to 256 codebook entries and 16-bit tables above", "[Entropy_04]")
 {
-    CHECK(IrisSlide::rans_precision_for(16) == IrisSlide::RANS_PRECISION_DEFAULT);
-    CHECK(IrisSlide::rans_precision_for(IrisSlide::RANS_SYMBOLS_AT_DEFAULT) == IrisSlide::RANS_PRECISION_DEFAULT);
-    CHECK(IrisSlide::rans_precision_for(IrisSlide::RANS_SYMBOLS_AT_DEFAULT + 1) == IrisSlide::RANS_PRECISION_MAX);
+    CHECK(IrisSlide::rans_precision_for(ROW_SYMBOLS) == RANS_PRECISION_DEFAULT);
+    CHECK(IrisSlide::rans_precision_for(IrisSlide::RANS_SYMBOLS_AT_DEFAULT) == RANS_PRECISION_DEFAULT);
+    CHECK(IrisSlide::rans_precision_for(IrisSlide::RANS_SYMBOLS_AT_DEFAULT + 1) == RANS_PRECISION_MAX);
 }
 
 TEST_CASE("One table serves eight threads decoding at once", "[Entropy_05]")
 {
     constexpr std::size_t THREADS = 8, ROUNDS = 50;
-    const RansTable table(12, LAMBDA_10);
-    const auto symbols = drawn(LAMBDA_10, 12, TILE_BLOCKS);
-    const auto lanes = encoded(table, symbols, IrisSlide::RANS_LANES_DEFAULT);
+    const RansTable table(RANS_PRECISION_DEFAULT, SKEWED_16);
+    const auto symbols = drawn(SKEWED_16, RANS_PRECISION_DEFAULT, TILE_BLOCKS);
+    const auto lanes = encoded(table, symbols, RANS_LANES_DEFAULT);
     std::array<std::size_t, THREADS> wrong {};
     std::vector<std::thread> threads;
     for (std::size_t t = 0; t < THREADS; ++t)
