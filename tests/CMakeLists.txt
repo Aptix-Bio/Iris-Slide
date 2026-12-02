@@ -60,6 +60,23 @@ if (IRIS_BUILD_ENCODER)
                  COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:IrisSlideEncoder> -DARGUMENTS=${arguments}
                          -DCODE=${code} -DEXPECT=${expected} -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_case.cmake)
     endforeach()
+    # RTM Encode_18
+    # CipherStreamWriter_32.8: IrisSlideCipher refuses its arguments by name, as the encoder does.
+    set(cipher_cli_cases
+        "help|--help|0|appends a codec cipher"
+        "model_missing|-s,absent.iris|2|a model is needed"
+        "lanes_zero|-s,absent.iris,-m,absent.onnx,-l,0|2|lanes \"0\" is not 1 to 255"
+        "slide_absent|-s,absent.iris,-m,absent.onnx|1|absent.iris could not be read")
+    foreach(case IN LISTS cipher_cli_cases)
+        string(REPLACE "|" ";" fields "${case}")
+        list(GET fields 0 name)
+        list(GET fields 1 arguments)
+        list(GET fields 2 code)
+        list(GET fields 3 expected)
+        add_test(NAME cipher_cli_${name}
+                 COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:IrisSlideCipher> -DARGUMENTS=${arguments}
+                         -DCODE=${code} -DEXPECT=${expected} -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_case.cmake)
+    endforeach()
 endif()
 # RTM Testing_01
 # LocalSlidesOptIn_22.10 (decided 2026-11-27): the tests on the maintainer's own slides decode and

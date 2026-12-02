@@ -159,6 +159,7 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideAv1Decode.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideRans.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideCipher.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideCipherAppend.cpp
 )
 # The Highway kernels and the reduction are optimised in every build type: at -O0 each vector
 # intrinsic is an out-of-line call, which makes a debug encode tens of times slower without making
@@ -214,7 +215,7 @@ add_library(
 iris_slide_compile_settings(IrisSlideLib)
 # RTM Api_04: Iris-Slide's own public headers, installed beside Iris-Headers'.
 target_sources(IrisSlideLib PUBLIC FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/include
-               FILES ${PROJECT_SOURCE_DIR}/include/IrisSlideTiles.hpp ${PROJECT_SOURCE_DIR}/include/IrisSlideCipherConstants.hpp)
+               FILES ${PROJECT_SOURCE_DIR}/include/IrisSlideTiles.hpp)
 set_target_properties(
     IrisSlideLib 
     PROPERTIES CXX_VISIBILITY_PRESET hidden
@@ -256,9 +257,11 @@ if (IRIS_BUILD_STATIC)
     # RTM Build_09
     # A parent project that builds this directory (ParentBuild_34.4) links the static library and
     # includes its public headers from the source tree: include/ and the Iris-Headers they name
-    # (IrisSlideCore.hpp). An installed package gives the same through its config, so neither
-    # reaches the exported target.
-    target_include_directories(IrisSlideStatic INTERFACE $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>)
+    # (IrisSlideCore.hpp), and the Iris File Extension's, whose generated IFE_Blocks.hpp declares the
+    # cipher enumerations IrisSlideTiles.hpp names. An installed package gives the same through its
+    # config, so none reaches the exported target.
+    target_include_directories(IrisSlideStatic INTERFACE $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:$<TARGET_PROPERTY:IrisFileExtensionStatic,INTERFACE_INCLUDE_DIRECTORIES>>)
     target_link_libraries(IrisSlideStatic INTERFACE $<BUILD_INTERFACE:Iris::IrisHeaders>)
     set(IrisSlideTargets ${IrisSlideTargets} IrisSlideStatic)
 endif(IRIS_BUILD_STATIC)
@@ -286,6 +289,15 @@ if (IRIS_BUILD_ENCODER AND (IRIS_BUILD_SHARED OR IRIS_BUILD_STATIC))
     iris_slide_compile_settings(IrisSlideClinical)
     target_link_libraries (IrisSlideClinical PRIVATE Iris::IrisHeaders IrisFileExtensionStatic)
     set(IrisSlideTargets ${IrisSlideTargets} IrisSlideClinical)
+    # CipherStreamWriter_32.8: a slide's codec cipher appended to it in place.
+    add_executable (
+        IrisSlideCipher
+        $<TARGET_OBJECTS:IrisSlideLib>
+        ${SLIDE_SOURCE_DIR}/CipherMain.cpp
+    )
+    iris_slide_compile_settings(IrisSlideCipher)
+    target_link_libraries (IrisSlideCipher PRIVATE Iris::IrisHeaders IrisFileExtensionStatic ${IrisSlideDependencies})
+    set(IrisSlideTargets ${IrisSlideTargets} IrisSlideCipher)
 endif()
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -19,8 +19,10 @@
 
 #include "IrisFileTypes.hpp"
 #include "IrisSlideTypes.hpp"
-#include "IrisSlideCipherConstants.hpp"
 #include "IrisTypes.hpp"
+// The cipher enumerations (ModelContracts, CodebookRoles, CodebookDtypes, CipherStreams), generated
+// from the Iris File Extension specification.
+#include "IFE_Blocks.hpp"
 
 namespace IrisSlide {
 // RTM Api_04, Decode_08

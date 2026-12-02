@@ -55,7 +55,7 @@ Slide open_slide (const struct SlideOpenInfo &info) noexcept
         // as the slide holds it.
         Iris::File::Parser parser;
         throw_if_failed(Iris::File::create_parser({.filepath = info.filePath}, parser));
-        return std::make_shared<Slide_t>(context, parser, std::filesystem::path(info.filePath));
+        return std::make_shared<Slide_t>(context, parser);
         
     } catch (const std::exception &e) {
         std::cerr   << "Failed to open the slide "
@@ -195,15 +195,15 @@ Iris::Result get_slide_annotations(const Slide &slide, Annotations &annotations)
             e.what());
     }
 }
-Slide_t::Slide_t    (const Context& cxt, const Iris::File::Parser& parser, const std::filesystem::path& path) :
+Slide_t::Slide_t    (const Context& cxt, const Iris::File::Parser& parser) :
 _context                                (cxt),
 _parser                                 (parser)
 {
     // RTM Api_06: lift now, so a structurally damaged file is refused when it
     // is opened rather than on its first read.
     throw_if_failed(_parser.abstraction(_abstraction));
-    // RTM Api_08: never throws; a file beside the slide that cannot be read is held as its refusal.
-    _cipher_files = read_cipher_files(path, *_abstraction);
+    // RTM Api_08: never throws; a cipher that cannot be read is held as its refusal.
+    _cipher = read_slide_cipher(_parser, *_abstraction);
 }
 Version Slide_t::get_slide_codec_version() const
 {
@@ -227,9 +227,9 @@ const Iris::File::Abstraction::File& Slide_t::abstraction() const
 {
     return *_abstraction;
 }
-const CipherFiles& Slide_t::cipher_files() const
+const SlideCipher& Slide_t::cipher() const
 {
-    return _cipher_files;
+    return _cipher;
 }
 // RTM Api_07
 TileGetInfo Slide_t::get_tile(const TileReadDesc& desc) const
