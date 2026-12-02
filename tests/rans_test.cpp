@@ -358,7 +358,7 @@ TEST_CASE("The encoder writes 12-bit tables up to 256 codebook entries and 16-bi
     CHECK(IrisSlide::rans_precision_for(IrisSlide::RANS_SYMBOLS_AT_DEFAULT + 1) == RANS_PRECISION_MAX);
 }
 
-TEST_CASE("One table serves eight threads decoding at once", "[Entropy_05]")
+TEST_CASE("One table serves eight threads decoding at once", "[Entropy_05][threads]")
 {
     constexpr std::size_t THREADS = 8, ROUNDS = 50;
     const RansTable table(RANS_PRECISION_DEFAULT, SKEWED_16);

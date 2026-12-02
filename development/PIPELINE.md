@@ -233,7 +233,8 @@ packages once into `dependencies/vcpkg-archives`, and restores them in every
 later build folder. vcpkg needs `pkg-config` on macOS and Linux (Homebrew's
 `pkgconf`, or `PKG_CONFIG` naming one). The JavaScript module is
 `cmake --workflow --preset wasm` in `javascript/`, which also fetches the
-Emscripten SDK. `-DIRIS_SYSTEM_DEPENDENCIES=ON` skips vcpkg and finds the same
+Emscripten SDK and runs the rANS coder's tests, built for wasm32, under the SDK's Node
+(CoderInWasm_36.5); CI's `javascript` job runs the same test preset. `-DIRIS_SYSTEM_DEPENDENCIES=ON` skips vcpkg and finds the same
 packages installed on the system.
 Added to a parent project as a subdirectory after that project has made
 Iris-Headers and IFE (rule 4's exception, D31), Iris-Slide takes the parent's

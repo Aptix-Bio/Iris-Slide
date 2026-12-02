@@ -46,6 +46,16 @@ message(STATUS "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~")
 message(STATUS "BUILDING IRIS SLIDE JS COMMUNITY MODULE VERSION v" ${IRIS_SLIDE_VERSION_STRING})
 message(STATUS "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~")
 
+# RTM Entropy_05
+# CoderInWasm_36.5: the coder of the CIPHER block's index streams (src/IrisSlideRans.*, ARCHITECTURE
+# D32) is decoded in a browser, where size_t is 32 bits, so its tests are built for wasm32 too and run
+# under the Node the Emscripten SDK carries. Catch2 comes from vcpkg.json's tests feature, read when
+# PROJECT() loads the toolchain, so it is chosen here, before it.
+option(IRIS_SLIDE_BUILD_TESTS "Build the coder's Catch2 tests for wasm32 (vcpkg.json's tests feature)" OFF)
+if (IRIS_SLIDE_BUILD_TESTS)
+    set(VCPKG_MANIFEST_FEATURES tests)
+endif()
+
 PROJECT (
     IrisSlideJS
     LANGUAGES CXX
@@ -103,3 +113,22 @@ install(
     DESTINATION
         "."
 )
+
+# RTM Entropy_05
+# CoderInWasm_36.5: the coder's tests as wasm32, the same file the native cells run. C++ exceptions
+# are compiled in (-fexceptions), since Emscripten leaves them out by default and every refusal the
+# tests check is a throw; EXIT_RUNTIME hands Catch2's exit code to ctest. The case tagged [threads]
+# is left out here, because std::thread needs every library built with -pthread, which the
+# wasm32-emscripten triplet does not; it runs on every native cell.
+if (IRIS_SLIDE_BUILD_TESTS)
+    find_package(Catch2 3 CONFIG REQUIRED)
+    enable_testing()
+    add_executable(IrisSlideWasmTests ../tests/rans_test.cpp ../src/IrisSlideRans.cpp)
+    target_include_directories(IrisSlideWasmTests PRIVATE ../src)
+    target_compile_options(IrisSlideWasmTests PRIVATE -fexceptions)
+    target_link_options(IrisSlideWasmTests PRIVATE -fexceptions -sALLOW_MEMORY_GROWTH=1 -sEXIT_RUNTIME=1)
+    target_link_libraries(IrisSlideWasmTests PRIVATE Catch2::Catch2WithMain)
+    # Run through CMAKE_CROSSCOMPILING_EMULATOR, the SDK's Node, which Emscripten's toolchain sets.
+    add_test(NAME rans_wasm COMMAND IrisSlideWasmTests
+             "[Entropy_01],[Entropy_02],[Entropy_03],[Entropy_04],[Entropy_05]~[threads]")
+endif()
