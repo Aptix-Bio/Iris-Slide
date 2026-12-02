@@ -1,5 +1,5 @@
 // RTM Api_08
-// SlideAugmentation_36.8: get_augmentation and read_tile_indices, the calls an engine reads a slide's
+// SlideCipher_36.8: get_cipher and read_tile_indices, the calls an engine reads a slide's
 // ONNX model, VQ codebook and tiles' VQ indices through. Until the slide's CIPHER block carries them
 // they are read from two files beside the slide, `<slide>.onnx` and `<slide>.bin` (version 2), which
 // the calls' contract hides. The slide is written through IFE's Builder in the test, one layer of two
@@ -24,6 +24,10 @@
 #include "IrisSlideTiles.hpp"
 
 using Catch::Matchers::ContainsSubstring;
+using Iris::File::constants::CipherStreams;
+using Iris::File::constants::CodebookDtypes;
+using Iris::File::constants::CodebookRoles;
+using Iris::File::constants::ModelContracts;
 
 namespace {
 
@@ -37,7 +41,7 @@ constexpr float SCALE = 0.5F;
 /// A folder of its own, removed with everything in it when the test leaves.
 struct Folder {
     std::filesystem::path path = std::filesystem::temp_directory_path() /
-                                 ("IrisSlideTest_augmentation_" + std::to_string(std::random_device{}()));
+                                 ("IrisSlideTest_cipher_" + std::to_string(std::random_device{}()));
     Folder() { std::filesystem::create_directories(path); }
     Folder(const Folder&) = delete;
     Folder& operator=(const Folder&) = delete;
@@ -139,7 +143,7 @@ std::span<const std::byte> bytes_of(const Iris::Buffer& buffer)
 
 } // namespace
 
-TEST_CASE("A slide's model, codebook and tiles' VQ indices are read through the augmentation calls", "[Api_08]")
+TEST_CASE("A slide's model, codebook and tiles' VQ indices are read through the cipher calls", "[Api_08]")
 {
     Folder folder;
     const auto path = write_slide(folder.path);
@@ -147,22 +151,22 @@ TEST_CASE("A slide's model, codebook and tiles' VQ indices are read through the 
     write_file(with_extension(path, ".bin"), index_sidecar().data);
     const auto slide = open(path);
 
-    IrisSlide::AugmentationGetInfo info;
-    const Iris::Result got = IrisSlide::get_augmentation({.slide = slide, .layer = 0}, info);
+    IrisSlide::CipherGetInfo info;
+    const Iris::Result got = IrisSlide::get_cipher({.slide = slide, .layer = 0}, info);
     INFO(got.message);
     REQUIRE(got.succeeded());
-    CHECK(info.first_layer == 0);
-    CHECK(info.last_layer == 0);
-    CHECK(info.model_contract == 1);
-    CHECK(std::ranges::equal(bytes_of(info.model), MODEL));
-    CHECK(info.codebook_entries == ENTRIES);
-    CHECK(info.codebook_values == VALUES);
-    CHECK(info.codebook_dtype == 1);
-    CHECK(info.codebook_scale == SCALE);
-    const auto codebook = bytes_of(info.codebook);
+    CHECK(info.layers == IrisSlide::Cipher::Layers{.start = 0, .number = 1});
+    CHECK(info.model.contract == ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS);
+    CHECK(std::ranges::equal(bytes_of(info.model.serialized), MODEL));
+    CHECK(info.codebook.entries == ENTRIES);
+    CHECK(info.codebook.values == VALUES);
+    CHECK(info.codebook.role == CodebookRoles::CODEBOOK_ROLE_ADDED_AFTER_MODEL);
+    CHECK(info.codebook.dtype == CodebookDtypes::CODEBOOK_INT8);
+    CHECK(info.codebook.scale == SCALE);
+    const auto codebook = bytes_of(info.codebook.stored);
     REQUIRE(codebook.size() == std::size_t{ENTRIES} * VALUES);
     CHECK(std::int8_t(codebook[2 * VALUES + 3]) == value_of(2, 3));
-    CHECK(info.tile_indices);
+    CHECK(info.tile_streams == CipherStreams::CIPHER_STREAM_VQ_INDICES);
 
     std::vector<std::uint16_t> indices(CELLS, 9);
     IrisSlide::TileIndicesInfo read;
@@ -176,17 +180,19 @@ TEST_CASE("A slide's model, codebook and tiles' VQ indices are read through the 
     CHECK(std::ranges::all_of(indices, [](std::uint16_t index) { return index == 0; }));
 }
 
-TEST_CASE("A slide with no augmentation is a value: every field empty, and every tile's indices zero", "[Api_08]")
+TEST_CASE("A slide with no cipher is a value: every field empty, and every tile's indices zero", "[Api_08]")
 {
     Folder folder;
     const auto slide = open(write_slide(folder.path));
-    IrisSlide::AugmentationGetInfo info;
-    REQUIRE(IrisSlide::get_augmentation({.slide = slide, .layer = 0}, info).succeeded());
-    CHECK(info.model_contract == 0);
-    CHECK_FALSE(info.model);
-    CHECK(info.codebook_entries == 0);
-    CHECK_FALSE(info.codebook);
-    CHECK_FALSE(info.tile_indices);
+    IrisSlide::CipherGetInfo info;
+    REQUIRE(IrisSlide::get_cipher({.slide = slide, .layer = 0}, info).succeeded());
+    CHECK(info.layers.number == 0);
+    CHECK(info.model.contract == ModelContracts::MODEL_CONTRACT_UNDEFINED);
+    CHECK_FALSE(info.model.serialized);
+    CHECK(info.codebook.role == CodebookRoles::CODEBOOK_ROLE_UNDEFINED);
+    CHECK(info.codebook.entries == 0);
+    CHECK_FALSE(info.codebook.stored);
+    CHECK(info.tile_streams == CipherStreams::CIPHER_STREAM_UNDEFINED);
     std::vector<std::uint16_t> indices(CELLS, 9);
     IrisSlide::TileIndicesInfo read;
     REQUIRE(IrisSlide::read_tile_indices({.slide = slide, .layer = 0, .tile = 0}, indices, read).succeeded());
@@ -201,15 +207,16 @@ TEST_CASE("A slide with a model and no codebook hands back the model alone", "[A
     const auto path = write_slide(folder.path);
     write_file(with_extension(path, ".onnx"), MODEL);
     const auto slide = open(path);
-    IrisSlide::AugmentationGetInfo info;
-    REQUIRE(IrisSlide::get_augmentation({.slide = slide, .layer = 0}, info).succeeded());
-    CHECK(info.model_contract == 1);
-    CHECK(std::ranges::equal(bytes_of(info.model), MODEL));
-    CHECK(info.codebook_entries == 0);
-    CHECK_FALSE(info.tile_indices);
+    IrisSlide::CipherGetInfo info;
+    REQUIRE(IrisSlide::get_cipher({.slide = slide, .layer = 0}, info).succeeded());
+    CHECK(info.layers == IrisSlide::Cipher::Layers{.start = 0, .number = 1});
+    CHECK(info.model.contract == ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS);
+    CHECK(std::ranges::equal(bytes_of(info.model.serialized), MODEL));
+    CHECK(info.codebook.entries == 0);
+    CHECK(info.tile_streams == CipherStreams::CIPHER_STREAM_UNDEFINED);
 }
 
-TEST_CASE("A malformed index file leaves the slide open and is refused by the augmentation calls, naming the field", "[Api_08]")
+TEST_CASE("A malformed index file leaves the slide open and is refused by the cipher calls, naming the field", "[Api_08]")
 {
     Folder folder;
     const auto path = write_slide(folder.path);
@@ -217,8 +224,8 @@ TEST_CASE("A malformed index file leaves the slide open and is refused by the au
     const auto refused = [&](Bytes bytes, const std::string& names) {
         write_file(with_extension(path, ".bin"), bytes.data);
         const auto slide = open(path);   // the tiles still read, as decoded
-        IrisSlide::AugmentationGetInfo info;
-        const Iris::Result got = IrisSlide::get_augmentation({.slide = slide, .layer = 0}, info);
+        IrisSlide::CipherGetInfo info;
+        const Iris::Result got = IrisSlide::get_cipher({.slide = slide, .layer = 0}, info);
         CHECK(got.failed());
         CHECK_THAT(got.message, ContainsSubstring(names));
         std::vector<std::uint16_t> indices(CELLS);

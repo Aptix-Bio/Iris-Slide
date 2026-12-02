@@ -19,6 +19,7 @@
 
 #include "IrisFileTypes.hpp"
 #include "IrisSlideTypes.hpp"
+#include "IrisSlideCipherConstants.hpp"
 #include "IrisTypes.hpp"
 
 namespace IrisSlide {
@@ -90,38 +91,59 @@ struct TileGetInfo {
 /// leaves @p info unchanged. Safe on any thread.
 [[nodiscard]] IRIS_EXPORT Iris::Result get_tile (const TileReadDesc& desc, TileGetInfo& info) noexcept;
 // RTM Api_08
-/// Which layer's augmentation to get: the model, codebook and VQ indices a slide carries for its
-/// tiles beyond their encoded streams.
-struct AugmentationGetDesc {
+namespace Cipher {
+/// The layers a slide's cipher entry serves: `number` of them from `start`, layer 0 the lowest
+/// resolution; a number of 0 serves none.
+struct Layers {
+    std::uint32_t start  = 0;
+    std::uint32_t number = 0;
+    bool operator== (const Layers&) const = default;
+};
+/// An ONNX model as the slide stores it: its serialised ModelProto (the ONNX protobuf), which a
+/// runtime takes as bytes and a length, and the contract its tensors follow. `serialized` is weak
+/// and read-only, valid while the slide is open; empty, with the contract undefined, for none.
+struct OnnxModel {
+    Iris::File::constants::ModelContracts contract   = Iris::File::constants::ModelContracts::MODEL_CONTRACT_UNDEFINED;
+    Iris::Buffer                          serialized = nullptr;
+};
+/// A VQ codebook as the slide stores it: `entries` entries of `values` values each, entry 0 all
+/// zero, every value of type `dtype` and, times `scale`, a correction in 8-bit units, applied as
+/// `role` says. `stored` holds the entries one after another, weak and read-only, valid while the
+/// slide is open; empty, with the role undefined, for none.
+struct Codebook {
+    Iris::File::constants::CodebookRoles  role    = Iris::File::constants::CodebookRoles::CODEBOOK_ROLE_UNDEFINED;
+    std::uint32_t                         entries = 0;
+    std::uint16_t                         values  = 0;   ///< 48 under MODEL_CONTRACT_RGB_CORRECTIONS
+    Iris::File::constants::CodebookDtypes dtype   = Iris::File::constants::CodebookDtypes::CODEBOOK_DTYPE_UNDEFINED;
+    float                                 scale   = 0.f;
+    Iris::Buffer                          stored  = nullptr;
+};
+} // namespace Cipher
+/// Which layer's cipher to get: the model, codebook and tile streams a slide carries for its tiles
+/// beyond their encoded streams.
+struct CipherGetDesc {
     Slide         slide = nullptr;
     std::uint32_t layer = 0;                  ///< from the lowest resolution, layer 0
 };
-/// What get_augmentation hands back for the layer: the entry serving it, its layer range and its
-/// slots. Each buffer is weak and read-only, valid while the slide is open (while any copy of its
-/// Slide lives). A slot the slide leaves empty is empty here, and so is every slot after it: a
-/// codebook is carried only with a model, and indices only with a codebook.
-struct AugmentationGetInfo {
-    std::uint32_t first_layer      = 0;       ///< the layers the entry serves; 0 and 0 when none serves this one
-    std::uint32_t last_layer       = 0;
-    std::uint16_t model_contract   = 0;       ///< the Iris File Extension's model contract; 0: no model
-    Iris::Buffer  model            = nullptr; ///< the ONNX model's bytes as stored
-    std::uint32_t codebook_entries = 0;       ///< K, entry 0 all zero; 0: no codebook
-    std::uint16_t codebook_values  = 0;       ///< D, values an entry: 48 under model contract 1
-    std::uint8_t  codebook_dtype   = 0;       ///< the Iris File Extension's codebook value type: 1 int8, 2 fp16
-    float         codebook_scale   = 0.f;     ///< a stored value times this is a correction in 8-bit units
-    Iris::Buffer  codebook         = nullptr; ///< K x D stored values, entry by entry
-    bool          tile_indices     = false;   ///< the layer's tiles carry VQ indices (read_tile_indices)
+/// What get_cipher hands back for the layer: the entry serving it, the layers it serves and its
+/// slots. A slot the slide leaves empty is empty here, and so is every slot after it: a codebook is
+/// carried only with a model, and tile streams only with a codebook.
+struct CipherGetInfo {
+    Cipher::Layers                        layers       {};   ///< none when no entry serves the layer
+    Cipher::OnnxModel                     model        {};
+    Cipher::Codebook                      codebook     {};
+    Iris::File::constants::CipherStreams  tile_streams = Iris::File::constants::CipherStreams::CIPHER_STREAM_UNDEFINED; ///< what read_tile_indices reads
 };
 /// What read_tile_indices wrote.
 struct TileIndicesInfo {
     std::uint32_t cells  = 0;                 ///< (tile length / 4) squared indices written, row-major over the tile's 4 x 4 cells
     bool          stored = false;             ///< false: the tile carries no indices and every one written is 0
 };
-/// Hands back the augmentation serving @p desc's layer, as stored, into @p info. A slide or layer
+/// Hands back the cipher entry serving @p desc's layer, as stored, into @p info. A slide or layer
 /// with none is a success with every field empty, so the tiles are drawn as decoded. A slide whose
-/// augmentation cannot be read is refused with SlideError::SLIDE_INFO_UNREADABLE naming the field
-/// and its value; its tiles still read. A failure leaves @p info unchanged. Safe on any thread.
-[[nodiscard]] IRIS_EXPORT Iris::Result get_augmentation (const AugmentationGetDesc& desc, AugmentationGetInfo& info) noexcept;
+/// cipher cannot be read is refused with SlideError::SLIDE_INFO_UNREADABLE naming the field and its
+/// value; its tiles still read. A failure leaves @p info unchanged. Safe on any thread.
+[[nodiscard]] IRIS_EXPORT Iris::Result get_cipher (const CipherGetDesc& desc, CipherGetInfo& info) noexcept;
 /// Writes the VQ index of each 4 x 4 cell of the tile @p desc names into the first info.cells entries
 /// of @p indices, and what it wrote into @p info; a tile with none writes zeros, entry 0. It reads
 /// @p desc's slide, layer and tile; its format and focal plane are not read, so one desc serves this

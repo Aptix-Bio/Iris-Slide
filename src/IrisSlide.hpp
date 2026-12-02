@@ -14,9 +14,9 @@ class Slide_t {
     // The parser's one cached lift, set by the constructor: valid while
     // _parser lives, so every read below shares it and copies nothing.
     const Iris::File::Abstraction::File*        _abstraction = nullptr;
-    // The augmentation the files beside the slide carry (RTM Api_08), read when it opens, until
-    // the slide's CIPHER block carries it; its refusal, if any, is what the augmentation calls return.
-    Augmentation                                _augmentation;
+    // The cipher the files beside the slide carry (RTM Api_08), read when it opens, until
+    // the slide's CIPHER block carries it; its refusal, if any, is what the cipher calls return.
+    CipherFiles                                _cipher_files;
 public:
     explicit Slide_t                  (const Context&, const Iris::File::Parser&, const std::filesystem::path& path = {});
     Slide_t                           (const Slide_t&) = delete;
@@ -31,8 +31,8 @@ public:
     const Iris::File::Parser& get_slide_parser  () const;
     // Return the slide's lifted structure (the parser's cached lift)
     const Iris::File::Abstraction::File& abstraction          () const;
-    // Return the slide's augmentation: its model, codebook and tiles' VQ indices (RTM Api_08)
-    const Augmentation& augmentation         () const;
+    // Return the cipher the files beside the slide carry: its model, codebook and tiles' VQ indices (RTM Api_08)
+    const CipherFiles& cipher_files         () const;
     // The tile's stream as the file stores it, weak over the mapping, with its info (RTM Api_07)
     TileGetInfo         get_tile                (const TileReadDesc&) const;
     // What a read of the tile writes, nothing decoded (RTM Api_04)

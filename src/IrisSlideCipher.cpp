@@ -10,7 +10,7 @@
 #include <fstream>
 #include <iterator>
 #include "IrisSlidePriv.hpp"
-#include "IrisSlideAugmentation.hpp"
+#include "IrisSlideCipher.hpp"
 
 namespace IrisSlide {
 namespace {
@@ -47,17 +47,20 @@ std::optional<std::vector<std::byte>> read_file(const std::filesystem::path& pat
     return bytes;
 }
 
+using Iris::File::constants::CodebookDtypes;
+
 /// A stored value's width for @p dtype, refusing a type not listed.
-std::size_t value_bytes(std::uint16_t dtype)
+std::size_t value_bytes(CodebookDtypes dtype)
 {
     switch (dtype) {
-        case 1: return 1;   // int8
-        case 2: return 2;   // fp16
-        default: refuse("codebook type " + std::to_string(dtype) + "; 1 (int8) or 2 (fp16)");
+        case CodebookDtypes::CODEBOOK_INT8: return 1;
+        case CodebookDtypes::CODEBOOK_FP16: return 2;
+        case CodebookDtypes::CODEBOOK_DTYPE_UNDEFINED: break;
     }
+    refuse("codebook type " + std::to_string(unsigned(dtype)) + "; 1 (int8) or 2 (fp16)");
 }
 
-void read_indices(Augmentation& augmentation, std::vector<std::byte> bytes, const Iris::File::Abstraction::File& file)
+void read_indices(CipherFiles& files, std::vector<std::byte> bytes, const Iris::File::Abstraction::File& file)
 {
     const std::span<const std::byte> all(bytes);
     if (all.size() < INDEX_HEADER_BYTES) refuse("header: a file of " + std::to_string(all.size()) + " bytes; " +
@@ -68,7 +71,9 @@ void read_indices(Augmentation& augmentation, std::vector<std::byte> bytes, cons
     const std::uint32_t layer = load<std::uint16_t>(all, 6);
     const std::uint32_t entries = load<std::uint32_t>(all, 8);
     const std::uint16_t values = load<std::uint16_t>(all, 12);
-    const std::uint16_t dtype = load<std::uint16_t>(all, 14);
+    const auto dtype_stored = load<std::uint16_t>(all, 14);
+    if (dtype_stored > 0xFFU) refuse("codebook type " + std::to_string(dtype_stored) + "; 1 (int8) or 2 (fp16)");
+    const auto dtype = CodebookDtypes(dtype_stored);
     const float scale = load<float>(all, 16);
     const std::uint32_t tiles = load<std::uint32_t>(all, 20);
     const std::uint32_t cells = load<std::uint32_t>(all, 24);
@@ -76,7 +81,7 @@ void read_indices(Augmentation& augmentation, std::vector<std::byte> bytes, cons
 
     const auto& layers = file.tileTable.extent.layers;
     if (layer >= layers.size()) refuse("layer " + std::to_string(layer) + "; the slide has " + std::to_string(layers.size()));
-    if (layer != augmentation.layer) refuse("layer " + std::to_string(layer) + "; the model serves layer " + std::to_string(augmentation.layer));
+    if (layer != files.layer) refuse("layer " + std::to_string(layer) + "; the model serves layer " + std::to_string(files.layer));
     const std::uint64_t layer_tiles = std::uint64_t{layers[layer].xTiles} * layers[layer].yTiles;
     if (tiles != layer_tiles) refuse("count of " + std::to_string(tiles) + " tiles; layer " + std::to_string(layer) + " has " + std::to_string(layer_tiles));
     const std::uint32_t side = file.tileTable.tileLength / CELL_SIDE;
@@ -107,69 +112,71 @@ void read_indices(Augmentation& augmentation, std::vector<std::byte> bytes, cons
                    " to " + std::to_string(all.size()) + " for " + std::to_string(tile_bytes) + " bytes of indices");
         offsets[tile] = offset;
     }
-    augmentation.entries = entries;
-    augmentation.values = values;
-    augmentation.dtype = dtype;
-    augmentation.scale = scale;
-    augmentation.cells = cells;
-    augmentation.codebook.assign(codebook.begin(), codebook.end());
-    augmentation.offsets = std::move(offsets);
-    augmentation.index_file = std::move(bytes);
+    files.entries = entries;
+    files.values = values;
+    files.dtype = dtype;
+    files.scale = scale;
+    files.cells = cells;
+    files.codebook.assign(codebook.begin(), codebook.end());
+    files.offsets = std::move(offsets);
+    files.index_file = std::move(bytes);
 }
 
-/// The augmentation of @p slide, refusing one whose files could not be read.
-const Augmentation& augmentation_of(const Slide& slide)
+/// The files of @p slide, refusing one whose files could not be read.
+const CipherFiles& cipher_files_of(const Slide& slide)
 {
     if (!slide) throw std::runtime_error("no slide was given");
-    const Augmentation& augmentation = slide->augmentation();
-    if (augmentation.refusal) throw std::runtime_error(*augmentation.refusal);
-    return augmentation;
+    const CipherFiles& files = slide->cipher_files();
+    if (files.refusal) throw std::runtime_error(*files.refusal);
+    return files;
 }
 } // namespace
 
-Augmentation read_augmentation(const std::filesystem::path& slide_path, const Iris::File::Abstraction::File& file) noexcept
+CipherFiles read_cipher_files(const std::filesystem::path& slide_path, const Iris::File::Abstraction::File& file) noexcept
 {
-    Augmentation augmentation;
+    CipherFiles files;
     try {
-        if (slide_path.empty() || file.tileTable.extent.layers.empty()) return augmentation;
-        augmentation.layer = std::uint32_t(file.tileTable.extent.layers.size() - 1);
+        if (slide_path.empty() || file.tileTable.extent.layers.empty()) return files;
+        files.layer = std::uint32_t(file.tileTable.extent.layers.size() - 1);
         std::filesystem::path model_path = slide_path, index_path = slide_path;
         auto model = read_file(model_path.replace_extension(".onnx"));
         auto index = read_file(index_path.replace_extension(".bin"));
-        if (model) augmentation.model = std::move(*model);
-        if (index && augmentation.model.empty()) refuse("codebook, which a slide carries only with a model; " + model_path.string() + " is missing");
-        if (index) read_indices(augmentation, std::move(*index), file);
+        if (model) files.model = std::move(*model);
+        if (index && files.model.empty()) refuse("codebook, which a slide carries only with a model; " + model_path.string() + " is missing");
+        if (index) read_indices(files, std::move(*index), file);
     } catch (const std::exception& e) {
-        augmentation = Augmentation {.refusal = std::string(e.what())};
+        files = CipherFiles {.refusal = std::string(e.what())};
     }
-    return augmentation;
+    return files;
 }
 
 // RTM Api_08
-Result get_augmentation(const AugmentationGetDesc& desc, AugmentationGetInfo& info) noexcept
+Result get_cipher(const CipherGetDesc& desc, CipherGetInfo& info) noexcept
 {
     try {
-        const Augmentation& augmentation = augmentation_of(desc.slide);
-        AugmentationGetInfo got {};
-        if (augmentation.model.empty() || desc.layer != augmentation.layer) {
+        const CipherFiles& files = cipher_files_of(desc.slide);
+        CipherGetInfo got {};
+        if (files.model.empty() || desc.layer != files.layer) {
             info = got;
             return Result::success();
         }
-        got.first_layer = got.last_layer = augmentation.layer;
-        got.model_contract = SIDECAR_MODEL_CONTRACT;
-        got.model = Iris::Wrap_weak_buffer_fom_data(augmentation.model.data(), augmentation.model.size());
-        if (augmentation.entries) {
-            got.codebook_entries = augmentation.entries;
-            got.codebook_values = augmentation.values;
-            got.codebook_dtype = std::uint8_t(augmentation.dtype);
-            got.codebook_scale = augmentation.scale;
-            got.codebook = Iris::Wrap_weak_buffer_fom_data(augmentation.codebook.data(), augmentation.codebook.size());
-            got.tile_indices = true;
+        // The `.onnx` file's model serves the highest-resolution layer alone, under the one contract.
+        got.layers = {.start = files.layer, .number = 1};
+        got.model = {.contract = Iris::File::constants::ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS,
+                     .serialized = Iris::Wrap_weak_buffer_fom_data(files.model.data(), files.model.size())};
+        if (files.entries) {
+            got.codebook = {.role = Iris::File::constants::CodebookRoles::CODEBOOK_ROLE_ADDED_AFTER_MODEL,
+                            .entries = files.entries,
+                            .values = files.values,
+                            .dtype = files.dtype,
+                            .scale = files.scale,
+                            .stored = Iris::Wrap_weak_buffer_fom_data(files.codebook.data(), files.codebook.size())};
+            got.tile_streams = Iris::File::constants::CipherStreams::CIPHER_STREAM_VQ_INDICES;
         }
         info = got;
         return Result::success();
     } catch (const std::exception& e) {
-        return codec_failure(SlideError::SLIDE_INFO_UNREADABLE, std::string("the slide's augmentation was not read: ") + e.what());
+        return codec_failure(SlideError::SLIDE_INFO_UNREADABLE, std::string("the slide's cipher was not read: ") + e.what());
     }
 }
 
@@ -181,7 +188,7 @@ Result read_tile_indices(const TileReadDesc& desc, std::span<std::uint16_t> indi
                              std::to_string(desc.tile) + "'s VQ indices were not read: " + why);
     };
     try {
-        const Augmentation& augmentation = augmentation_of(desc.slide);
+        const CipherFiles& files = cipher_files_of(desc.slide);
         TileReadInfo tile;   // refuses a layer or tile the slide does not have, as a tile read does
         if (const Result read = get_tile_read_info({.slide = desc.slide, .layer = desc.layer, .tile = desc.tile}, tile); read.failed())
             return read;
@@ -192,17 +199,17 @@ Result read_tile_indices(const TileReadDesc& desc, std::span<std::uint16_t> indi
         if (indices.size() < cells)
             return unreadable("a span of " + std::to_string(indices.size()) + " indices; the tile has " + std::to_string(cells) + " cells");
         const std::span<std::uint16_t> out = indices.first(cells);
-        const bool stored = augmentation.entries && desc.layer == augmentation.layer && augmentation.offsets[desc.tile] != 0;
+        const bool stored = files.entries && desc.layer == files.layer && files.offsets[desc.tile] != 0;
         if (!stored) {
             std::fill(out.begin(), out.end(), std::uint16_t {0});
         } else {
-            const std::span<const std::byte> bytes(augmentation.index_file);
-            const std::size_t at = std::size_t(augmentation.offsets[desc.tile]);
+            const std::span<const std::byte> bytes(files.index_file);
+            const std::size_t at = std::size_t(files.offsets[desc.tile]);
             for (std::uint32_t cell = 0; cell < cells; ++cell) {
                 const auto index = load<std::uint16_t>(bytes, at + std::size_t{cell} * sizeof(std::uint16_t));
-                if (index >= augmentation.entries)
+                if (index >= files.entries)
                     return unreadable("cell " + std::to_string(cell) + " holds index " + std::to_string(index) + " of a codebook of " +
-                                      std::to_string(augmentation.entries));
+                                      std::to_string(files.entries));
                 out[cell] = index;
             }
         }

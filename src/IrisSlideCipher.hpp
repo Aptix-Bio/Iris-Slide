@@ -1,6 +1,6 @@
 // RTM Api_08
 //
-// A slide's augmentation as get_augmentation and read_tile_indices hand it out: the ONNX model, the
+// A slide's cipher as get_cipher and read_tile_indices hand it out: the ONNX model, the
 // VQ codebook and each tile's VQ indices. Until the slide's CIPHER block carries them, they are read
 // when the slide opens from two files beside it, which the calls' contract hides, so an engine reads
 // them now as it will read them from the file:
@@ -13,9 +13,9 @@
 //                   tile with none; each stored tile's CELLS u16 indices, row-major over its cells.
 //
 // Neither file is part of the Iris File Extension. A file that cannot be read leaves the slide open,
-// its tiles read as decoded, and every augmentation call refuses naming the field and its value.
-#ifndef IrisSlideAugmentation_hpp
-#define IrisSlideAugmentation_hpp
+// its tiles read as decoded, and every cipher call refuses naming the field and its value.
+#ifndef IrisSlideCipher_hpp
+#define IrisSlideCipher_hpp
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -26,17 +26,14 @@
 #include "IrisFileExtension.hpp"
 
 namespace IrisSlide {
-/// The model contract the `.onnx` file's model meets: RGB in, RGB corrections out, in 0..1.
-constexpr std::uint16_t SIDECAR_MODEL_CONTRACT = 1;
-
 /// What the files beside a slide hold, checked when the slide opens.
-struct Augmentation {
+struct CipherFiles {
     std::optional<std::string>  refusal;        ///< why the files could not be read; the calls refuse with it
     std::uint32_t               layer = 0;      ///< the layer the model and the indices serve
     std::vector<std::byte>      model;          ///< the `.onnx` file's bytes; empty: no model
     std::uint32_t               entries = 0;    ///< the codebook's K; 0: no codebook
     std::uint16_t               values = 0;
-    std::uint16_t               dtype = 0;
+    Iris::File::constants::CodebookDtypes dtype = Iris::File::constants::CodebookDtypes::CODEBOOK_DTYPE_UNDEFINED;
     float                       scale = 0.f;
     std::uint32_t               cells = 0;      ///< the indices a stored tile holds
     std::vector<std::byte>      codebook;       ///< K x D values
@@ -46,6 +43,6 @@ struct Augmentation {
 
 /// Reads the files beside @p slide_path for the slide @p file describes; never throws, since a
 /// slide opens without them: a file that cannot be read is recorded in the result's refusal.
-Augmentation read_augmentation (const std::filesystem::path& slide_path, const Iris::File::Abstraction::File& file) noexcept;
+CipherFiles read_cipher_files (const std::filesystem::path& slide_path, const Iris::File::Abstraction::File& file) noexcept;
 } // namespace IrisSlide
-#endif /* IrisSlideAugmentation_hpp */
+#endif /* IrisSlideCipher_hpp */

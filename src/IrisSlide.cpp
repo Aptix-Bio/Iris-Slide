@@ -203,7 +203,7 @@ _parser                                 (parser)
     // is opened rather than on its first read.
     throw_if_failed(_parser.abstraction(_abstraction));
     // RTM Api_08: never throws; a file beside the slide that cannot be read is held as its refusal.
-    _augmentation = read_augmentation(path, *_abstraction);
+    _cipher_files = read_cipher_files(path, *_abstraction);
 }
 Version Slide_t::get_slide_codec_version() const
 {
@@ -227,9 +227,9 @@ const Iris::File::Abstraction::File& Slide_t::abstraction() const
 {
     return *_abstraction;
 }
-const Augmentation& Slide_t::augmentation() const
+const CipherFiles& Slide_t::cipher_files() const
 {
-    return _augmentation;
+    return _cipher_files;
 }
 // RTM Api_07
 TileGetInfo Slide_t::get_tile(const TileReadDesc& desc) const
