@@ -10,6 +10,7 @@ add_executable(
     $<TARGET_OBJECTS:IrisSlideLib>
     tile_encoding_test.cpp
     ife_read_results_test.cpp
+    rans_test.cpp
 )
 set(test_dependencies ${IrisSlideDependencies})
 if (IRIS_BUILD_ENCODER)
