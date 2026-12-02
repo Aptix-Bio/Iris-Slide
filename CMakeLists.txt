@@ -158,6 +158,7 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideJpegFrames.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideAv1Decode.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideRans.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideAugmentation.cpp
 )
 # The Highway kernels and the reduction are optimised in every build type: at -O0 each vector
 # intrinsic is an out-of-line call, which makes a debug encode tens of times slower without making

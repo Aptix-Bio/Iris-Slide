@@ -15,6 +15,7 @@
 #define IrisSlideTiles_hpp
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 #include "IrisFileTypes.hpp"
 #include "IrisSlideTypes.hpp"
@@ -88,5 +89,46 @@ struct TileGetInfo {
 /// under an encoding that carries one are refused with the errors read_tile gives for them. A failure
 /// leaves @p info unchanged. Safe on any thread.
 [[nodiscard]] IRIS_EXPORT Iris::Result get_tile (const TileReadDesc& desc, TileGetInfo& info) noexcept;
+// RTM Api_08
+/// Which layer's augmentation to get: the model, codebook and VQ indices a slide carries for its
+/// tiles beyond their encoded streams.
+struct AugmentationGetDesc {
+    Slide         slide = nullptr;
+    std::uint32_t layer = 0;                  ///< from the lowest resolution, layer 0
+};
+/// What get_augmentation hands back for the layer: the entry serving it, its layer range and its
+/// slots. Each buffer is weak and read-only, valid while the slide is open (while any copy of its
+/// Slide lives). A slot the slide leaves empty is empty here, and so is every slot after it: a
+/// codebook is carried only with a model, and indices only with a codebook.
+struct AugmentationGetInfo {
+    std::uint32_t first_layer      = 0;       ///< the layers the entry serves; 0 and 0 when none serves this one
+    std::uint32_t last_layer       = 0;
+    std::uint16_t model_contract   = 0;       ///< the Iris File Extension's model contract; 0: no model
+    Iris::Buffer  model            = nullptr; ///< the ONNX model's bytes as stored
+    std::uint32_t codebook_entries = 0;       ///< K, entry 0 all zero; 0: no codebook
+    std::uint16_t codebook_values  = 0;       ///< D, values an entry: 48 under model contract 1
+    std::uint8_t  codebook_dtype   = 0;       ///< the Iris File Extension's codebook value type: 1 int8, 2 fp16
+    float         codebook_scale   = 0.f;     ///< a stored value times this is a correction in 8-bit units
+    Iris::Buffer  codebook         = nullptr; ///< K x D stored values, entry by entry
+    bool          tile_indices     = false;   ///< the layer's tiles carry VQ indices (read_tile_indices)
+};
+/// What read_tile_indices wrote.
+struct TileIndicesInfo {
+    std::uint32_t cells  = 0;                 ///< (tile length / 4) squared indices written, row-major over the tile's 4 x 4 cells
+    bool          stored = false;             ///< false: the tile carries no indices and every one written is 0
+};
+/// Hands back the augmentation serving @p desc's layer, as stored, into @p info. A slide or layer
+/// with none is a success with every field empty, so the tiles are drawn as decoded. A slide whose
+/// augmentation cannot be read is refused with SlideError::SLIDE_INFO_UNREADABLE naming the field
+/// and its value; its tiles still read. A failure leaves @p info unchanged. Safe on any thread.
+[[nodiscard]] IRIS_EXPORT Iris::Result get_augmentation (const AugmentationGetDesc& desc, AugmentationGetInfo& info) noexcept;
+/// Writes the VQ index of each 4 x 4 cell of the tile @p desc names into the first info.cells entries
+/// of @p indices, and what it wrote into @p info; a tile with none writes zeros, entry 0. It reads
+/// @p desc's slide, layer and tile; its format and focal plane are not read, so one desc serves this
+/// call and read_tile. A span shorter than the tile's cells is refused naming both; a tile length
+/// that is not a multiple of 4, a tile the slide does not have, an index past the codebook or
+/// indices that cannot be read are SlideError::TILE_UNREADABLE. Safe on any thread.
+[[nodiscard]] IRIS_EXPORT Iris::Result read_tile_indices (const TileReadDesc& desc, std::span<std::uint16_t> indices,
+                                                          TileIndicesInfo& info) noexcept;
 } // namespace IrisSlide
 #endif /* IrisSlideTiles_hpp */
