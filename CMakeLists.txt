@@ -160,6 +160,7 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideRans.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideCipher.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideCipherAppend.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideNetwork.cpp
 )
 # The Highway kernels and the reduction are optimised in every build type: at -O0 each vector
 # intrinsic is an out-of-line call, which makes a debug encode tens of times slower without making
@@ -172,6 +173,12 @@ function(iris_slide_optimise_kernels)
         PROPERTIES COMPILE_OPTIONS "$<$<AND:$<CONFIG:Debug>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-O2>")   # MSVC refuses /O2 with its debug /RTC1
 endfunction()
 iris_slide_optimise_kernels()
+# RTM Encode_19 (NetworkTraining_32): the network trains to the same bits on every
+# platform only if no product is fused into an add, so its file is compiled without contraction:
+# Clang and GCC contract by default, MSVC's /fp:precise does not since Visual Studio 2022.
+set_source_files_properties(
+    ${PROJECT_SOURCE_DIR}/src/IrisSlideNetwork.cpp
+    PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/fp:precise,-ffp-contract=off>")
 set (
     IrisSlideEncoderSources
     ${irisheaders_SOURCE_DIR}/src/IrisAsync.cpp
