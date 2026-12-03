@@ -76,19 +76,19 @@ constexpr double FLAT_PLANE_PSNR_DB = 55.0;
 /// and whose outer planes are flat grey, which AV1 stores all but exactly.
 class FocusedStackSource final : public IrisSlide::Source {
 public:
-    static constexpr std::uint32_t PLANES = 3;
+    static constexpr std::uint32_t STACK_PLANES = 3;
     static constexpr std::uint8_t  FLAT_GREY = 0xC0;   // the outer planes' every channel
     explicit FocusedStackSource(IrisSlide::LayerSize size) : _focused(size) {}
     IrisSlide::LayerSize size() const noexcept override { return _focused.size(); }
     const IrisSlide::SourceMeasurements& measurements() const noexcept override { return _focused.measurements(); }
-    std::uint32_t planes() const noexcept override { return PLANES; }
+    std::uint32_t planes() const noexcept override { return STACK_PLANES; }
     std::uint64_t read_scratch_bytes() const noexcept override { return 0; }
     void read_tile(std::uint32_t x, std::uint32_t y, std::span<std::uint8_t> rgba) override
     {
         constexpr std::size_t PLANE_BYTES = std::size_t{TILE} * TILE * IrisSlide::RGBA_BYTES;
-        for (std::uint32_t plane = 0; plane < PLANES; ++plane) {
+        for (std::uint32_t plane = 0; plane < STACK_PLANES; ++plane) {
             const auto out = rgba.subspan(plane * PLANE_BYTES, PLANE_BYTES);
-            if (plane == PLANES / 2) { _focused.read_tile(x, y, out); continue; }
+            if (plane == STACK_PLANES / 2) { _focused.read_tile(x, y, out); continue; }
             for (std::size_t at = 0; at < PLANE_BYTES; at += IrisSlide::RGBA_BYTES) {
                 out[at] = out[at + 1] = out[at + 2] = FLAT_GREY;
                 out[at + 3] = 0xFF;   // opaque

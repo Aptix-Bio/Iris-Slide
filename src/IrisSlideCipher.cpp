@@ -14,14 +14,16 @@ using Cipher::CELL_SIDE;
 static_assert(CELL_SIDE == Network::CELL_SIDE, "the public cell is the network's");
 using Iris::File::constants::CipherStreams;
 
-/// Row 0 of @p tables, the row a VQ index stream codes with: its u16 frequencies, little-endian.
+/// The row of the entropy tables a VQ index stream codes with (IFE spec, Cipher Entropy Tables).
+constexpr std::uint16_t VQ_INDEX_ROW = 0;
+
+/// Row VQ_INDEX_ROW of @p tables, its frequencies read through IFE's lens over the block.
 std::shared_ptr<const RansTable> table_of(const Iris::File::CipherEntryView::EntropyTables& tables)
 {
-    if (tables.rows.empty()) throw std::runtime_error("entropy tables hold no row 0 for the VQ index streams");
-    const auto row = tables.rows.front();
-    std::vector<std::uint16_t> frequencies(row.size() / sizeof(std::uint16_t));
-    for (std::size_t symbol = 0; symbol < frequencies.size(); ++symbol)
-        frequencies[symbol] = Iris::File::load<std::uint16_t>(row.data() + symbol * sizeof(std::uint16_t));
+    if (tables.rowCount <= VQ_INDEX_ROW) throw std::runtime_error("entropy tables hold no row 0 for the VQ index streams");
+    std::vector<std::uint16_t> frequencies(tables.symbols(VQ_INDEX_ROW));
+    for (std::uint32_t symbol = 0; symbol < frequencies.size(); ++symbol)
+        frequencies[symbol] = tables.frequency(VQ_INDEX_ROW, symbol);
     return std::make_shared<const RansTable>(tables.precision, frequencies);
 }
 

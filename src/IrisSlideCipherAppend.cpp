@@ -332,7 +332,7 @@ CipherAppendInfo append(const CipherAppendDesc& desc)
         File::CipherRunPlacement placed {};
         {
             const File::Builder builder = File::Builder::create({.memory = &memory, .head = fields.file_size});
-            placed = builder.append_cipher(std::span(&entry, 1));
+            throw_if_failed(builder.append_cipher(std::span(&entry, 1), placed));   // IFE's failure as IFE returned it (D12)
         }
         // FILE_SIZE, the revision and FILE_SUMMARY's run, then the tile table's pointer to the cipher,
         // the write that makes it the slide's: until then a reader finds none. IFE's Builder appends
