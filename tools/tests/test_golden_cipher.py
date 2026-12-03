@@ -83,6 +83,40 @@ class SyntheticPatient(unittest.TestCase):
         self.assertTrue(specimen["accessionIdentifier"]["value"].startswith("TEST-"))
 
 
+class CodedSpecimen(unittest.TestCase):
+    """The specimen is coded in SNOMED CT as FHIR R4 binds it (each concept active and its preferred term
+    read from tx.fhir.org, 2026-12-03), and every resource carries its narrative (dom-6)."""
+
+    SNOMED = "http://snomed.info/sct"
+
+    def setUp(self) -> None:
+        self.bundle = json.loads(bundle_bytes())
+        self.resources = {entry["resource"]["resourceType"]: entry["resource"] for entry in self.bundle["entry"]}
+
+    def coded(self, concept: dict, code: str, display: str) -> None:
+        self.assertEqual(concept["coding"], [{"system": self.SNOMED, "code": code, "display": display}])
+
+    def test_the_specimen_is_a_tissue_biopsy_of_soft_tissue_stained_with_hematoxylin_and_eosin(self) -> None:
+        specimen = self.resources["Specimen"]
+        self.assertEqual(specimen["status"], "available")
+        self.coded(specimen["type"], "119376003", "Tissue specimen")
+        self.coded(specimen["collection"]["method"], "86273004", "Biopsy")
+        self.coded(specimen["collection"]["bodySite"], "87784001", "Soft tissue")
+        (processing,) = specimen["processing"]
+        self.coded(processing["procedure"], "104210008", "Hematoxylin and eosin stain method")
+
+    def test_the_specimen_names_its_patient_by_the_bundle_entry(self) -> None:
+        patient_url = next(entry["fullUrl"] for entry in self.bundle["entry"] if entry["resource"]["resourceType"] == "Patient")
+        self.assertEqual(self.resources["Specimen"]["subject"], {"reference": patient_url})
+
+    def test_the_bundle_is_a_collection_and_every_resource_has_its_narrative(self) -> None:
+        self.assertEqual(self.bundle["type"], "collection")
+        for resource in self.resources.values():
+            with self.subTest(resource=resource["resourceType"]):
+                self.assertEqual(resource["text"]["status"], "generated")
+                self.assertTrue(resource["text"]["div"].startswith('<div xmlns="http://www.w3.org/1999/xhtml">'))
+
+
 class I2sPairs(unittest.TestCase):
     def test_each_pair_is_an_i2s_01_key_and_the_slide_identifier_is_test_data_not_phi(self) -> None:
         pairs = dict(I2S_PAIRS)

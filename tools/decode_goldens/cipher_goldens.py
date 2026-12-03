@@ -40,24 +40,53 @@ I2S_PAIRS = (
 # "test health data"), on the bundle and on each resource.
 _TEST_DATA = {"security": [{"system": "http://terminology.hl7.org/CodeSystem/v3-ActReason", "code": "HTEST",
                             "display": "test health data"}]}
-_MRN = {"coding": [{"system": "http://terminology.hl7.org/CodeSystem/v2-0203", "code": "MR"}]}
-# A synthetic patient and the specimen the slide was cut from: a FHIR Bundle, as a laboratory's
-# record is written into a slide, every value made up and named as test data.
+_MRN = {"coding": [{"system": "http://terminology.hl7.org/CodeSystem/v2-0203", "code": "MR", "display": "Medical record number"}]}
+_SNOMED = "http://snomed.info/sct"
+
+
+def _snomed(code: str, display: str) -> dict[str, object]:
+    """A SNOMED CT concept as a FHIR CodeableConcept: its code and preferred term, and the term as text."""
+    return {"coding": [{"system": _SNOMED, "code": code, "display": display}], "text": display}
+
+
+def _narrative(text: str) -> dict[str, str]:
+    """A resource's generated narrative (FHIR's dom-6 best practice): its summary as XHTML."""
+    return {"status": "generated", "div": f'<div xmlns="http://www.w3.org/1999/xhtml">{text}</div>'}
+
+
+# A synthetic patient and the specimen the slide was cut from: a FHIR R4 (4.0.1) Bundle of type
+# collection, as a laboratory's record is written into a slide, every value made up and named as test
+# data. The specimen is coded in SNOMED CT (the International edition, 2026-07-01, each concept active
+# and its preferred term read from HL7's terminology server, tx.fhir.org, 2026-12-03): a tissue specimen
+# (119376003) taken by biopsy (86273004) from soft tissue (87784001), and stained with hematoxylin and
+# eosin (104210008, a procedure, as Specimen.processing.procedure takes).
+_PATIENT_URL = "urn:uuid:7e1b0c5e-0000-4000-8000-000000000001"
 PATIENT_BUNDLE = {
     "resourceType": "Bundle",
     "type": "collection",
     "meta": _TEST_DATA,
     "entry": [
-        {"fullUrl": "urn:uuid:7e1b0c5e-0000-4000-8000-000000000001",
+        {"fullUrl": _PATIENT_URL,
          "resource": {"resourceType": "Patient", "id": "test-golden-patient", "meta": _TEST_DATA,
-                      "identifier": [{"type": _MRN, "system": "urn:oid:2.16.840.1.113883.19.5", "value": "TEST-0000001"}],
+                      "text": _narrative("Test Patient Golden, synthetic test data, MRN TEST-0000001"),
+                      "identifier": [{"use": "usual", "type": _MRN, "system": "urn:oid:2.16.840.1.113883.19.5", "value": "TEST-0000001"}],
+                      "active": True,
                       "name": [{"use": "official", "family": "Golden", "given": ["Test", "Patient"]}],
                       "gender": "unknown", "birthDate": "1970-01-01"}},
         {"fullUrl": "urn:uuid:7e1b0c5e-0000-4000-8000-000000000002",
          "resource": {"resourceType": "Specimen", "id": "test-golden-specimen", "meta": _TEST_DATA,
+                      "text": _narrative("Tissue specimen TEST-S26-000001 from soft tissue by biopsy, stained with hematoxylin and eosin; synthetic test data"),
                       "accessionIdentifier": {"system": "urn:oid:2.16.840.1.113883.19.5", "value": "TEST-S26-000001"},
-                      "subject": {"reference": "urn:uuid:7e1b0c5e-0000-4000-8000-000000000001"},
-                      "type": {"text": "Tissue"}}},
+                      "status": "available",
+                      "type": _snomed("119376003", "Tissue specimen"),
+                      "subject": {"reference": _PATIENT_URL},
+                      "receivedTime": "2026-12-02T11:00:00Z",
+                      "collection": {"collectedDateTime": "2026-12-02T09:00:00Z",
+                                     "method": _snomed("86273004", "Biopsy"),
+                                     "bodySite": _snomed("87784001", "Soft tissue")},
+                      "processing": [{"description": "Hematoxylin and eosin staining",
+                                      "procedure": _snomed("104210008", "Hematoxylin and eosin stain method"),
+                                      "timeDateTime": "2026-12-02T15:00:00Z"}]}},
     ],
 }
 
