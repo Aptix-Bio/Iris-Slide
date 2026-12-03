@@ -69,12 +69,15 @@ private:
 };
 
 constexpr IrisSlide::LayerSize SLIDE {.width = 6 * TILE, .height = 4 * TILE};   // 6 x 4 finest tiles
+/// Above this PSNR a scored plane is taken as all but lossless, as a flat plane is; tissue scores below it.
+constexpr double FLAT_PLANE_PSNR_DB = 55.0;
 
 /// A Z-stack of three planes whose middle plane, the one Iris-Slide shows, is TissueSource's slide
 /// and whose outer planes are flat grey, which AV1 stores all but exactly.
 class FocusedStackSource final : public IrisSlide::Source {
 public:
     static constexpr std::uint32_t PLANES = 3;
+    static constexpr std::uint8_t  FLAT_GREY = 0xC0;   // the outer planes' every channel
     explicit FocusedStackSource(IrisSlide::LayerSize size) : _focused(size) {}
     IrisSlide::LayerSize size() const noexcept override { return _focused.size(); }
     const IrisSlide::SourceMeasurements& measurements() const noexcept override { return _focused.measurements(); }
@@ -82,13 +85,13 @@ public:
     std::uint64_t read_scratch_bytes() const noexcept override { return 0; }
     void read_tile(std::uint32_t x, std::uint32_t y, std::span<std::uint8_t> rgba) override
     {
-        constexpr std::size_t PLANE_BYTES = std::size_t{TILE} * TILE * 4;
+        constexpr std::size_t PLANE_BYTES = std::size_t{TILE} * TILE * IrisSlide::RGBA_BYTES;
         for (std::uint32_t plane = 0; plane < PLANES; ++plane) {
             const auto out = rgba.subspan(plane * PLANE_BYTES, PLANE_BYTES);
             if (plane == PLANES / 2) { _focused.read_tile(x, y, out); continue; }
-            for (std::size_t at = 0; at < PLANE_BYTES; at += 4) {
-                out[at] = out[at + 1] = out[at + 2] = 0xC0;
-                out[at + 3] = 0xFF;
+            for (std::size_t at = 0; at < PLANE_BYTES; at += IrisSlide::RGBA_BYTES) {
+                out[at] = out[at + 1] = out[at + 2] = FLAT_GREY;
+                out[at + 3] = 0xFF;   // opaque
             }
         }
     }
@@ -298,7 +301,7 @@ TEST_CASE("A Z-stack's log scores its in-focus plane, the one Iris-Slide shows",
     const double decoded = std::stod(value_of(lines, "decoded_psnr_db"));
     INFO("decoded PSNR " << decoded << " dB");
     CHECK(std::isfinite(decoded));
-    CHECK(decoded < 55.0);   // the tissue's error, where a flat plane's is all but none
+    CHECK(decoded < FLAT_PLANE_PSNR_DB);   // the tissue's error, where a flat plane's is all but none
 }
 
 TEST_CASE("A Z-stack's network is trained on its in-focus plane, the one Iris-Slide shows", "[Encode_21][Encode_25]")
@@ -321,7 +324,7 @@ TEST_CASE("A Z-stack's network is trained on its in-focus plane, the one Iris-Sl
     CHECK(value_of(lines, "trainer") == "cpu");
     const double held_decoded = std::stod(value_of(lines, "held_out_decoded_psnr_db"));
     INFO("held-out decoded PSNR " << held_decoded << " dB");
-    CHECK(held_decoded < 55.0);   // the tissue's samples, where a flat plane's are all but lossless
+    CHECK(held_decoded < FLAT_PLANE_PSNR_DB);   // the tissue's samples, where a flat plane's are all but lossless
     CHECK(std::stod(value_of(lines, "network_psnr_db")) > 0.0);
 }
 
