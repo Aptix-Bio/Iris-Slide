@@ -53,6 +53,7 @@
 #include "IrisFileExtension.hpp"
 #include "IrisSlideAv1Tiles.hpp"
 #include "IrisSlideCore.hpp"
+#include "IrisSlideEncoderCipher.hpp"
 #include "IrisSlideSource.hpp"
 #include "IrisSlideTiles.hpp"
 #include "dav1d_support.hpp"
@@ -489,7 +490,7 @@ TEST_CASE("The cipher goldens carry their network, codebook, I2S pairs and test 
         IrisSlide::CipherGetInfo cipher;
         REQUIRE(IrisSlide::get_cipher({.slide = slide, .layer = static_cast<std::uint32_t>(info.extent.layers.size() - 1)}, cipher).succeeded());
         CHECK(cipher.model.contract == Iris::File::constants::ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS);
-        CHECK(cipher.codebook.entries == 16);
+        CHECK(cipher.codebook.entries == IrisSlide::CODEBOOK_ENTRIES_DEFAULT);   // the recipe encodes at the default (D37)
         CHECK(cipher.tile_streams == Iris::File::constants::CipherStreams::CIPHER_STREAM_VQ_INDICES);
         const auto& attributes = info.metadata.attributes;
         CHECK(attributes.type == IrisSlide::METADATA_I2S);

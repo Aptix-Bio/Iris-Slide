@@ -6,8 +6,8 @@
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO Aptix-Bio/Iris-File-Extension
-    REF 7030499a1040fb151ed24b23de2985e292bc10b6
-    SHA512 902ba5513c833c7de3bdba3b8da00481f2a3a5fc9920e30f08ced1729ab78bc986a2e970c821ff59811999f7b7dc084bfe3a8cce1b22b4c494a62c51e2d704f5
+    REF c86205f240616dab8e4064748c801c3c96aa4707
+    SHA512 70682e6d3c80083348cbeb0ca5573f173bb13cf3d755ead803fbd1a9b6c7efbbe1b3f7e0829369925df2d4245bc2536339ed6b9e4bd7c3db699caa8af4741da1
     HEAD_REF main
 )
 # IFE generates its block layer from spec/*.json at configure (generator/, standard library only).

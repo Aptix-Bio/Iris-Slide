@@ -171,7 +171,7 @@ inline std::pair<py::array_t<std::uint16_t>, TileIndicesInfo> _read_tile_indices
                                                                                   std::uint32_t tile)
 {
     const TileReadInfo read = _get_tile_read_info(slide, layer, tile, std::nullopt);
-    const std::size_t side = read.length / 4;
+    const std::size_t side = read.length / Cipher::CELL_SIDE;
     auto array = py::array_t<std::uint16_t>(std::vector<std::size_t>{side, side});
     TileIndicesInfo info;
     Iris::Result indices;
