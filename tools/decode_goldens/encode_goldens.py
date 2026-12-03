@@ -28,6 +28,7 @@ def encoder_arguments(executable: Path, folder: Path, encode: Encode) -> list[st
         "-o", str(folder / encode.folder),
         "-e", str(encode.encoding),
         "--layer-step", str(encode.layer_step),
+        "--network", "none",   # the goldens carry no cipher: their bytes are the tiles' alone, as pinned
     ]
 
 

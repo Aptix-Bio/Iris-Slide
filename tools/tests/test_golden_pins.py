@@ -30,14 +30,15 @@ from decode_goldens.pins import Pin, pin_line, pins  # noqa: E402
 
 _MODULES = ("decode_goldens", "decode_goldens.layout", "decode_goldens.htj2k", "decode_goldens.dicom_frames",
             "decode_goldens.convert", "decode_goldens.pick_window", "decode_goldens.make_sources",
-            "decode_goldens.encode_goldens", "decode_goldens.pins", "decode_goldens.recipe")
+            "decode_goldens.encode_goldens", "decode_goldens.cipher_goldens", "decode_goldens.pins", "decode_goldens.recipe")
 _CODECS = ("pydicom", "imagecodecs", "numpy", "PIL")
 
 
 class Layout(unittest.TestCase):
-    def test_the_set_is_the_two_sources_then_the_six_encodes_in_their_order(self) -> None:
-        self.assertEqual(golden_paths(), tuple(source_path(name) for name in SOURCES)
-                         + tuple(encode.golden for encode in encodes()))
+    def test_the_six_encodes_follow_the_sources_and_the_pixels_in_their_order(self) -> None:
+        # The whole order, the cipher goldens last, is test_golden_cipher.py's.
+        encoded = tuple(encode.golden for encode in encodes())
+        self.assertEqual(golden_paths()[len(SOURCES) + 1:len(SOURCES) + 1 + len(encoded)], encoded)
 
     def test_each_encode_reads_one_of_the_sources(self) -> None:
         sources = {source_path(name) for name in SOURCES}
@@ -70,6 +71,7 @@ class EncoderArguments(unittest.TestCase):
             "-o", str(folder / "iris" / "step4"),
             "-e", "av1",
             "--layer-step", "4",
+            "--network", "none",
         ])
 
 
