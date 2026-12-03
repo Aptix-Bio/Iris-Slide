@@ -1,13 +1,15 @@
 /**
  * @file IrisSlideCipherAppend.cpp
- * @brief A slide's codec cipher appended to it in place (CipherStreamWriter_32.8).
+ * @brief A slide's codec cipher appended to it in place (CipherStreamWriter_32.8,
+ * CipherAppendPublic_32.14), and the version-2 index file read for the command line.
  *
- * RTM Encode_18
+ * RTM Encode_18, Api_09
  *
  * The Iris Slide Encoder is licensed under the MIT software license.
  */
 #include "IrisSlidePriv.hpp"
 #include "IrisSlideCipherAppend.hpp"
+#include "IrisSlideIndexFile.hpp"
 #include "IrisSlideRans.hpp"
 
 #include <algorithm>
@@ -63,12 +65,9 @@ struct SlideFields {
 File::Parser parsed(const std::filesystem::path& path, const File::Abstraction::File*& file)
 {
     File::Parser parser;
-    const Iris::Result mapped = File::create_parser({.filepath = path}, parser);
-    if (mapped.failed()) throw std::invalid_argument(path.string() + " could not be read: " + mapped.message);
-    const Iris::Result valid = parser.validate_file_structure();
-    if (valid.failed()) throw std::invalid_argument(path.string() + " is not a valid Iris slide: " + valid.message);
-    const Iris::Result lifted = parser.abstraction(file);
-    if (lifted.failed()) throw std::invalid_argument(path.string() + " could not be read: " + lifted.message);
+    throw_if_failed(File::create_parser({.filepath = path}, parser));
+    throw_if_failed(parser.validate_file_structure());
+    throw_if_failed(parser.abstraction(file));
     return parser;
 }
 
@@ -197,7 +196,7 @@ void check_desc(const CipherAppendDesc& desc)
     if (desc.lanes == 0) refuse(desc, "0 lanes; 1 to " + std::to_string(RANS_LANES_MAX));
     const Cipher::Codebook& book = desc.codebook;
     if (book.role == CodebookRoles::CODEBOOK_ROLE_UNDEFINED) {
-        if (!desc.tile_indices.empty()) refuse(desc, "it has tile indices and no codebook");
+        if (!desc.tile_indices.empty() || !desc.tile_lanes.empty()) refuse(desc, "it has tile indices and no codebook");
         return;
     }
     if (File::constants::member_name(book.role).empty())
@@ -231,6 +230,20 @@ void check_against(const CipherAppendDesc& desc, const File::Abstraction::File& 
     std::uint64_t tiles = 0;
     for (std::uint64_t layer = desc.layers.start; layer <= last; ++layer)
         tiles += std::uint64_t{layers[layer].xTiles} * layers[layer].yTiles;
+    if (!desc.tile_lanes.empty()) {   // coded already: the table is checked when it is built
+        if (!desc.tile_indices.empty()) refuse(desc, "it has both tile indices and coded tiles");
+        if (desc.tile_lanes.size() != tiles)
+            refuse(desc, "coded streams for " + std::to_string(desc.tile_lanes.size()) + " tiles; its layers have " + std::to_string(tiles));
+        if (desc.frequencies.size() != desc.codebook.entries)
+            refuse(desc, "a table of " + std::to_string(desc.frequencies.size()) + " frequencies for a codebook of " +
+                         std::to_string(desc.codebook.entries));
+        try {
+            (void)RansTable(desc.precision, desc.frequencies);
+        } catch (const std::exception& e) {
+            refuse(desc, std::string("its table: ") + e.what());
+        }
+        return;
+    }
     if (desc.tile_indices.size() != tiles)
         refuse(desc, "indices for " + std::to_string(desc.tile_indices.size()) + " tiles; its layers have " + std::to_string(tiles));
     const std::uint32_t length = file.tileTable.tileLength;
@@ -287,7 +300,17 @@ CipherAppendInfo append(const CipherAppendDesc& desc)
     }
 
     const bool has_codebook = desc.codebook.role != CodebookRoles::CODEBOOK_ROLE_UNDEFINED;
-    const CodedTiles streams = has_codebook ? coded(desc) : CodedTiles {};
+    CodedTiles streams = has_codebook && desc.tile_lanes.empty() ? coded(desc) : CodedTiles {};
+    if (has_codebook && !desc.tile_lanes.empty()) {   // coded by the caller as it went
+        streams.precision = desc.precision;
+        streams.frequencies.assign(desc.frequencies.begin(), desc.frequencies.end());
+        streams.tiles.assign(desc.tile_lanes.begin(), desc.tile_lanes.end());
+        for (const auto& tile : desc.tile_lanes) {
+            if (tile.empty()) continue;
+            ++streams.stored;
+            for (const auto& lane : tile) streams.bytes += lane.size();
+        }
+    }
     const auto model = bytes_of(desc.model.serialized);
     const auto stored = bytes_of(desc.codebook.stored);
     const File::CipherCodebookInfo book {
@@ -299,7 +322,7 @@ CipherAppendInfo append(const CipherAppendDesc& desc)
         .lastLayer  = static_cast<std::uint16_t>(desc.layers.start + desc.layers.number - 1),
         .contract   = desc.model.contract, .model = model, .codebook = has_codebook ? &book : nullptr};
     const std::size_t capacity = static_cast<std::size_t>(fields.file_size) + model.size() + stored.size() + streams.bytes +
-                                 desc.tile_indices.size() * FRAMING_A_TILE + streams.frequencies.size() * 2 + CAPACITY_SLACK;
+                                 streams.tiles.size() * FRAMING_A_TILE + streams.frequencies.size() * 2 + CAPACITY_SLACK;
 
     CipherAppendInfo info {.stored_tiles = streams.stored, .precision = streams.precision};
     Rollback rollback {.path = desc.slide, .fields = fields};
@@ -344,14 +367,18 @@ CipherAppendInfo append(const CipherAppendDesc& desc)
 }
 }  // namespace
 
-// RTM Encode_18
+// RTM Encode_18, Api_09
 Result append_cipher(const CipherAppendDesc& desc, CipherAppendInfo& info) noexcept
 {
     try {
         info = append(desc);
         return Result::success();
+    } catch (const ResultFailure& failure) {   // IFE's own domain and code (D12)
+        return failure.result();
     } catch (const std::exception& e) {
         return codec_failure(SlideError::ENCODER_FAILED, e.what());
+    } catch (...) {
+        return codec_failure(SlideError::ENCODER_FAILED, "append_cipher: an unknown exception");
     }
 }
 

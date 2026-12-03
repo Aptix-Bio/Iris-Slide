@@ -472,6 +472,49 @@ TEST_CASE("This build's AV1 encode of the sampled Z-stack tiles is its pinned ha
     check_tile_encodes(GOLDENS[Z5_S2].slide, SOURCE_Z5, STACK_PLANES);
 }
 
+// RTM Testing_05 (CipherGoldens_32.17): each cipher golden as the recipe made it
+// (tools/decode_goldens/cipher_goldens.py): its slide network under the RGB corrections contract with
+// its codebook and index streams for the finest layer, the scanner's I2S 0.1 pairs with the slide's
+// identifier a TEST- value marked as not PHI, and a synthetic patient's FHIR bundle as its clinical
+// stream, marked as test data; and its scores pinned, the target a viewer's test holds its drawing to.
+TEST_CASE("The cipher goldens carry their network, codebook, I2S pairs and test patient, and their scores are pinned", "[.goldens][golden_cipher][Testing_05]")
+{
+    for (const char* path : {"cipher/grid_8x8.jpeg.cpu.iris", "cipher/grid_8x8.av1.cpu.iris"}) {
+        INFO(path);
+        const std::filesystem::path file = goldens_folder() / path;
+        const IrisSlide::Slide slide = IrisSlide::open_slide({.filePath = file.string()});
+        REQUIRE(slide);
+        IrisSlide::SlideInfo info;
+        REQUIRE(IrisSlide::get_slide_info(slide, info).succeeded());
+        IrisSlide::CipherGetInfo cipher;
+        REQUIRE(IrisSlide::get_cipher({.slide = slide, .layer = static_cast<std::uint32_t>(info.extent.layers.size() - 1)}, cipher).succeeded());
+        CHECK(cipher.model.contract == Iris::File::constants::ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS);
+        CHECK(cipher.codebook.entries == 16);
+        CHECK(cipher.tile_streams == Iris::File::constants::CipherStreams::CIPHER_STREAM_VQ_INDICES);
+        const auto& attributes = info.metadata.attributes;
+        CHECK(attributes.type == IrisSlide::METADATA_I2S);
+        CHECK(attributes.version == 1);   // I2S 0.1, major << 8 | minor
+        REQUIRE(attributes.contains("DigitalImageIdentifier"));
+        CHECK(attributes.at("DigitalImageIdentifier") == u8"TEST-S26-000001-A1-1");
+        CHECK(attributes.at("DigitalImageIdentifierIsPHI") == u8"false");
+        Iris::File::Parser parser;
+        REQUIRE(Iris::File::create_parser({.filepath = file}, parser).succeeded());
+        REQUIRE(parser.validate_file_structure().succeeded());
+        const Iris::File::Abstraction::File* abstraction = nullptr;
+        REQUIRE(parser.abstraction(abstraction).succeeded());
+        REQUIRE(abstraction->clinicalSize > 0);
+        REQUIRE(abstraction->clinicalOffset + abstraction->clinicalSize <= parser.size());
+        const std::string_view stream(reinterpret_cast<const char*>(parser.data() + abstraction->clinicalOffset),   // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): the file's bytes as text
+                                      static_cast<std::size_t>(abstraction->clinicalSize));
+        CHECK(stream.starts_with(R"({"entry":)"));
+        CHECK(stream.find(R"("resourceType":"Bundle")") != std::string_view::npos);
+        CHECK(stream.find(R"("code":"HTEST")") != std::string_view::npos);
+        CHECK(stream.find(R"("value":"TEST-0000001")") != std::string_view::npos);
+        const std::string key = std::string(path) + "|";
+        CHECK(std::ranges::any_of(DECODE_GOLDEN_CIPHER_SCORES, [&key](std::string_view pin) { return pin.starts_with(key); }));
+    }
+}
+
 TEST_CASE("The goldens' hash is SHA-256: NIST's examples give their published digests", "[Testing_05]")
 {
     const auto digest = [](std::string_view text, std::size_t repeat = 1) {

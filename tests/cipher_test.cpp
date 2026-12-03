@@ -23,6 +23,7 @@
 #include "IrisBuffer.hpp"
 #include "IrisCore.hpp"
 #include "IrisSlideCipherAppend.hpp"
+#include "IrisSlideIndexFile.hpp"
 #include "IrisSlideCore.hpp"
 #include "IrisSlideTiles.hpp"
 

@@ -7,7 +7,7 @@
  * CipherStreamWriter_32.8 (decided 2026-12-02): the ONNX model, and the codebook and tiles' VQ
  * indices of a version-2 index file, appended to an encoded slide as its CIPHER run. The model and
  * the indices serve the layer the index file names, or the highest-resolution layer with a model
- * alone. This file only parses arguments. See IrisSlideCipherAppend.hpp.
+ * alone. This file only parses arguments. See IrisSlideCipherAppend.hpp and IrisSlideIndexFile.hpp.
  *
  * The Iris Slide Encoder is licensed under the MIT software license.
  */
@@ -23,6 +23,7 @@
 
 #include "IrisCore.hpp"
 #include "IrisSlideCipherAppend.hpp"
+#include "IrisSlideIndexFile.hpp"
 #include "IrisSlideCore.hpp"
 #include "IrisSlideTiles.hpp"
 

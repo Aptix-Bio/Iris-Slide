@@ -23,6 +23,7 @@
 #include <thread>
 
 #include "IrisSlideCore.hpp"
+#include "IrisSlideEncoderCipher.hpp"
 #include "IrisSlideEncoderOptions.hpp"
 
 // RTM Encode_09
@@ -39,6 +40,7 @@ constexpr int EXIT_DONE = 0, EXIT_ENCODE_FAILED = 1, EXIT_USAGE = 2;
 std::string help ()
 {
     const IrisSlide::EncoderDesc defaults;
+    const IrisSlide::EncoderCipher cipher_defaults;
     return std::format(
         "IrisSlideEncoder encodes a whole-slide image as an Iris slide (.iris).\n"
         "  -s, --source PATH        the slide: a DICOM whole-slide instance (JPEG, JPEG 2000 or HTJ2K frames)\n"
@@ -50,9 +52,16 @@ std::string help ()
         "      --effort N           how hard to work on each tile, 0 (fastest) to 6 (slowest, usually smallest); av1 only (default {})\n"
         "      --memory-budget GIB  memory held at once at most, less under memory pressure (default: half of physical memory)\n"
         "  -c, --concurrency N      worker threads (default: every core, {} here)\n"
+        "      --network NAME       the slide's network, trained on its own tiles and written in its cipher: reference or none (default reference)\n"
+        "      --codebook N         the codebook's entries, added after the network; 0 for none (default {})\n"
+        "      --lambda X           the codebook's rate weight: a cell's entry costs its squared error plus X times its bits (default {})\n"
+        "      --samples N          the tiles the network trains on, a quarter held out (default {})\n"
+        "      --validate on|off    run the trained network through ONNX Runtime before embedding it (default off; needs a build with IRIS_SLIDE_VALIDATION=ON)\n"
+        "      --i2s KEY=VALUE      one of the slide's I2S attributes, the scanner's; repeat for each (needs --i2s-version)\n"
+        "      --i2s-version M.N    the I2S version the attributes follow, such as 0.1\n"
         "  -h, --help               this text\n",
         defaults.quality, IrisSlide::subsampling_name(defaults.subsampling), defaults.layer_step, int(defaults.effort),
-        defaults.concurrency);
+        defaults.concurrency, cipher_defaults.codebook_entries, cipher_defaults.codebook_lambda, cipher_defaults.samples);
 }
 /// A whole decimal number; throws std::invalid_argument naming @p flag and the text otherwise.
 std::uint64_t number_of (std::string_view flag, std::string_view text)
@@ -77,6 +86,36 @@ std::uint64_t gib_of (std::string_view text)
     if (bytes > MAX_BYTES) throw std::invalid_argument("memory budget " + copy + " GiB is above 2^64 bytes");
     return static_cast<std::uint64_t>(bytes);
 }
+/// The network named on the command line (RTM Encode_22); a caller's own trainer is a C++ caller's.
+IrisSlide::EncoderNetwork network_of (std::string_view name)
+{
+    if (name == "reference") return IrisSlide::EncoderNetwork::NETWORK_REFERENCE;
+    if (name == "none") return IrisSlide::EncoderNetwork::NETWORK_NONE;
+    throw std::invalid_argument("network \"" + std::string(name) + "\" is not reference or none");
+}
+/// An I2S version, MAJOR.MINOR, each 0 to 255, packed as the file stores it: major << 8 | minor
+/// (RTM Identity_07).
+std::uint16_t i2s_version_of (std::string_view text)
+{
+    const auto dot = text.find('.');
+    std::uint32_t major = 0, minor = 0;
+    const bool is_split = dot != std::string_view::npos && dot > 0 && dot + 1 < text.size();
+    const auto [major_end, major_error] = std::from_chars(text.data(), text.data() + (is_split ? dot : 0), major);
+    const auto [minor_end, minor_error] = std::from_chars(text.data() + (is_split ? dot + 1 : 0), text.data() + text.size(), minor);
+    const bool is_version = is_split && major_error == std::errc() && major_end == text.data() + dot && minor_error == std::errc() &&
+                            minor_end == text.data() + text.size() && major <= 0xFFU && minor <= 0xFFU;
+    if (!is_version) throw std::invalid_argument("--i2s-version takes MAJOR.MINOR, given \"" + std::string(text) + "\"");
+    return static_cast<std::uint16_t>(major << 8U | minor);
+}
+/// A finite number at least 0; the whole text must be the number.
+float lambda_of (std::string_view text)
+{
+    const std::string copy(text);
+    char* end = nullptr;
+    const double value = std::strtod(copy.c_str(), &end);
+    if (end != copy.c_str() + copy.size() || !std::isfinite(value) || value < 0) throw std::invalid_argument("lambda \"" + copy + "\" is not a number at least 0");
+    return static_cast<float>(value);
+}
 int usage (const std::string& why)
 {
     std::cerr << "IrisSlideEncoder: " << why << "\n" << help();
@@ -88,10 +127,17 @@ int encode_failed (const std::string& why)
     return EXIT_ENCODE_FAILED;
 }
 
-/// The arguments as an EncoderDesc; throws std::invalid_argument naming the one refused.
-IrisSlide::EncoderDesc desc_of (int argc, char const* argv[])
+/// What the command line asks for: the encode, and the slide's cipher (RTM Encode_22).
+struct Request {
+    IrisSlide::EncoderDesc   desc;
+    IrisSlide::EncoderCipher cipher;
+};
+/// The arguments as a Request; throws std::invalid_argument naming the one refused.
+Request request_of (int argc, char const* argv[])
 {
-    IrisSlide::EncoderDesc desc;
+    Request request;
+    IrisSlide::EncoderDesc& desc = request.desc;
+    IrisSlide::EncoderCipher& cipher = request.cipher;
     std::optional<IrisSlide::Subsampling> subsampling;   // the encoding's default unless named
     for (int i = 1; i < argc; ++i) {
         const std::string_view flag = argv[i];
@@ -110,18 +156,37 @@ IrisSlide::EncoderDesc desc_of (int argc, char const* argv[])
             desc.layer_step = IrisSlide::narrowed<std::uint32_t>(number_of(flag, value), "layer step");
         else if (flag == "-c" || flag == "--concurrency")
             desc.concurrency = IrisSlide::narrowed<std::uint32_t>(number_of(flag, value), "concurrency");
+        else if (flag == "--network") cipher.network = network_of(value);   // RTM Encode_22
+        else if (flag == "--codebook")
+            cipher.codebook_entries = IrisSlide::narrowed<std::uint32_t>(number_of(flag, value), "codebook entries");
+        else if (flag == "--lambda") cipher.codebook_lambda = lambda_of(value);
+        else if (flag == "--validate") {   // RTM Encode_24
+            if (value != "on" && value != "off") throw std::invalid_argument("validate \"" + std::string(value) + "\" is not on or off");
+            cipher.validate = value == "on";
+        }
+        else if (flag == "--samples")
+            cipher.samples = IrisSlide::narrowed<std::uint32_t>(number_of(flag, value), "samples");
+        else if (flag == "--i2s") {   // RTM Identity_07: the scanner's attributes, as the Python binding takes them
+            const auto equals = value.find('=');
+            if (equals == std::string_view::npos || equals == 0)
+                throw std::invalid_argument("--i2s takes KEY=VALUE, given \"" + std::string(value) + "\"");
+            desc.attributes.type = IrisSlide::METADATA_I2S;
+            desc.attributes[std::string(value.substr(0, equals))] = std::u8string(value.begin() + equals + 1, value.end());
+        }
+        else if (flag == "--i2s-version") desc.attributes.version = i2s_version_of(value);
         else throw std::invalid_argument("unknown argument \"" + std::string(flag) + "\"");
     }
     desc.subsampling = subsampling.value_or(IrisSlide::default_subsampling(desc.encoding));
+    if (!desc.attributes.empty() && desc.attributes.version == 0) throw std::invalid_argument("--i2s needs --i2s-version");
     if (desc.source.empty()) throw std::invalid_argument("a source slide is needed (-s)");
     if (desc.destination.empty()) desc.destination = desc.source.has_parent_path() ? desc.source.parent_path() : ".";
-    return desc;
+    return request;
 }
 
-int encode (const IrisSlide::EncoderDesc& desc)
+int encode (const Request& request)
 {
     IrisSlide::Encoder encoder;
-    const auto created = IrisSlide::create_encoder(desc, encoder);
+    const auto created = IrisSlide::create_encoder(request.desc, request.cipher, encoder);
     if (created.failed()) return encode_failed(created.message);
     const auto dispatched = IrisSlide::dispatch_encoder(encoder);
     if (dispatched.failed()) return encode_failed(dispatched.message);
@@ -156,13 +221,13 @@ int main (int argc, char const* argv[])
             const std::string_view flag = argv[i];
             if (flag == "-h" || flag == "--help") { std::cout << help(); return EXIT_DONE; }
         }
-        IrisSlide::EncoderDesc desc;
+        Request request;
         try {
-            desc = desc_of(argc, argv);
+            request = request_of(argc, argv);
         } catch (const std::invalid_argument& refused) {
             return usage(refused.what());
         }
-        return encode(desc);
+        return encode(request);
     } catch (const std::exception& error) {
         return encode_failed(error.what());
     } catch (...) {

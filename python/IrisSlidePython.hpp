@@ -10,6 +10,7 @@
  *
  */
 #include "IrisSlidePriv.hpp"
+#include "IrisSlideCipherAppend.hpp"
 #include <iomanip>
 namespace IrisSlide {
 Version _get_codec_version ()
@@ -91,6 +92,44 @@ inline std::pair<py::bytes, TileGetInfo> _get_tile (const Slide& slide, unsigned
     const py::bytes stream = info.stream ? py::bytes(static_cast<const char*>(info.stream->data()), info.bytes) : py::bytes();
     info.stream = nullptr;
     return {stream, info};
+}
+// RTM Api_09
+/// A default CipherAppendDesc, so Python's keyword defaults are the core's and are written once.
+const CipherAppendDesc CIPHER_APPEND_DEFAULTS;
+using TileIndicesArray = py::array_t<std::uint16_t, py::array::c_style | py::array::forcecast>;
+/// append_cipher with CipherAppendDesc's fields as arguments: the model and the codebook as bytes,
+/// each tile's indices as a uint16 array (an empty one omits the tile's stream). The interpreter lock
+/// is released while the slide is written; a failed Result is raised as RuntimeError with its message.
+inline CipherAppendInfo _append_cipher (const std::string& slide, std::uint32_t layer_start, std::uint32_t layer_count,
+                                        const py::bytes& model, Iris::File::constants::ModelContracts model_contract,
+                                        Iris::File::constants::CodebookRoles codebook_role, std::uint32_t codebook_entries,
+                                        std::uint16_t codebook_values, Iris::File::constants::CodebookDtypes codebook_dtype,
+                                        float codebook_scale, const py::bytes& codebook,
+                                        const std::vector<TileIndicesArray>& tile_indices, std::uint8_t lanes)
+{
+    const std::string_view model_bytes = model, codebook_bytes = codebook;
+    std::vector<std::span<const std::uint16_t>> tiles;
+    tiles.reserve(tile_indices.size());
+    for (const TileIndicesArray& indices : tile_indices) tiles.emplace_back(indices.data(), static_cast<std::size_t>(indices.size()));
+    const CipherAppendDesc desc {
+        .slide    = slide,
+        .layers   = {.start = layer_start, .number = layer_count},
+        .model    = {.contract = model_contract,
+                     .serialized = Iris::Wrap_weak_buffer_fom_data(model_bytes.data(), model_bytes.size())},
+        .codebook = {.role = codebook_role, .entries = codebook_entries, .values = codebook_values, .dtype = codebook_dtype,
+                     .scale = codebook_scale,
+                     .stored = codebook_bytes.empty() ? nullptr
+                                                      : Iris::Wrap_weak_buffer_fom_data(codebook_bytes.data(), codebook_bytes.size())},
+        .tile_indices = tiles,
+        .lanes    = lanes};
+    CipherAppendInfo info;
+    Iris::Result appended;
+    {
+        const py::gil_scoped_release released;
+        appended = append_cipher(desc, info);
+    }
+    raise_if_failed(appended);
+    return info;
 }
 inline py::array_t<uint8_t> _read_slide_tile (const Slide& __sl, const unsigned __li, const unsigned __ti)
 {
@@ -360,6 +399,26 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .def_readonly("global_index",       &TileGetInfo::global_index,  "The global tile index")
         .doc() = "What get_tile says of a tile, beside its stream";
 
+    // RTM Api_09: the Iris File Extension's cipher enumerations, as append_cipher takes them.
+    py::enum_<Iris::File::constants::ModelContracts>       (m, "ModelContract")
+        .value("MODEL_CONTRACT_UNDEFINED",          Iris::File::constants::ModelContracts::MODEL_CONTRACT_UNDEFINED)
+        .value("MODEL_CONTRACT_RGB_CORRECTIONS",    Iris::File::constants::ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS);
+    py::enum_<Iris::File::constants::CodebookRoles>        (m, "CodebookRole")
+        .value("CODEBOOK_ROLE_UNDEFINED",           Iris::File::constants::CodebookRoles::CODEBOOK_ROLE_UNDEFINED)
+        .value("CODEBOOK_ROLE_ADDED_AFTER_MODEL",   Iris::File::constants::CodebookRoles::CODEBOOK_ROLE_ADDED_AFTER_MODEL);
+    py::enum_<Iris::File::constants::CodebookDtypes>       (m, "CodebookDtype")
+        .value("CODEBOOK_DTYPE_UNDEFINED",          Iris::File::constants::CodebookDtypes::CODEBOOK_DTYPE_UNDEFINED)
+        .value("CODEBOOK_INT8",                     Iris::File::constants::CodebookDtypes::CODEBOOK_INT8)
+        .value("CODEBOOK_FP16",                     Iris::File::constants::CodebookDtypes::CODEBOOK_FP16);
+
+    py::class_<CipherAppendInfo>                            (m, "CipherAppendInfo")
+        .def_readonly("at",                 &CipherAppendInfo::at,           "The CIPHER block's byte offset, the slide's length before")
+        .def_readonly("run_size",           &CipherAppendInfo::run_size,     "The run, CIPHER to the stream offsets: FILE_SUMMARY's CIPHER_RUN_SIZE")
+        .def_readonly("total",              &CipherAppendInfo::total,        "The run and the tiles' streams: what the slide grew by")
+        .def_readonly("stored_tiles",       &CipherAppendInfo::stored_tiles, "The tiles whose index streams were written")
+        .def_readonly("precision",          &CipherAppendInfo::precision,    "The entropy table's probability bits; 0 with no codebook")
+        .doc() = "Where append_cipher put the cipher";
+
     py::class_<IrisSlide::Context_t,  IrisSlide::Context> (m, "Context")
         .doc() = "Iris Slide Context helper class used for access to GPU encoding and decoding methods. Use of a context is most beneficial when encoding or decoding multiple files as it can optimize and orchistrate an encoding queue.";
     
@@ -406,6 +465,19 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
           "Method to validate a whole slide image file to assess if the file path can produce a valid Iris Slide Slide. Returns a Result with possible erorr message on failure",
           py::arg("file_path"));
     
+    m.def("append_cipher",      &_append_cipher,
+          "Append a cipher to the slide at slide, in place: the ONNX model serving layer_count layers from layer_start (layer 0 the lowest resolution), and, with a codebook role, the codebook (codebook_entries entries of codebook_values values of codebook_dtype, as bytes, entry 0 all zero) and each tile of those layers' indices, one uint16 array a tile in tile offsets order, (tile length / 4) squared of them, an empty array omitting the tile's stream; coded in lanes rANS lanes. Copy the slide first to keep it unchanged. Returns where the cipher went (CipherAppendInfo); raises RuntimeError naming what it refuses, the slide left as it was",
+          py::arg("slide"), py::arg("layer_start"), py::arg("layer_count"), py::arg("model"),
+          py::arg("model_contract"),
+          py::arg("codebook_role")    = CIPHER_APPEND_DEFAULTS.codebook.role,
+          py::arg("codebook_entries") = CIPHER_APPEND_DEFAULTS.codebook.entries,
+          py::arg("codebook_values")  = CIPHER_APPEND_DEFAULTS.codebook.values,
+          py::arg("codebook_dtype")   = CIPHER_APPEND_DEFAULTS.codebook.dtype,
+          py::arg("codebook_scale")   = CIPHER_APPEND_DEFAULTS.codebook.scale,
+          py::arg("codebook")         = py::bytes(),
+          py::arg("tile_indices")     = std::vector<TileIndicesArray>(),
+          py::arg("lanes")            = CIPHER_APPEND_DEFAULTS.lanes);
+
     m.def("open_slide",         &_open_slide,
           "Method to open a whole slide image file at the given file path with optional Iris Slide Context for efficiency and GPU optimizations as well as a write_access boolean flag request mutable access. Returns a NULL object on failure. For more information about failure, use validate_slide_path and examine the result.message",
           py::arg("file_path"),

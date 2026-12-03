@@ -13,6 +13,7 @@ add_executable(
     rans_test.cpp
     cipher_test.cpp
     network_test.cpp
+    codebook_test.cpp
 )
 set(test_dependencies ${IrisSlideDependencies})
 if (IRIS_BUILD_ENCODER)
@@ -21,7 +22,7 @@ if (IRIS_BUILD_ENCODER)
                    local_slides_test.cpp dicom_series_test.cpp
                    retile_test.cpp reduce_test.cpp encoder_rewrite_test.cpp
                    dicom_frames_test.cpp dicom_source_test.cpp av1_tiles_test.cpp av1_decode_test.cpp tile_read_test.cpp memory_pressure_test.cpp
-                   decode_goldens_test.cpp)
+                   decode_goldens_test.cpp encoder_cipher_test.cpp fidelity_test.cpp)
     set(test_dependencies ${IrisSlideEncoderDependencies})
 endif()
 iris_slide_compile_settings(IrisSlideTests)
@@ -50,7 +51,16 @@ if (IRIS_BUILD_ENCODER)
         "jpeg_effort_refused|-s,absent.dcm,--effort,3|1|effort 3 is refused for TILE_ENCODING_JPEG"
         "argument_unknown|-s,absent.dcm,--colour,red|2|unknown argument \"--colour\""
         "source_missing|-q,90|2|a source slide is needed"
-        "source_absent|-s,absent.dcm|1|absent.dcm is not a file")
+        "source_absent|-s,absent.dcm|1|absent.dcm is not a file"
+        "network_unknown|-s,absent.dcm,--network,mlp|2|network \"mlp\" is not reference or none"
+        "lambda_negative|-s,absent.dcm,--lambda,-1|2|lambda \"-1\" is not a number at least 0"
+        "codebook_one|-s,absent.dcm,--codebook,1|1|a codebook of 1 entries"
+        "validate_unknown|-s,absent.dcm,--validate,yes|2|validate \"yes\" is not on or off"
+        # RTM Identity_07 (I2sOnCommandLine_32.19): a slide's I2S pairs from the command line, as Python takes them.
+        "i2s_no_equals|-s,absent.dcm,--i2s,Manufacturer|2|--i2s takes KEY=VALUE, given \"Manufacturer\""
+        "i2s_no_version|-s,absent.dcm,--i2s,Manufacturer=TEST|2|--i2s needs --i2s-version"
+        "i2s_version_malformed|-s,absent.dcm,--i2s-version,one|2|--i2s-version takes MAJOR.MINOR, given \"one\""
+        "i2s_taken|-s,absent.dcm,--i2s,Manufacturer=TEST,--i2s-version,0.1|1|absent.dcm is not a file")
     foreach(case IN LISTS cli_cases)
         string(REPLACE "|" ";" fields "${case}")
         list(GET fields 0 name)
@@ -100,7 +110,7 @@ if (IRIS_BUILD_ENCODER)
     # The decoded-pixel pins, generated from decode_goldens_pins.cmake so they are written once.
     include(${CMAKE_CURRENT_SOURCE_DIR}/decode_goldens_pins.cmake)
     set(pin_header "// Generated from tests/decode_goldens_pins.cmake; edit that file.\n#pragma once\n#include <array>\n#include <string_view>\n")
-    foreach(list DECODE_GOLDEN_PIXELS DECODE_GOLDEN_TILE_ENCODES)
+    foreach(list DECODE_GOLDEN_PIXELS DECODE_GOLDEN_TILE_ENCODES DECODE_GOLDEN_CIPHER_SCORES)
         set(rows "")
         list(LENGTH ${list} count)
         foreach(pin IN LISTS ${list})
@@ -124,7 +134,7 @@ if (IRIS_BUILD_ENCODER)
              COMMAND ${CMAKE_COMMAND} -DDEST=${IRIS_SLIDE_GOLDENS} -P ${PROJECT_SOURCE_DIR}/scripts/fetch_decode_goldens.cmake)
     set_tests_properties(decode_goldens_fetch PROPERTIES FIXTURES_SETUP decode_goldens)
     # One test per check, so a parallel ctest runs them side by side.
-    foreach(check source_single source_z5 jpeg_s2 av1_s2 z5_s2 jpeg_s4 av1_s4 z5_s4 av1_tiles z5_tiles)
+    foreach(check source_single source_z5 jpeg_s2 av1_s2 z5_s2 jpeg_s4 av1_s4 z5_s4 av1_tiles z5_tiles cipher)
         add_test(NAME decode_golden_${check} COMMAND IrisSlideTests "[golden_${check}]")
         set_tests_properties(decode_golden_${check} PROPERTIES FIXTURES_REQUIRED decode_goldens LABELS Testing_05)
     endforeach()
@@ -143,6 +153,19 @@ if (IRIS_BUILD_ENCODER)
         set_tests_properties(${name} PROPERTIES FIXTURES_REQUIRED decode_goldens LABELS Encode_12)
     endforeach()
     set_tests_properties(encode_goldens_full PROPERTIES LABELS "Encode_12;full")
+    # RTM Api_09
+    # CipherAppendPublic_32.14: Iris-Slide's public headers as a consumer sees them. This executable
+    # takes IrisSlideStatic's include directories alone (include/, Iris-Headers' and IFE's), with none
+    # of src/, as a parent build (ARCHITECTURE D31) or an installed package does, so a call declared
+    # only in a private header does not compile here. It appends a cipher to a copy of a decode golden.
+    # A static library's consumer imports nothing from a DLL, so both export macros are blank, as
+    # iris_slide_compile_settings leaves IFE's.
+    if (TARGET IrisSlideStatic)
+        add_executable(IrisSlidePublicTests cipher_append_public_test.cpp)
+        target_compile_definitions(IrisSlidePublicTests PRIVATE IRIS_EXPORT= IFE_EXPORT= IRIS_SLIDE_GOLDENS="${IRIS_SLIDE_GOLDENS}")
+        target_link_libraries(IrisSlidePublicTests PRIVATE IrisSlideStatic Catch2::Catch2WithMain)
+        catch_discover_tests(IrisSlidePublicTests PROPERTIES FIXTURES_REQUIRED decode_goldens)
+    endif()
 endif()
 # RTM Testing_01
 # LocalSlideInputs_22.6: the folder of the maintainer's own slides the local-slide

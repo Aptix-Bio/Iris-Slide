@@ -24,9 +24,6 @@
 namespace IrisSlide::Network {
 namespace {
 
-/// The chunks a batch's gradient is summed over, each in its own order, then added in chunk order:
-/// fixed, so the thread count never changes a sum.
-constexpr std::uint32_t CHUNKS = 64;
 constexpr float         EIGHT_BIT = 255.0F;
 
 // MARK: - Arithmetic of Iris-Slide's own, the same on every platform
@@ -101,18 +98,6 @@ void features_of (std::span<const std::uint8_t> decoded, std::uint32_t length, s
     for (std::uint32_t at = 0; at < POSITION_INPUTS; ++at) out[PATCH_INPUTS + 3 + at] = 0.0F;
 }
 
-/// Cell @p cell's 48 values of @p tile, of edge @p length, in 0..1, its pixels in row order, RGB together.
-void cell_values (std::span<const std::uint8_t> tile, std::uint32_t length, std::uint32_t cell, float* out) noexcept
-{
-    const std::uint32_t across = cells_across(length);
-    const std::uint32_t row = cell / across, column = cell % across;
-    for (std::uint32_t r = 0; r < CELL_SIDE; ++r)
-        for (std::uint32_t c = 0; c < CELL_SIDE; ++c)
-            for (std::uint32_t ch = 0; ch < 3; ++ch)
-                out[(r * CELL_SIDE + c) * 3 + ch] =
-                    static_cast<float>(tile[(std::size_t{row * CELL_SIDE + r} * length + column * CELL_SIDE + c) * 3 + ch]) / EIGHT_BIT;
-}
-
 /// The hidden units (after ReLU) and the outputs of @p input.
 void forward (const Weights& w, const float* input, float* hidden, float* output) noexcept
 {
@@ -146,7 +131,20 @@ void check_length (std::uint32_t length)
         throw std::invalid_argument("a tile length of " + std::to_string(length) + " pixels, which 4 x 4 cells do not divide");
 }
 
-void check (const TrainDesc& desc)
+} // namespace
+
+void cell_values (std::span<const std::uint8_t> tile, std::uint32_t length, std::uint32_t cell, float* out) noexcept
+{
+    const std::uint32_t across = cells_across(length);
+    const std::uint32_t row = cell / across, column = cell % across;
+    for (std::uint32_t r = 0; r < CELL_SIDE; ++r)
+        for (std::uint32_t c = 0; c < CELL_SIDE; ++c)
+            for (std::uint32_t ch = 0; ch < 3; ++ch)
+                out[(r * CELL_SIDE + c) * 3 + ch] =
+                    static_cast<float>(tile[(std::size_t{row * CELL_SIDE + r} * length + column * CELL_SIDE + c) * 3 + ch]) / EIGHT_BIT;
+}
+
+void check_train (const TrainDesc& desc)
 {
     if (desc.train.empty()) throw std::invalid_argument("the network has no tiles to train on");
     check_length(desc.tile_length);
@@ -166,21 +164,52 @@ void check (const TrainDesc& desc)
         throw std::invalid_argument("a recipe whose rates, betas or epsilon are not finite and in range");
 }
 
+Weights initial_weights (std::uint64_t seed) noexcept
+{
+    // Kaiming normal for the hidden layer, from its fan-in; the output layer starts at zero, so the
+    // network starts as no correction at all.
+    Weights w {};
+    const float spread = std::sqrt(2.0F / static_cast<float>(INPUTS));
+    for (std::size_t at = 0; at < w.first.size(); ++at) w.first[at] = static_cast<float>(normal_of(seed, 0, at)) * spread;
+    return w;
+}
+
+std::uint64_t sample_of (const TrainDesc& desc, std::uint32_t step, std::uint32_t sample) noexcept
+{
+    const std::uint64_t cells = std::uint64_t{desc.train.size()} * cells_of(desc.tile_length);
+    return random_of(desc.recipe.seed, 1, std::uint64_t{step} * desc.recipe.batch + sample) % cells;
+}
+
+float loss_scale (const TrainDesc& desc) noexcept
+{
+    // dL/dy for a correction y: the loss is the batch's mean over its cells of 255^2 times the mean
+    // of the 48 squared differences, and y reaches the output divided by CELL_FEATURE_SCALE.
+    return 2.0F * EIGHT_BIT * EIGHT_BIT / (static_cast<float>(OUTPUTS) * static_cast<float>(desc.recipe.batch) * CELL_FEATURE_SCALE);
+}
+
+AdamStep adam_step (const Recipe& recipe, std::uint32_t step, AdamPowers& powers) noexcept
+{
+    const double t = static_cast<double>(step) / static_cast<double>(recipe.steps);
+    const auto rate = static_cast<float>(static_cast<double>(recipe.rate) * 0.5 * (1.0 + cos_pi(t)) + static_cast<double>(recipe.floor));
+    powers.beta1 *= static_cast<double>(recipe.beta1);
+    powers.beta2 *= static_cast<double>(recipe.beta2);
+    const auto correction1 = static_cast<float>(1.0 - powers.beta1);
+    return {.step_size = rate / correction1, .root_correction2 = std::sqrt(static_cast<float>(1.0 - powers.beta2))};
+}
+
+namespace {
 /// One chunk's gradient: the samples [first, last) of step @p step's batch, summed in order.
 void chunk_gradient (const TrainDesc& desc, const Weights& w, std::uint32_t step, std::uint32_t first, std::uint32_t last, Weights& gradient) noexcept
 {
     const std::uint32_t length = desc.tile_length, tile_cells = cells_of(length);
-    const std::uint64_t cells = std::uint64_t{desc.train.size()} * tile_cells;
-    // dL/dy for a correction y: the loss is the batch's mean over its cells of 255^2 times the mean
-    // of the 48 squared differences, and y reaches the output divided by CELL_FEATURE_SCALE.
-    const float scale = 2.0F * EIGHT_BIT * EIGHT_BIT / (static_cast<float>(OUTPUTS) * static_cast<float>(desc.recipe.batch) * CELL_FEATURE_SCALE);
+    const float scale = loss_scale(desc);
     std::array<float, INPUTS> input {};
     std::array<float, HIDDEN> hidden {};
     std::array<float, OUTPUTS> output {}, decoded {}, source {}, d_output {};
     std::array<float, HIDDEN> d_hidden {};
     gradient = Weights {};
     for (std::uint32_t sample = first; sample < last; ++sample) {
-        const std::uint64_t pick = random_of(desc.recipe.seed, 1, std::uint64_t{step} * desc.recipe.batch + sample) % cells;
+        const std::uint64_t pick = sample_of(desc, step, sample);
         const TrainingTile& tile = desc.train[static_cast<std::size_t>(pick / tile_cells)];
         const auto cell = static_cast<std::uint32_t>(pick % tile_cells);
         features_of(tile.decoded, length, cell, input.data());
@@ -396,25 +425,21 @@ void quantise (Weights& weights) noexcept
 
 TrainResult train (const TrainDesc& desc)
 {
-    check(desc);
+    check_train(desc);
     const Recipe& recipe = desc.recipe;
-    Weights w {};
-    // Kaiming normal for the hidden layer, from its fan-in; the output layer starts at zero, so the
-    // network starts as no correction at all.
-    const float spread = std::sqrt(2.0F / static_cast<float>(INPUTS));
-    for (std::size_t at = 0; at < w.first.size(); ++at) w.first[at] = static_cast<float>(normal_of(recipe.seed, 0, at)) * spread;
+    Weights w = initial_weights(recipe.seed);
 
     Weights mean {}, variance {}, total {};
-    std::vector<Weights> chunks(CHUNKS);
-    const std::uint32_t workers = std::clamp<std::uint32_t>(desc.threads, 1, CHUNKS);
-    double beta1_power = 1.0, beta2_power = 1.0;
+    std::vector<Weights> chunks(BATCH_CHUNKS);
+    const std::uint32_t workers = std::clamp<std::uint32_t>(desc.threads, 1, BATCH_CHUNKS);
+    AdamPowers powers;
     for (std::uint32_t step = 0; step < recipe.steps; ++step) {
         // The chunks' gradients, each by whichever worker claims it; the sums do not depend on which.
         std::atomic<std::uint32_t> next {0};
         const auto work = [&] {
-            for (std::uint32_t chunk = next.fetch_add(1); chunk < CHUNKS; chunk = next.fetch_add(1)) {
-                const auto first = static_cast<std::uint32_t>(std::uint64_t{recipe.batch} * chunk / CHUNKS);
-                const auto last  = static_cast<std::uint32_t>(std::uint64_t{recipe.batch} * (chunk + 1) / CHUNKS);
+            for (std::uint32_t chunk = next.fetch_add(1); chunk < BATCH_CHUNKS; chunk = next.fetch_add(1)) {
+                const auto first = static_cast<std::uint32_t>(std::uint64_t{recipe.batch} * chunk / BATCH_CHUNKS);
+                const auto last  = static_cast<std::uint32_t>(std::uint64_t{recipe.batch} * (chunk + 1) / BATCH_CHUNKS);
                 chunk_gradient(desc, w, step, first, last, chunks[chunk]);
             }
         };
@@ -424,18 +449,12 @@ TrainResult train (const TrainDesc& desc)
             work();
         }
         total = chunks.front();
-        for (std::uint32_t chunk = 1; chunk < CHUNKS; ++chunk)
+        for (std::uint32_t chunk = 1; chunk < BATCH_CHUNKS; ++chunk)
             each_pair(total, chunks[chunk], [](std::span<float> sum, std::span<const float> part) {
                 for (std::size_t at = 0; at < sum.size(); ++at) sum[at] += part[at];
             });
         // Adam at the step's cosine rate.
-        const double t = static_cast<double>(step) / static_cast<double>(recipe.steps);
-        const auto rate = static_cast<float>(static_cast<double>(recipe.rate) * 0.5 * (1.0 + cos_pi(t)) + static_cast<double>(recipe.floor));
-        beta1_power *= static_cast<double>(recipe.beta1);
-        beta2_power *= static_cast<double>(recipe.beta2);
-        const auto correction1 = static_cast<float>(1.0 - beta1_power);
-        const auto root_correction2 = std::sqrt(static_cast<float>(1.0 - beta2_power));
-        const float step_size = rate / correction1;
+        const auto [step_size, root_correction2] = adam_step(recipe, step, powers);
         const float b1 = recipe.beta1, b2 = recipe.beta2, eps = recipe.epsilon;
         std::array<std::span<float>, 4> params {w.first, w.first_bias, w.second, w.second_bias};
         std::array<std::span<float>, 4> means {mean.first, mean.first_bias, mean.second, mean.second_bias};
@@ -452,7 +471,11 @@ TrainResult train (const TrainDesc& desc)
         }
     }
     quantise(w);
+    return scored(desc, w);
+}
 
+TrainResult scored (const TrainDesc& desc, const Weights& w)
+{
     TrainResult result {.weights = w};
     if (!desc.held_out.empty()) {
         const std::size_t bytes = tile_bytes(desc.tile_length);
@@ -469,6 +492,29 @@ TrainResult train (const TrainDesc& desc)
         result.network_psnr = psnr_of(network_error, values);
     }
     return result;
+}
+
+void tile_corrections (const Weights& weights, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections)
+{
+    check_length(tile_length);
+    const std::size_t bytes = tile_bytes(tile_length);
+    if (decoded.size() != bytes || corrections.size() != bytes)
+        throw std::invalid_argument("a tile of " + std::to_string(decoded.size()) + " bytes into " + std::to_string(corrections.size()) +
+                                    " corrections; " + std::to_string(bytes) + " each for a tile of " + std::to_string(tile_length) + " pixels");
+    const std::uint32_t across = cells_across(tile_length), cells = cells_of(tile_length);
+    std::array<float, INPUTS> input {};
+    std::array<float, HIDDEN> hidden {};
+    std::array<float, OUTPUTS> output {};
+    for (std::uint32_t cell = 0; cell < cells; ++cell) {
+        features_of(decoded, tile_length, cell, input.data());
+        forward(weights, input.data(), hidden.data(), output.data());
+        const std::uint32_t row = cell / across, column = cell % across;
+        for (std::uint32_t r = 0; r < CELL_SIDE; ++r)
+            for (std::uint32_t c = 0; c < CELL_SIDE; ++c)
+                for (std::uint32_t ch = 0; ch < 3; ++ch)
+                    corrections[(std::size_t{row * CELL_SIDE + r} * tile_length + column * CELL_SIDE + c) * 3 + ch] =
+                        output[(r * CELL_SIDE + c) * 3 + ch] / CELL_FEATURE_SCALE;
+    }
 }
 
 void correct_tile (const Weights& weights, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrected)

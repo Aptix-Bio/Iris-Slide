@@ -26,6 +26,10 @@
 #include "IrisSlideReduce.hpp"
 #include "encoder_test_support.hpp"
 #include "IrisSlideClinical.hpp"
+#include "IrisSlideEncoderCipher.hpp"
+
+/// NetworkTraining_32: an encode trains the slide's network by default; the cases here are not about it.
+static const IrisSlide::EncoderCipher NO_CIPHER {.network = IrisSlide::EncoderNetwork::NETWORK_NONE};
 
 using Catch::Matchers::ContainsSubstring;
 using encoder_test::ScratchFolder;
@@ -96,7 +100,7 @@ IrisSlide::EncoderProgress encode(IrisSlide::LayerSize size, const std::filesyst
                                  .memory_budget = budget, .concurrency = concurrency, .layer_step = layer_step};
     desc.encoding = encoding;
     if (encoding == IrisSlide::TILE_ENCODING_AV1) desc.subsampling = IrisSlide::SUBSAMPLE_420;   // AV1 is 4:2:0 alone (D22)
-    const auto created = IrisSlide::create_encoder(desc, std::make_unique<PatternSource>(size), encoder);
+    const auto created = IrisSlide::create_encoder(desc, NO_CIPHER, std::make_unique<PatternSource>(size), encoder);
     INFO(created.message);
     REQUIRE(created.succeeded());
     const auto started = IrisSlide::dispatch_encoder(encoder);
@@ -158,7 +162,7 @@ TEST_CASE("create_encoder refuses what it cannot encode, naming the value", "[En
     CHECK_THAT(IrisSlide::create_encoder(desc, source(), encoder).message, ContainsSubstring("1024"));
     desc.source = folder.path / "absent.dcm";
     desc.memory_budget = 0;
-    CHECK_THAT(IrisSlide::create_encoder(desc, encoder).message, ContainsSubstring("absent.dcm"));
+    CHECK_THAT(IrisSlide::create_encoder(desc, NO_CIPHER, encoder).message, ContainsSubstring("absent.dcm"));
 }
 
 TEST_CASE("An encoder dispatched twice refuses the second dispatch by name", "[Encode_09]")
@@ -166,7 +170,7 @@ TEST_CASE("An encoder dispatched twice refuses the second dispatch by name", "[E
     const ScratchFolder folder;
     IrisSlide::Encoder encoder;
     const IrisSlide::EncoderDesc desc {.source = folder.path / "s.dcm", .destination = folder.path};
-    REQUIRE(IrisSlide::create_encoder(desc, std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 600, .height = 600}), encoder).succeeded());
+    REQUIRE(IrisSlide::create_encoder(desc, NO_CIPHER, std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 600, .height = 600}), encoder).succeeded());
     REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
     const auto again = IrisSlide::dispatch_encoder(encoder);
     CHECK(again.failed());
@@ -273,7 +277,7 @@ TEST_CASE("An AV1 encode with chroma other than 4:2:0 is refused naming it", "[E
     IrisSlide::EncoderDesc desc {.source = folder.path / "s.dcm", .destination = folder.path};
     desc.encoding = IrisSlide::TILE_ENCODING_AV1;
     desc.subsampling = IrisSlide::SUBSAMPLE_444;
-    const auto created = IrisSlide::create_encoder(desc, std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 600, .height = 600}), encoder);
+    const auto created = IrisSlide::create_encoder(desc, NO_CIPHER, std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 600, .height = 600}), encoder);
     CHECK_THAT(created.message, ContainsSubstring("444"));
     CHECK_THAT(created.message, ContainsSubstring("4:2:0"));
 }
@@ -298,7 +302,7 @@ TEST_CASE("An interrupted encode ends INTERRUPTED and leaves no file once droppe
     const ScratchFolder folder;
     IrisSlide::Encoder encoder;
     const IrisSlide::EncoderDesc desc {.source = folder.path / "s.dcm", .destination = folder.path, .concurrency = 1};
-    REQUIRE(IrisSlide::create_encoder(desc, std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 2300, .height = 20400}), encoder).succeeded());
+    REQUIRE(IrisSlide::create_encoder(desc, NO_CIPHER, std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 2300, .height = 20400}), encoder).succeeded());
     REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
     REQUIRE(IrisSlide::interrupt_encoder(encoder).succeeded());
     CHECK(wait_for(encoder).state == IrisSlide::EncoderState::INTERRUPTED);
@@ -311,7 +315,7 @@ TEST_CASE("Dropping an active encoder stops it and leaves no file", "[Encode_09]
     const ScratchFolder folder;
     IrisSlide::Encoder encoder;
     const IrisSlide::EncoderDesc desc {.source = folder.path / "s.dcm", .destination = folder.path, .concurrency = 1};
-    REQUIRE(IrisSlide::create_encoder(desc, std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 2300, .height = 20400}), encoder).succeeded());
+    REQUIRE(IrisSlide::create_encoder(desc, NO_CIPHER, std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 2300, .height = 20400}), encoder).succeeded());
     REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
     encoder.reset();
     CHECK(files_in(folder.path) == 0);
@@ -322,7 +326,7 @@ TEST_CASE("A tile that cannot be read fails the encode naming it, leaving no fil
     const ScratchFolder folder;
     IrisSlide::Encoder encoder;
     const IrisSlide::EncoderDesc desc {.source = folder.path / "s.dcm", .destination = folder.path};
-    REQUIRE(IrisSlide::create_encoder(desc, std::make_unique<FailingSource>(IrisSlide::LayerSize{.width = 2300, .height = 2100}), encoder).succeeded());
+    REQUIRE(IrisSlide::create_encoder(desc, NO_CIPHER, std::make_unique<FailingSource>(IrisSlide::LayerSize{.width = 2300, .height = 2100}), encoder).succeeded());
     REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
     const auto ended = wait_for(encoder);
     CHECK(ended.state == IrisSlide::EncoderState::FAILED);
@@ -338,7 +342,7 @@ TEST_CASE("A dispatch that cannot make its file fails, and the encoder can still
     std::filesystem::create_directories(gone);
     IrisSlide::Encoder encoder;
     const IrisSlide::EncoderDesc desc {.source = folder.path / "s.dcm", .destination = gone};
-    REQUIRE(IrisSlide::create_encoder(desc, std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 600, .height = 600}), encoder).succeeded());
+    REQUIRE(IrisSlide::create_encoder(desc, NO_CIPHER, std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 600, .height = 600}), encoder).succeeded());
     std::filesystem::remove(gone);
     CHECK(IrisSlide::dispatch_encoder(encoder).failed());
     IrisSlide::EncoderProgress progress;
@@ -453,7 +457,7 @@ TEST_CASE("A layer step that is not a power of two from 2 is refused naming it",
     const ScratchFolder folder;
     IrisSlide::Encoder encoder;
     const IrisSlide::EncoderDesc desc {.source = folder.path / "s.dcm", .destination = folder.path, .layer_step = 3};
-    CHECK_THAT(IrisSlide::create_encoder(desc, std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 600, .height = 600}), encoder).message,
+    CHECK_THAT(IrisSlide::create_encoder(desc, NO_CIPHER, std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 600, .height = 600}), encoder).message,
                ContainsSubstring("layer step 3"));
 }
 
@@ -468,7 +472,7 @@ TEST_CASE("The caller's I2S pairs are written as METADATA_I2S with their version
     desc.attributes["Stain"] = u8"H&E";
     desc.attributes["ScanDate"] = u8"2026-11-27";
     desc.attributes["ScannerSite"] = u8"Nu\u00DFloch";   // "Nußloch": non-ASCII UTF-8, carried byte for byte
-    REQUIRE(IrisSlide::create_encoder(desc, std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 600, .height = 600}), encoder).succeeded());
+    REQUIRE(IrisSlide::create_encoder(desc, NO_CIPHER, std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 600, .height = 600}), encoder).succeeded());
     REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
     const auto done = wait_for(encoder);
     REQUIRE(done.state == IrisSlide::EncoderState::DONE);
@@ -489,7 +493,7 @@ TEST_CASE("Attributes IFE cannot hold, or an I2S claim with no version, are refu
     const auto refusal = [&folder](IrisSlide::Attributes attributes) {
         IrisSlide::Encoder encoder;
         IrisSlide::EncoderDesc desc {.source = folder.path / "s.dcm", .destination = folder.path, .attributes = std::move(attributes)};
-        return IrisSlide::create_encoder(desc, std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 600, .height = 600}), encoder).message;
+        return IrisSlide::create_encoder(desc, NO_CIPHER, std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 600, .height = 600}), encoder).message;
     };
     IrisSlide::Attributes free_text;
     free_text.type = IrisSlide::METADATA_FREE_TEXT;

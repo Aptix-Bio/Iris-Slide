@@ -1,0 +1,102 @@
+/**
+ * @file IrisSlideEncoderFit.hpp
+ * @brief What the encoder does for a slide's cipher (NetworkTraining_32): choose the tiles a network
+ * trains on, train the reference network or hand the samples to the caller's trainer, fit the
+ * codebook to the trained network's residual, and pick and code each finest-layer tile's indices as
+ * the tile is compressed.
+ *
+ * RTM Encode_21, Encode_22, Encode_23
+ *
+ * ARCHITECTURE D33 to D37 (decided 2026-12-02): one encode gives the finished slide with its cipher. The network is Iris-Slide's reference network
+ * (IrisSlideNetwork.hpp) by default, or the caller's (include/IrisSlideEncoderCipher.hpp): EncoderCipher::trainer is handed the samples and
+ * a completion, which it calls once, Result first, from any thread and at any time, so a caller may
+ * train with any library (libtorch, ONNX Runtime training, a service). The encoder waits on nothing
+ * meanwhile: it goes on from the completion.
+ *
+ * The Iris Slide Encoder is licensed under the MIT software license.
+ */
+#ifndef IrisSlideEncoderFit_hpp
+#define IrisSlideEncoderFit_hpp
+#include <cstdint>
+#include <span>
+#include <vector>
+
+#include "IrisSlideEncoderCipher.hpp"
+#include "IrisSlideCodebook.hpp"
+#include "IrisSlideRans.hpp"
+#include "IrisSlideNetwork.hpp"
+
+namespace IrisSlide {
+
+/// The candidates' grid on the finest layer, at most this many a side: 256 tiles scored.
+constexpr std::uint32_t CIPHER_CANDIDATES_ACROSS = 16;
+
+/// Refuses an EncoderCipher the encoder cannot honour, naming the value: a network the enumeration
+/// does not hold; NETWORK_CALLER with no trainer, or a trainer with another network; a codebook of 1
+/// entry or more than 65,536; a lambda not finite and at least 0; no samples.
+void check_cipher (const EncoderCipher& cipher);
+
+/// Whether this build runs a trained model through ONNX Runtime (IRIS_SLIDE_VALIDATION).
+bool is_validation_built () noexcept;
+
+
+/// How much tissue detail a tile holds, for choosing the samples a network trains on: the mean
+/// luminance step between neighbouring pixels, over the pixels not near-white glass, times the share
+/// of such pixels. 0 for a tile of glass alone. @p rgba is `length` x `length` RGBA8.
+double tissue_score (std::span<const std::uint8_t> rgba, std::uint32_t length) noexcept;
+
+/// The RGB8 of @p rgba, its alpha dropped.
+std::vector<std::uint8_t> rgb_of (std::span<const std::uint8_t> rgba);
+
+/// Iris-Slide's reference network as a NetworkTrainer: trains on the samples (IrisSlideNetwork.hpp's
+/// recipe, `info.concurrency` threads), and completes with its ONNX model and its inference, before it
+/// returns.
+NetworkTrainer reference_trainer ();
+
+/// Trained reference-network weights as the model a slide carries: the folded graph as ONNX, and its
+/// inference. What any trainer of the reference network hands back, the reference trainer's and a
+/// caller's (NETWORK_CALLER) alike.
+NetworkModel model_of (const Network::Weights& weights);
+
+
+/// What the encoder keeps of a fitted codebook: the codebook and its rANS table.
+struct CipherCodebook {
+    Codebook::Fitted fitted;
+    RansTable        table;
+};
+
+/// The codebook of @p entries at @p lambda fitted to the residual @p model leaves on @p train: for each
+/// cell, the source less the network's corrected cell, clamped to 0..255. Throws naming the failure of
+/// the model's inference or the fit.
+CipherCodebook fit_cipher_codebook (const NetworkModel& model, std::span<const NetworkSample> train, std::uint32_t tile_length,
+                                    std::uint32_t entries, double lambda);
+
+/// One tile's coded indices: its lanes' runs over `bytes`; no lanes for a tile whose cells all take
+/// entry 0, whose stream is then omitted. `indices` holds each cell's entry, cells row-major, for the
+/// encode's scores (EncoderQualityLog_32.15), and is released once the tile is scored.
+struct CodedTile {
+    std::vector<std::uint8_t>                 bytes;
+    std::vector<std::span<const std::uint8_t>> lanes;
+    std::vector<std::uint16_t>                indices;
+};
+
+/// Picks each cell's entry for one finest-layer tile and codes the indices: the tile as decoded
+/// (@p decoded) corrected by @p model, against the source (@p source), each RGB8 @p tile_length a side.
+CodedTile code_tile (const CipherCodebook& codebook, const NetworkModel& model, std::span<const std::uint8_t> decoded,
+                     std::span<const std::uint8_t> source, std::uint32_t tile_length, double lambda, std::uint8_t lanes);
+
+/// @p model's corrections of @p decoded (RGB8, @p tile_length a side): one a value, in 0..1. Throws
+/// naming the failure of the model's inference.
+std::vector<float> corrections_of (const NetworkModel& model, std::span<const std::uint8_t> decoded, std::uint32_t tile_length);
+
+// RTM Encode_25
+/// The tile a viewer draws before its slot format: each value of @p decoded plus 255 times its
+/// correction, plus, given @p codebook, the entry @p indices names for its cell at the value's place,
+/// clamped once to 0..255 and rounded to nearest, as a viewer adds both before it clamps and stores
+/// RGBA8. RGB8, @p tile_length a side; @p corrections one a value, @p indices one a cell.
+std::vector<std::uint8_t> drawn_tile (std::span<const std::uint8_t> decoded, std::span<const float> corrections,
+                                      const Codebook::Fitted* codebook, std::span<const std::uint16_t> indices,
+                                      std::uint32_t tile_length);
+
+} // namespace IrisSlide
+#endif /* IrisSlideEncoderFit_hpp */

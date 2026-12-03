@@ -24,12 +24,23 @@ def encode_slide_file(source: str, outdir: str = "", quality: int | None = None,
                       layer_step: int | None = None, memory_budget: int | None = None,
                       concurrency: int | None = None, i2s_attributes: dict[str, str] | None = None,
                       i2s_version: int = 0, show_progress: bool = True, encoding: str | None = None,
-                      effort: int | None = None) -> str:
+                      effort: int | None = None, network: str | None = None, codebook_entries: int | None = None,
+                      codebook_lambda: float | None = None, samples: int | None = None,
+                      validate: bool | None = None) -> str:
     """Encode source as an Iris slide in outdir (default: the source's folder); returns the file written.
 
     encoding is the tile encoding, 'jpeg' (the encoder's default) or 'av1'; an AV1 slide's tiles are 4:2:0 alone, the
     subsampling it takes when none is named. effort is how hard the encoder works on each AV1 tile,
     0 (fastest, the default) to 6 (the slowest, usually the smallest at the same quality).
+
+    network is the slide's network, trained on the slide's own tiles and written with a codebook of
+    corrections in its CIPHER block: 'reference' (Iris Slide's reference network, the default) or 'none'.
+    codebook_entries (0 for the network alone), codebook_lambda (its rate weight) and samples (the
+    tissue tiles trained on) take the encoder's defaults, 16, 30 and 64, when left as None. validate
+    runs the trained network through ONNX Runtime before it is embedded, in a build configured with
+    IRIS_SLIDE_VALIDATION=ON (refused otherwise). A trainer of the caller's own is C++'s for now: the
+    encoder calls a model's inference on all its workers at once, which a Python callable would
+    serialise on the interpreter lock.
 
     An option left as None takes the encoder's own default (create_encoder's), so the defaults are
     written once, in the core.
@@ -40,7 +51,9 @@ def encode_slide_file(source: str, outdir: str = "", quality: int | None = None,
     required with i2s_attributes; 0, an unversioned claim, is refused.
     """
     given = {"encoding": encoding, "quality": quality, "subsampling": subsampling, "layer_step": layer_step, "effort": effort,
-             "memory_budget": memory_budget, "concurrency": concurrency}
+             "memory_budget": memory_budget, "concurrency": concurrency, "network": network,
+             "codebook_entries": codebook_entries, "codebook_lambda": codebook_lambda, "samples": samples,
+             "validate": validate}
     options = {name: value for name, value in given.items() if value is not None}
     encoder = create_encoder(source, outdir or os.path.dirname(os.path.abspath(source)),
                              i2s_attributes=i2s_attributes or {}, i2s_version=i2s_version, **options)

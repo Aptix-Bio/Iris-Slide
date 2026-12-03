@@ -4,9 +4,9 @@
  *
  * RTM Encode_19, Encode_20
  *
- * Decided 2026-12-02: the encoder trains the network a viewer adds to each decoded tile, in C++, to
- * a recipe first trained and measured in PyTorch, whose held-out gain this trainer reproduces
- * (tests/network_test.cpp). The network reads each 4 x 4
+ * ARCHITECTURE D33 and D35 (decided 2026-12-02): the encoder trains the network a viewer adds to
+ * each decoded tile, in C++, to a recipe first trained and measured in PyTorch, whose held-out gain
+ * this trainer reproduces (tests/network_test.cpp). The network reads each 4 x 4
  * cell of a decoded RGB tile through 203 inputs (the 8 x 8 patch at offset -2, zero beyond the tile,
  * less the cell's mean, times CELL_FEATURE_SCALE; the mean; 8 zeros), has 32 hidden units with ReLU,
  * and writes 48 corrections, the cell's 16 pixels' RGB in row order, which divided by
@@ -16,8 +16,8 @@
  * fp16 scales, fp16 biases) and folded into the graph a viewer runs: Conv 3 x 3 over 48-channel
  * cells (48 to 32, padding 1), ReLU, Conv 1 x 1 (32 to 48).
  *
- * The trained weights are bit-identical on every platform and for any thread count (decided 2026-12-02):
- * this file is compiled without fused multiply-add (CMakeLists.txt), every sum runs in a fixed
+ * The trained weights are bit-identical on every platform and for any thread count, a property of
+ * this CPU path (D40; the requirement across machines is the forward pass): this file is compiled without fused multiply-add (CMakeLists.txt), every sum runs in a fixed
  * order, a batch is summed over fixed chunks added in chunk order, and the random numbers, normal
  * draws, cosine and fp16 rounding are this file's own, never the platform library's.
  *
@@ -41,6 +41,9 @@ constexpr std::uint32_t INPUTS             = PATCH_INPUTS + 3 + POSITION_INPUTS;
 constexpr std::uint32_t HIDDEN             = 32;
 constexpr std::uint32_t OUTPUTS            = CELL_SIDE * CELL_SIDE * 3;  ///< 48 corrections a cell
 constexpr float         CELL_FEATURE_SCALE = 4.0F;                      ///< the patch inputs' scale, and the outputs' divisor
+/// The chunks a batch's gradient is summed over, each in sample order, then added in chunk order:
+/// fixed, so the thread count never changes a sum.
+constexpr std::uint32_t BATCH_CHUNKS       = 64;
 
 /// The network's parameters: `first[i * HIDDEN + j]` from input i to hidden unit j, `second[j *
 /// OUTPUTS + k]` from hidden unit j to output k.
@@ -103,9 +106,44 @@ void cell_features (std::span<const std::uint8_t> decoded, std::uint32_t tile_le
 /// a recipe whose rates or betas are not finite and positive.
 TrainResult train (const TrainDesc& desc);
 
+// MARK: - The recipe's pieces: each step's samples, its rate and the score, so any trainer of the
+// reference network can train to one recipe on the same samples
+
+/// Refuses @p desc as train() does, naming the value.
+void check_train (const TrainDesc& desc);
+/// Cell @p cell's 48 values of @p tile, of edge @p length, in 0..1: its pixels in row order, RGB together.
+void cell_values (std::span<const std::uint8_t> tile, std::uint32_t length, std::uint32_t cell, float* out) noexcept;
+/// The weights training starts from: Kaiming normal for the hidden layer, zero for the output layer.
+Weights initial_weights (std::uint64_t seed) noexcept;
+/// The cell sample @p sample of step @p step's batch trains on: train tile (index / cells a tile),
+/// its cell (index % cells a tile).
+std::uint64_t sample_of (const TrainDesc& desc, std::uint32_t step, std::uint32_t sample) noexcept;
+/// dL/dy for each correction y of a cell per unit of its error (decoded + y / CELL_FEATURE_SCALE -
+/// source, in 0..1): the loss is the batch's mean of 255^2 times each cell's mean squared error.
+float loss_scale (const TrainDesc& desc) noexcept;
+/// Adam's running powers of beta1 and beta2, from 1 before the first step.
+struct AdamPowers {
+    double beta1 = 1.0;
+    double beta2 = 1.0;
+};
+/// One Adam step's scalars at the recipe's cosine rate: a parameter moves by step_size * m / (sqrt(v)
+/// / root_correction2 + epsilon). Advances @p powers.
+struct AdamStep {
+    float step_size        = 0.F;
+    float root_correction2 = 0.F;
+};
+AdamStep adam_step (const Recipe& recipe, std::uint32_t step, AdamPowers& powers) noexcept;
+/// @p weights, quantised as they ship, scored on @p desc's held-out tiles.
+TrainResult scored (const TrainDesc& desc, const Weights& weights);
+
 /// @p weights quantised in place as they ship: each output column's weights to the int8 levels of
 /// an fp16 scale (the column's largest magnitude / 127), each bias to fp16.
 void quantise (Weights& weights) noexcept;
+
+/// The corrections @p weights makes to the tile @p decoded, of edge @p tile_length: for each value, the
+/// amount in 0..1 a viewer adds to the value / 255 before it clamps, into @p corrections (tile_bytes
+/// floats, pixels in row order). What a trainer's NetworkInference returns.
+void tile_corrections (const Weights& weights, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections);
 
 /// The tile @p decoded, of edge @p tile_length, corrected by @p weights: each value decoded / 255 plus
 /// its correction, clamped to 0..1, times 255, into @p corrected (tile_bytes floats in row order). As

@@ -1,0 +1,414 @@
+// RTM Encode_21, Encode_22, Encode_23
+// NetworkTraining_32 (EncoderTakesNetwork_32.5, NetworkWritten_32.6, CodebookFit_32.9,
+// IndicesInline_32.10): one encode writes the finished slide with its cipher. The encoder chooses
+// tissue tiles, hands them to the slide's trainer (Iris-Slide's reference network, or the caller's,
+// which completes from any thread at any time), fits the codebook to the network's residual, codes
+// each finest-layer tile's indices as it compresses the tile, and appends the cipher before it seals
+// the slide. The slides are made in the test: tissue on the left and glass on the right.
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <span>
+#include <string>
+#include <thread>
+#include <vector>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+#include "IrisCore.hpp"
+#include "IrisBuffer.hpp"
+#include "IrisSlideCore.hpp"
+#include "IrisSlideEncoder.hpp"
+#include "IrisSlideEncoderCipher.hpp"
+#include "IrisSlideGeometry.hpp"
+#include "IrisSlideTiles.hpp"
+#include "encoder_test_support.hpp"
+
+using Catch::Matchers::ContainsSubstring;
+using encoder_test::ScratchFolder;
+using encoder_test::wait_for;
+using IrisSlide::EncoderNetwork;
+
+namespace {
+constexpr std::uint32_t TILE = IrisSlide::RECUT_TILE;
+constexpr std::uint32_t CELLS = (TILE / 4) * (TILE / 4);
+
+/// A slide of tissue-like texture on its left half and white glass on its right.
+class TissueSource final : public IrisSlide::Source {
+public:
+    explicit TissueSource(IrisSlide::LayerSize size, bool glass_only = false) : _size(size), _glass_only(glass_only) {}
+    IrisSlide::LayerSize size() const noexcept override { return _size; }
+    const IrisSlide::SourceMeasurements& measurements() const noexcept override { return _measurements; }
+    std::uint32_t planes() const noexcept override { return 1; }
+    std::uint64_t read_scratch_bytes() const noexcept override { return 0; }
+    void read_tile(std::uint32_t x, std::uint32_t y, std::span<std::uint8_t> rgba) override
+    {
+        for (std::uint32_t row = 0; row < TILE; ++row)
+            for (std::uint32_t column = 0; column < TILE; ++column) {
+                const std::uint64_t gx = std::uint64_t{x} * TILE + column, gy = std::uint64_t{y} * TILE + row;
+                auto* px = &rgba[(std::size_t{row} * TILE + column) * 4];
+                const bool tissue = !_glass_only && gx < _size.width / 2 && gy < _size.height;
+                const auto stain = [&](std::uint64_t a, std::uint64_t b, std::uint64_t base) {
+                    return static_cast<std::uint8_t>(base + ((gx * a + gy * b) % 37) + ((gx / 7 + gy / 5) % 23) * 2);
+                };
+                px[0] = tissue ? stain(3, 5, 120) : 0xF4;
+                px[1] = tissue ? stain(7, 2, 60) : 0xF4;
+                px[2] = tissue ? stain(4, 9, 130) : 0xF6;
+                px[3] = 0xFF;
+            }
+    }
+private:
+    IrisSlide::LayerSize _size;
+    bool _glass_only;
+    IrisSlide::SourceMeasurements _measurements {.microns_per_pixel = 0.25, .magnification = 40.0};
+};
+
+constexpr IrisSlide::LayerSize SLIDE {.width = 6 * TILE, .height = 4 * TILE};   // 6 x 4 finest tiles
+
+/// Starts an encode of @p source with @p cipher into @p folder, AV1 at quality 80; the encoder.
+IrisSlide::Encoder start(std::unique_ptr<IrisSlide::Source> source, const std::filesystem::path& folder, const IrisSlide::EncoderCipher& cipher)
+{
+    IrisSlide::Encoder encoder;
+    const IrisSlide::EncoderDesc desc {.source = folder / "tissue.dcm", .destination = folder, .encoding = IrisSlide::TILE_ENCODING_AV1,
+                                       .quality = 80, .subsampling = IrisSlide::SUBSAMPLE_420, .concurrency = 4};
+    const Iris::Result created = IrisSlide::create_encoder(desc, cipher, std::move(source), encoder);
+    INFO(created.message);
+    REQUIRE(created.succeeded());
+    const Iris::Result dispatched = IrisSlide::dispatch_encoder(encoder);
+    INFO(dispatched.message);
+    REQUIRE(dispatched.succeeded());
+    return encoder;
+}
+
+/// What a caller's trainer was handed, and a model of stub bytes whose inference corrects nothing:
+/// the codebook is then fitted to the decode's own error.
+struct Seen {
+    std::uint32_t tile_length = 0;
+    std::size_t   train = 0, held_out = 0;
+    bool          sample_sizes = true;
+};
+const std::vector<std::uint8_t> STUB_ONNX {0x08, 0x0A, 0x12, 0x04, 'm', 'o', 'c', 'k'};
+IrisSlide::NetworkModel stub_model()
+{
+    return {.onnx = STUB_ONNX,
+            .correct = [](std::span<const std::uint8_t>, std::uint32_t, std::span<float> corrections) {
+                std::fill(corrections.begin(), corrections.end(), 0.0F);
+                return Iris::Result::success();
+            }};
+}
+
+IrisSlide::Slide open_written(const std::filesystem::path& folder)
+{
+    const IrisSlide::Slide slide = IrisSlide::open_slide({.filePath = (folder / "tissue.av1.iris").string()});
+    REQUIRE(slide);
+    return slide;
+}
+} // namespace
+
+TEST_CASE("A caller's trainer is handed the tissue samples and completes later from its own thread; the slide carries its model and codebook",
+          "[Encode_21][Encode_22][Encode_23]")
+{
+    ScratchFolder folder;
+    auto seen = std::make_shared<Seen>();
+    std::jthread trainer_thread;
+    const IrisSlide::EncoderCipher cipher {
+        .network = EncoderNetwork::NETWORK_CALLER,
+        .samples = 8,
+        .trainer = [seen, &trainer_thread](const IrisSlide::NetworkTrainingInfo& info, IrisSlide::NetworkTrained trained) {
+            seen->tile_length = info.tile_length;
+            seen->train = info.train.size();
+            seen->held_out = info.held_out.size();
+            for (const auto& sample : info.train)
+                seen->sample_sizes = seen->sample_sizes && sample.decoded.size() == std::size_t{TILE} * TILE * 3 && sample.source.size() == sample.decoded.size();
+            // As an asynchronous operation completes: later, from another thread, the initiating call
+            // long returned.
+            trainer_thread = std::jthread([trained] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                trained(Iris::Result::success(), stub_model());
+                trained(Iris::Result::success(), stub_model());   // a second call does nothing
+            });
+        }};
+    const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    INFO(progress.error);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    CHECK(seen->tile_length == TILE);
+    CHECK(seen->train == 6);        // 8 samples: every fourth, 2, held out
+    CHECK(seen->held_out == 2);
+    CHECK(seen->sample_sizes);
+
+    const IrisSlide::Slide slide = open_written(folder.path);
+    IrisSlide::SlideInfo info;
+    REQUIRE(IrisSlide::get_slide_info(slide, info).succeeded());
+    const auto finest = static_cast<std::uint32_t>(info.extent.layers.size() - 1);
+    IrisSlide::CipherGetInfo got;
+    const Iris::Result read = IrisSlide::get_cipher({.slide = slide, .layer = finest}, got);
+    INFO(read.message);
+    REQUIRE(read.succeeded());
+    CHECK(got.layers == IrisSlide::Cipher::Layers{.start = finest, .number = 1});
+    REQUIRE(got.model.serialized);
+    CHECK(std::ranges::equal(std::span(static_cast<const std::uint8_t*>(got.model.serialized->data()), got.model.serialized->size()), STUB_ONNX));
+    CHECK(got.codebook.entries == IrisSlide::CODEBOOK_ENTRIES_DEFAULT);
+    CHECK(got.codebook.dtype == Iris::File::constants::CodebookDtypes::CODEBOOK_FP16);
+    CHECK(got.tile_streams == Iris::File::constants::CipherStreams::CIPHER_STREAM_VQ_INDICES);
+    // Tissue tiles carry indices, glass tiles none: the codebook pays only where the decode errs.
+    std::vector<std::uint16_t> indices(CELLS);
+    IrisSlide::TileIndicesInfo tile;
+    REQUIRE(IrisSlide::read_tile_indices({.slide = slide, .layer = finest, .tile = 0}, indices, tile).succeeded());
+    CHECK(tile.stored);
+    REQUIRE(IrisSlide::read_tile_indices({.slide = slide, .layer = finest, .tile = 5}, indices, tile).succeeded());
+    CHECK_FALSE(tile.stored);
+}
+
+TEST_CASE("The reference network trains on the slide's tissue and is written with its codebook", "[Encode_22][Encode_23]")
+{
+    ScratchFolder folder;
+    const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, {.samples = 8});
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    INFO(progress.error);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    const IrisSlide::Slide slide = open_written(folder.path);
+    IrisSlide::SlideInfo info;
+    REQUIRE(IrisSlide::get_slide_info(slide, info).succeeded());
+    IrisSlide::CipherGetInfo got;
+    REQUIRE(IrisSlide::get_cipher({.slide = slide, .layer = static_cast<std::uint32_t>(info.extent.layers.size() - 1)}, got).succeeded());
+    CHECK(got.model.contract == Iris::File::constants::ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS);
+    REQUIRE(got.model.serialized);
+    const auto* model = static_cast<const std::uint8_t*>(got.model.serialized->data());
+    CHECK(model[0] == 0x08);   // an ONNX ModelProto: ir_version first
+    CHECK(model[1] == 10);
+    CHECK(got.codebook.entries == IrisSlide::CODEBOOK_ENTRIES_DEFAULT);
+}
+
+namespace {
+using LogLines = std::vector<std::pair<std::string, std::string>>;
+/// The `key = value` lines of an encode's log, in order.
+LogLines read_log(const std::filesystem::path& path)
+{
+    std::ifstream file(path);
+    INFO(path.string());
+    REQUIRE(file.is_open());
+    LogLines lines;
+    for (std::string line; std::getline(file, line);) {
+        const auto equals = line.find(" = ");
+        INFO(line);
+        REQUIRE(equals != std::string::npos);
+        lines.emplace_back(line.substr(0, equals), line.substr(equals + 3));
+    }
+    return lines;
+}
+std::string value_of(const LogLines& lines, const std::string& key)
+{
+    const auto line = std::ranges::find(lines, key, &LogLines::value_type::first);
+    INFO(key);
+    REQUIRE(line != lines.end());
+    return line->second;
+}
+/// The log's scores: the lines that do not depend on time.
+LogLines scores_of(const LogLines& lines)
+{
+    LogLines scores;
+    for (const auto& line : lines)
+        if (line.first.ends_with("_db") || line.first.ends_with("_ssim") || line.first.starts_with("codebook")) scores.push_back(line);
+    return scores;
+}
+} // namespace
+
+TEST_CASE("Every encode writes a log beside the slide with its finest layer's final PSNR and SSIM, the same for any worker count",
+          "[Encode_25]")
+{
+    std::vector<LogLines> scores;
+    for (const std::uint32_t workers : {1U, 4U}) {
+        ScratchFolder folder;
+        IrisSlide::Encoder encoder;
+        const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path,
+                                           .encoding = IrisSlide::TILE_ENCODING_AV1, .quality = 80,
+                                           .subsampling = IrisSlide::SUBSAMPLE_420, .concurrency = workers};
+        REQUIRE(IrisSlide::create_encoder(desc, {.samples = 8}, std::make_unique<TissueSource>(SLIDE), encoder).succeeded());
+        REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
+        const IrisSlide::EncoderProgress progress = wait_for(encoder);
+        INFO(progress.error);
+        REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+        const LogLines lines = read_log(folder.path / "tissue.av1.log");
+        CHECK(value_of(lines, "slide") == "tissue.av1.iris");
+        CHECK(value_of(lines, "trainer") == "cpu");
+        CHECK(value_of(lines, "finest_tiles") == "24");
+        const double decoded = std::stod(value_of(lines, "decoded_psnr_db"));
+        const double network = std::stod(value_of(lines, "network_psnr_db"));
+        const double final_psnr = std::stod(value_of(lines, "final_psnr_db"));
+        const double final_ssim = std::stod(value_of(lines, "final_ssim"));
+        CHECK(std::isfinite(decoded));
+        CHECK(network > 0.0);
+        CHECK(final_psnr >= network - 0.01);   // the codebook's entry 0 leaves a cell as the network made it
+        CHECK(final_ssim > 0.0);
+        CHECK(final_ssim <= 1.0);
+        CHECK(std::stod(value_of(lines, "codebook_bits_per_cell")) < 5.0);   // 16 entries take 4 bits a cell uncoded, with room for the lanes
+        scores.push_back(scores_of(lines));
+    }
+    CHECK(scores[0] == scores[1]);
+}
+
+TEST_CASE("A trainer that fails fails the encode with its message, and no slide is left", "[Encode_22]")
+{
+    ScratchFolder folder;
+    const IrisSlide::EncoderCipher cipher {
+        .network = EncoderNetwork::NETWORK_CALLER,
+        .samples = 4,
+        .trainer = [](const IrisSlide::NetworkTrainingInfo&, IrisSlide::NetworkTrained trained) {
+            trained(Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "the GPU went away"), {});
+        }};
+    const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    CHECK(progress.state == IrisSlide::EncoderState::FAILED);
+    CHECK_THAT(progress.error, ContainsSubstring("the GPU went away"));
+    CHECK_FALSE(std::filesystem::exists(folder.path / "tissue.av1.iris"));
+}
+
+TEST_CASE("An encoder cipher the encoder cannot honour is refused by name before the source is read", "[Encode_22]")
+{
+    ScratchFolder folder;
+    const auto refused = [&](const IrisSlide::EncoderCipher& cipher, const std::string& names) {
+        IrisSlide::Encoder encoder;
+        const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path};
+        const Iris::Result created = IrisSlide::create_encoder(desc, cipher, std::make_unique<TissueSource>(SLIDE), encoder);
+        CHECK(created.failed());
+        CHECK_THAT(created.message, ContainsSubstring(names));
+    };
+    refused({.network = EncoderNetwork::NETWORK_CALLER}, "NETWORK_CALLER was asked for with no trainer");
+    refused({.trainer = [](const IrisSlide::NetworkTrainingInfo&, IrisSlide::NetworkTrained) {}}, "a trainer was given with a network other than NETWORK_CALLER");
+    refused({.codebook_entries = 1}, "a codebook of 1 entries");
+    refused({.codebook_lambda = -1.F}, "a codebook lambda of -1");
+    refused({.samples = 0}, "0 samples");
+
+}
+
+
+TEST_CASE("A slide of glass alone has no tissue to train on and is written without a cipher", "[Encode_21]")
+{
+    ScratchFolder folder;
+    bool called = false;
+    const IrisSlide::EncoderCipher cipher {
+        .network = EncoderNetwork::NETWORK_CALLER,
+        .trainer = [&called](const IrisSlide::NetworkTrainingInfo&, IrisSlide::NetworkTrained trained) {
+            called = true;
+            trained(Iris::Result::success(), stub_model());
+        }};
+    const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE, true), folder.path, cipher);
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    INFO(progress.error);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    CHECK_FALSE(called);
+    IrisSlide::CipherGetInfo got;
+    REQUIRE(IrisSlide::get_cipher({.slide = open_written(folder.path), .layer = 0}, got).succeeded());
+    CHECK_FALSE(got.model.serialized);
+}
+
+TEST_CASE("A trainer that completes after its encode was interrupted and dropped reaches nothing", "[Encode_22]")
+{
+    ScratchFolder folder;
+    std::atomic<bool> handed {false};
+    IrisSlide::NetworkTrained kept;
+    const IrisSlide::EncoderCipher cipher {
+        .network = EncoderNetwork::NETWORK_CALLER,
+        .samples = 4,
+        .trainer = [&](const IrisSlide::NetworkTrainingInfo&, IrisSlide::NetworkTrained trained) {
+            kept = trained;   // completed later, below
+            handed.store(true);
+        }};
+    {
+        const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
+        while (!handed.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        REQUIRE(IrisSlide::interrupt_encoder(encoder).succeeded());
+    }   // the encoder dropped
+    kept(Iris::Result::success(), stub_model());   // reaches nothing, and does not crash
+    CHECK_FALSE(std::filesystem::exists(folder.path / "tissue.av1.iris"));
+}
+
+#if IRIS_SLIDE_VALIDATION
+#include "IrisSlideModelValidation.hpp"
+#include "IrisSlideNetwork.hpp"
+
+// RTM Encode_24: the trained network run through ONNX Runtime before it is embedded.
+TEST_CASE("With validation, the reference network runs in ONNX Runtime as its own inference does, and is embedded", "[Encode_24]")
+{
+    ScratchFolder folder;
+    const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, {.samples = 8, .validate = true});
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    INFO(progress.error);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+}
+
+TEST_CASE("The reference network's graph in ONNX Runtime agrees with its C++ inference within one 8-bit level", "[Encode_24]")
+{
+    namespace N = IrisSlide::Network;
+    TissueSource source(SLIDE);
+    std::vector<std::vector<std::uint8_t>> decoded, original;
+    for (std::uint32_t x = 0; x < 2; ++x) {
+        std::vector<std::uint8_t> rgba(std::size_t{TILE} * TILE * 4);
+        source.read_tile(x, 0, rgba);
+        std::vector<std::uint8_t> rgb(std::size_t{TILE} * TILE * 3), shifted(rgb.size());
+        for (std::size_t p = 0; p < std::size_t{TILE} * TILE; ++p)
+            for (std::size_t ch = 0; ch < 3; ++ch) {
+                rgb[p * 3 + ch] = rgba[p * 4 + ch];
+                shifted[p * 3 + ch] = static_cast<std::uint8_t>(std::min(255, rgba[p * 4 + ch] * 9 / 10 + 10));
+            }
+        original.push_back(std::move(rgb));
+        decoded.push_back(std::move(shifted));
+    }
+    const std::vector<N::TrainingTile> train {{.decoded = decoded[0], .source = original[0]}};
+    const N::TrainResult result = N::train({.train = train, .tile_length = TILE, .recipe = {.steps = 100, .batch = 512}, .threads = 4});
+    const auto onnx = N::onnx_model(N::fold(result.weights));
+    const IrisSlide::NetworkModel model {
+        .onnx = {onnx.begin(), onnx.end()},
+        .correct = [weights = result.weights](std::span<const std::uint8_t> tile, std::uint32_t length, std::span<float> corrections) {
+            N::tile_corrections(weights, tile, length, corrections);
+            return Iris::Result::success();
+        }};
+    const std::vector<IrisSlide::NetworkSample> samples {{.decoded = decoded[1], .source = original[1]}, {.decoded = decoded[0], .source = original[0]}};
+    const IrisSlide::ModelValidation found = IrisSlide::validate_model(model, samples, TILE);
+    std::printf("ONNX Runtime against the C++ inference: largest difference %.6f (%.3f 8-bit levels) over %u tiles\n",
+                double(found.largest_difference), double(found.largest_difference) * 255.0, found.samples);
+    CHECK(found.samples == 2);
+    CHECK(found.largest_difference < IrisSlide::MODEL_AGREEMENT);
+}
+
+TEST_CASE("A model ONNX Runtime cannot load, or whose graph disagrees with its inference, fails the encode by name", "[Encode_24]")
+{
+    const auto failed = [](IrisSlide::NetworkModel model, const std::string& names) {
+        ScratchFolder folder;
+        auto kept = std::make_shared<IrisSlide::NetworkModel>(std::move(model));
+        const IrisSlide::EncoderCipher cipher {
+            .network = EncoderNetwork::NETWORK_CALLER, .samples = 4,
+            .trainer = [kept](const IrisSlide::NetworkTrainingInfo&, IrisSlide::NetworkTrained trained) { trained(Iris::Result::success(), *kept); },
+            .validate = true};
+        const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
+        const IrisSlide::EncoderProgress progress = wait_for(encoder);
+        CHECK(progress.state == IrisSlide::EncoderState::FAILED);
+        CHECK_THAT(progress.error, ContainsSubstring(names));
+    };
+    failed(stub_model(), "does not load");
+    // A real graph whose inference claims no correction at all: the two disagree.
+    namespace N = IrisSlide::Network;
+    N::Weights weights {};
+    for (std::size_t at = 0; at < weights.second_bias.size(); ++at) weights.second_bias[at] = 0.25F;   // every value + 0.0625
+    const auto onnx = N::onnx_model(N::fold(weights));
+    IrisSlide::NetworkModel disagreeing = stub_model();
+    disagreeing.onnx.assign(onnx.begin(), onnx.end());
+    failed(disagreeing, "differ from its own inference");
+}
+#else
+TEST_CASE("Validation asked for in a build without ONNX Runtime is refused, naming the build option", "[Encode_24]")
+{
+    ScratchFolder folder;
+    IrisSlide::Encoder encoder;
+    const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path};
+    const Iris::Result created = IrisSlide::create_encoder(desc, {.validate = true}, std::make_unique<TissueSource>(SLIDE), encoder);
+    CHECK(created.failed());
+    CHECK_THAT(created.message, ContainsSubstring("IRIS_SLIDE_VALIDATION=ON"));
+}
+#endif

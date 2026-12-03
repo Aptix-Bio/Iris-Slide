@@ -5,6 +5,7 @@
 //  Iris.Encoder's native module: the encoder's public API (IrisSlideCore.hpp), every failing
 //  Result raised as RuntimeError with its message, so a script cannot miss a refusal.
 //
+#include "IrisSlideEncoderCipher.hpp"
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -32,11 +33,14 @@ void raise_if_failed (const Iris::Result& result)
 }
 /// The encoder's own defaults, so Python's keyword defaults are the core's and are written once.
 const IrisSlide::EncoderDesc DEFAULTS;
+const IrisSlide::EncoderCipher CIPHER_DEFAULTS;
 
 EncoderHandle create (const std::string& source, const std::string& destination, std::uint64_t quality,
                       const std::optional<std::string>& subsampling, std::uint64_t memory_budget, std::uint64_t concurrency,
                       std::uint64_t layer_step, const std::map<std::string, std::string>& i2s_attributes,
-                      std::uint64_t i2s_version, const std::string& encoding, std::uint64_t effort)
+                      std::uint64_t i2s_version, const std::string& encoding, std::uint64_t effort,
+                      const std::string& network, std::uint64_t codebook_entries, double codebook_lambda, std::uint64_t samples,
+                      bool validate)
 {
     // Python's int is unbounded: each is range-checked before it narrows (raised as ValueError),
     // so a large number is refused instead of wrapped.
@@ -52,6 +56,18 @@ EncoderHandle create (const std::string& source, const std::string& destination,
                                  .concurrency   = IrisSlide::narrowed<std::uint32_t>(concurrency, "concurrency"),
                                  .layer_step    = IrisSlide::narrowed<std::uint32_t>(layer_step, "layer step"),
                                  .effort        = IrisSlide::narrowed<IrisSlide::Effort>(effort, "effort")};
+    // RTM Encode_22, Encode_24 (PythonEncodeTrains_32.7): the slide's network, the reference network or
+    // none, and whether ONNX Runtime checks it first. A trainer of the caller's own stays C++'s: the
+    // encoder calls its inference on every worker at once, which a Python callable would serialise on
+    // the interpreter lock (docs/slide_network.md).
+    IrisSlide::EncoderCipher cipher;
+    if (network == "reference") cipher.network = IrisSlide::EncoderNetwork::NETWORK_REFERENCE;
+    else if (network == "none") cipher.network = IrisSlide::EncoderNetwork::NETWORK_NONE;
+    else throw std::invalid_argument("network \"" + network + "\" is not 'reference' or 'none'");
+    cipher.codebook_entries = IrisSlide::narrowed<std::uint32_t>(codebook_entries, "codebook entries");
+    cipher.codebook_lambda  = static_cast<float>(codebook_lambda);
+    cipher.samples          = IrisSlide::narrowed<std::uint32_t>(samples, "samples");
+    cipher.validate         = validate;
     // RTM Identity_07: Python's str arrives as UTF-8; the encoder checks the pairs and the version.
     if (!i2s_attributes.empty()) {
         desc.attributes.type    = IrisSlide::METADATA_I2S;
@@ -60,7 +76,7 @@ EncoderHandle create (const std::string& source, const std::string& destination,
             desc.attributes[key] = std::u8string(value.begin(), value.end());
     }
     EncoderHandle handle;
-    raise_if_failed(IrisSlide::create_encoder(desc, handle.encoder));
+    raise_if_failed(IrisSlide::create_encoder(desc, cipher, handle.encoder));
     return handle;
 }
 } // namespace
@@ -95,7 +111,17 @@ PYBIND11_MODULE(encoder, m)
           py::arg("i2s_attributes") = std::map<std::string, std::string>(), py::arg("i2s_version") = std::uint64_t{0},
           // RTM Encode_16: appended, so a caller passing the earlier arguments by position is unchanged.
           py::arg("encoding") = std::string(IrisSlide::encoding_word(DEFAULTS.encoding)),
-          py::arg("effort") = std::uint64_t{DEFAULTS.effort});
+          py::arg("effort") = std::uint64_t{DEFAULTS.effort},
+          // RTM Encode_22: appended likewise. The slide's network, trained on its own tiles and written in its
+          // CIPHER block ('reference', the default, or 'none'), its codebook's entries (0 for the network alone),
+          // the codebook's rate weight and the tissue tiles trained on.
+          py::arg("network") = std::string("reference"),
+          py::arg("codebook_entries") = std::uint64_t{CIPHER_DEFAULTS.codebook_entries},
+          py::arg("codebook_lambda") = double{CIPHER_DEFAULTS.codebook_lambda},
+          py::arg("samples") = std::uint64_t{CIPHER_DEFAULTS.samples},
+          // RTM Encode_24: appended likewise. Run the trained network through ONNX Runtime before it is
+          // embedded; refused by the core in a build configured without IRIS_SLIDE_VALIDATION.
+          py::arg("validate") = CIPHER_DEFAULTS.validate);
     m.def("dispatch_encoder", [](const EncoderHandle& e) { raise_if_failed(IrisSlide::dispatch_encoder(e.encoder)); },
           "Starts the encode and returns; raises when the encoder was already dispatched", py::arg("encoder"));
     m.def("encoder_progress", [](const EncoderHandle& e) {

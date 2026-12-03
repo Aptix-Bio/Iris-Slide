@@ -60,7 +60,8 @@ foreach(entry IN LISTS encodes)
     get_filename_component(folder "${OUT}/${golden}" DIRECTORY)
     file(REMOVE "${OUT}/${golden}")
     file(MAKE_DIRECTORY "${folder}")
-    execute_process(COMMAND "${EXE}" -s "${GOLDENS}/${source}" -o "${folder}" -e ${encoding} --layer-step ${step}
+    # The goldens carry no cipher (NetworkTraining_32): their bytes are the tiles' alone, as pinned.
+    execute_process(COMMAND "${EXE}" -s "${GOLDENS}/${source}" -o "${folder}" -e ${encoding} --layer-step ${step} --network none
                     RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err)
     if(NOT code EQUAL 0 OR NOT EXISTS "${OUT}/${golden}")
         message(FATAL_ERROR "IrisSlideEncoder did not write ${golden} (exit ${code}):\n${out}${err}")

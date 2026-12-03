@@ -67,6 +67,16 @@ class EncoderBindingTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "absent.dcm"):
                 encode_slide_file(str(source), folder, show_progress=False)
 
+    # RTM Encode_24
+    def test_validate_reaches_the_core(self) -> None:
+        # The source is absent, so a validate the core took is refused naming it; a validate the core
+        # refused (a build without ONNX Runtime) names the build option instead.
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(RuntimeError, "absent.dcm|IRIS_SLIDE_VALIDATION"):
+                create_encoder(str(Path(folder) / "absent.dcm"), folder, validate=True)
+            with self.assertRaisesRegex(RuntimeError, "absent.dcm|IRIS_SLIDE_VALIDATION"):
+                encode_slide_file(str(Path(folder) / "absent.dcm"), folder, show_progress=False, validate=True)
+
     def test_concurrency_zero_is_refused_by_the_core(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaisesRegex(RuntimeError, "concurrency 0"):

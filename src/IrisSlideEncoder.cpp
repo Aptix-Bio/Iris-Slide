@@ -28,7 +28,11 @@
 #include <limits>
 #include <string_view>
 #include <cstring>
+#include <cstdio>
+#include <fstream>
 #include <stdexcept>
+#include <mutex>
+#include <optional>
 #include <vector>
 
 #if defined(__APPLE__)
@@ -44,6 +48,13 @@
 #include "IrisSlideReduce.hpp"
 #include "IrisSlideEncoderOptions.hpp"
 #include "IrisSlideAv1Tiles.hpp"
+#include "IrisSlideCipherAppend.hpp"
+#include "IrisSlideEncoderFit.hpp"
+#include "IrisSlideFidelity.hpp"
+#include "IrisSlideNetwork.hpp"
+#if IRIS_SLIDE_VALIDATION
+#include "IrisSlideModelValidation.hpp"
+#endif
 
 namespace IrisSlide {
 namespace {
@@ -276,7 +287,7 @@ std::pair<std::uint32_t, std::uint32_t> rows_read (std::uint32_t row, std::uint3
 // RTM Encode_09, Encode_10, Encode_11, Encode_12, Concurrency_04
 class Encoder_t {
 public:
-    Encoder_t (const EncoderDesc& desc, std::unique_ptr<Source> source, std::uint64_t budget, PressureProbe probe);
+    Encoder_t (const EncoderDesc& desc, const EncoderCipher& cipher, std::unique_ptr<Source> source, std::uint64_t budget, PressureProbe probe);
     Encoder_t (const Encoder_t&) = delete;
     Encoder_t& operator= (const Encoder_t&) = delete;
     ~Encoder_t ();
@@ -315,8 +326,25 @@ private:
         return std::uint64_t{_layers[depth].across} * (_tile_bytes + allowance);
     }
     void issue (std::invocable auto&& body);
+    // RTM Encode_21, Encode_22, Encode_23: the cipher's stages, before the main encode (D34).
+    void fit_samples ();
+    void choose_samples () noexcept;
+    void prepare_sample (std::size_t at) noexcept;
+    void train_network () noexcept;
+    void network_trained (Result result, NetworkModel model) noexcept;
+    void fit_codebook () noexcept;
+    void score_tile (std::uint32_t x, std::uint32_t r, std::span<const std::uint8_t> pixels, const Buffer& stream);
+    void append_cipher_to_scratch ();
+    // RTM Encode_25: the encode's log beside the slide (EncoderQualityLog_32.15).
+    void write_log () const;
+    std::string trainer_name () const;
+    std::uint32_t finest_ife_layer () const noexcept;
+
+    /// Whether the main encode has begun: every row's work waits for the cipher's fit (D34).
+    std::atomic<bool>            _encoding {false};
 
     EncoderDesc                  _desc;
+    EncoderCipher                _cipher;        // the slide's network and codebook (RTM Encode_22)
     std::filesystem::path        _file, _scratch;
     std::unique_ptr<Source>      _source;
     Context                      _context;
@@ -346,13 +374,44 @@ private:
     std::atomic_flag             _failure_claimed = ATOMIC_FLAG_INIT;
     std::array<char, ERROR_CAPACITY> _error {};
     Iris::File::Builder          _builder;
+    // The cipher (EncoderCipher_5.14): the candidates scored, the samples kept, the network as its
+    // trainer handed it back, the codebook fitted to it and each finest-layer tile's coded indices.
+    struct Candidate { std::uint32_t x = 0, y = 0; double score = 0.0; };
+    std::vector<Candidate>       _candidates;
+    std::atomic<std::uint32_t>   _fit_remaining {0};
+    std::vector<std::uint32_t>   _chosen;           // indices into _candidates, best first
+    std::vector<std::vector<std::uint8_t>> _sample_decoded, _sample_source;   // RGB8, one a chosen tile
+    std::vector<NetworkSample>   _train_samples, _held_samples;
+    NetworkModel                 _model;
+    bool                         _has_network = false;
+    std::optional<CipherCodebook> _codebook;
+    std::vector<CodedTile>       _coded;            // one a finest-layer tile, row-major
+    // The encode's scores for its log (EncoderQualityLog_32.15): each finest-layer tile's plane 0 as
+    // decoded, with the network and as drawn with the codebook, written by the tile's own worker and
+    // summed in tile order once the slide is sealed, so the log is the same for any worker count; the
+    // held-out samples' before and after training; when the encode and the training started, and how
+    // long the training took.
+    struct TileScores { Fidelity::Score decoded, network, drawn; };
+    std::vector<TileScores>      _scores;
+    Fidelity::Score               _held_decoded, _held_network;
+    std::chrono::steady_clock::time_point _started {}, _training_started {};
+    double                       _training_seconds = 0.0;
+    /// What a trainer's completion reaches: this encoder while it lives, and whether the completion
+    /// has been called, so a late call or a second one does nothing.
+    struct TrainedGuard {
+        std::mutex       mutex;
+        Encoder_t*       encoder = nullptr;
+        std::atomic_flag called  = ATOMIC_FLAG_INIT;
+    };
+    std::shared_ptr<TrainedGuard> _guard = std::make_shared<TrainedGuard>();
     // Declared last, destroyed first: the pool's destructor runs its pending tasks, so nothing
     // above is destroyed while a task can still reach it.
     std::unique_ptr<Iris::Async::Pool> _pool;
 };
 
-Encoder_t::Encoder_t (const EncoderDesc& desc, std::unique_ptr<Source> source, std::uint64_t budget, PressureProbe probe) :
+Encoder_t::Encoder_t (const EncoderDesc& desc, const EncoderCipher& cipher, std::unique_ptr<Source> source, std::uint64_t budget, PressureProbe probe) :
 _desc       (desc),
+_cipher     (cipher),
 _file       (desc.destination / file_name(desc.source, desc.encoding)),
 _scratch    (desc.destination / ("." + file_name(desc.source, desc.encoding) + ".partial")),
 _source     (std::move(source)),
@@ -406,6 +465,7 @@ _pool       (std::make_unique<Iris::Async::Pool>(desc.concurrency))
             while (made[d] < _layers[d].down && rows_read(made[d], _layers[d - 1].down).second < made[d - 1])
                 _schedule.push_back({d, made[d]++});
     }
+    _scores.resize(std::size_t{_layers.front().across} * _layers.front().down);
     // How many derived rows read each row, so a row's pixels go when its last reader is done.
     for (std::uint32_t d = 1; d < _layers.size(); ++d)
         for (std::uint32_t r = 0; r < _layers[d].down; ++r) {
@@ -416,6 +476,10 @@ _pool       (std::make_unique<Iris::Async::Pool>(desc.concurrency))
 
 Encoder_t::~Encoder_t ()
 {
+    {   // a trainer's completion that comes later finds no encoder
+        const std::lock_guard lock(_guard->mutex);
+        _guard->encoder = nullptr;
+    }
     // An active encode is interrupted first, so dropping the encoder stops it instead of waiting
     // for it to end; a SEALING one completes, since the pool runs its last task.
     auto active = Phase::ACTIVE;
@@ -437,6 +501,7 @@ void Encoder_t::issue (std::invocable auto&& body)
 
 void Encoder_t::dispatch ()
 {
+    _started = std::chrono::steady_clock::now();
     auto ready = Phase::READY;
     const bool is_claimed = _phase.compare_exchange_strong(ready, Phase::ACTIVE);
     if (!is_claimed)
@@ -460,8 +525,238 @@ void Encoder_t::dispatch ()
         fail(error.what());
         throw;
     }
-    // The first step runs on the pool, so the caller's thread never does the encode's work.
-    issue([this] { advance(); });
+    // The first step runs on the pool, so the caller's thread never does the encode's work: the
+    // cipher's fit first when the slide has one (D34), else the main encode.
+    _guard->encoder = this;
+    if (_cipher.network == EncoderNetwork::NETWORK_NONE) {
+        _encoding.store(true);
+        issue([this] { advance(); });
+        return;
+    }
+    issue([this] {
+        try {
+            fit_samples();
+        } catch (const std::exception& error) {
+            fail(std::string("the slide's network samples were not read: ") + error.what());
+        }
+    });
+}
+
+std::uint32_t Encoder_t::finest_ife_layer () const noexcept
+{
+    return static_cast<std::uint32_t>(ife_extent().layers.size() - 1);
+}
+
+// RTM Encode_21: a grid of candidate tiles over the finest layer, each read and scored for tissue
+// detail on its own task; the last to finish chooses.
+void Encoder_t::fit_samples ()
+{
+    const Layer& finest = _layers.front();
+    const std::uint32_t gx = std::min(finest.across, CIPHER_CANDIDATES_ACROSS), gy = std::min(finest.down, CIPHER_CANDIDATES_ACROSS);
+    for (std::uint32_t j = 0; j < gy; ++j)
+        for (std::uint32_t i = 0; i < gx; ++i)
+            _candidates.push_back({.x = static_cast<std::uint32_t>((std::uint64_t{2 * i + 1} * finest.across) / (2 * gx)),
+                                   .y = static_cast<std::uint32_t>((std::uint64_t{2 * j + 1} * finest.down) / (2 * gy))});
+    _fit_remaining.store(static_cast<std::uint32_t>(_candidates.size()));
+    for (std::size_t at = 0; at < _candidates.size(); ++at)
+        issue([this, at] {
+            try {
+                if (_phase.load() != Phase::ACTIVE) return;
+                std::vector<std::uint8_t> pixels(_tile_bytes);
+                _source->read_tile(_candidates[at].x, _candidates[at].y, pixels);
+                _candidates[at].score = tissue_score(std::span(pixels).first(TILE_BYTES), RECUT_TILE);
+            } catch (const std::exception& error) {
+                fail(std::string("a candidate tile for the slide's network was not read: ") + error.what());
+                return;
+            }
+            if (_fit_remaining.fetch_sub(1) == 1) choose_samples();
+        });
+}
+
+void Encoder_t::choose_samples () noexcept
+{
+    try {
+        std::vector<std::uint32_t> order(_candidates.size());
+        for (std::uint32_t at = 0; at < order.size(); ++at) order[at] = at;
+        std::stable_sort(order.begin(), order.end(), [this](std::uint32_t a, std::uint32_t b) { return _candidates[a].score > _candidates[b].score; });
+        for (const std::uint32_t at : order)
+            if (_chosen.size() < _cipher.samples && _candidates[at].score > 0.0) _chosen.push_back(at);
+        if (_chosen.empty()) {   // glass alone: no tissue to train on, so the slide is written without a cipher
+            _encoding.store(true);
+            issue([this] { advance(); });
+            return;
+        }
+        _sample_decoded.resize(_chosen.size());
+        _sample_source.resize(_chosen.size());
+        _fit_remaining.store(static_cast<std::uint32_t>(_chosen.size()));
+        for (std::size_t at = 0; at < _chosen.size(); ++at) issue([this, at] { prepare_sample(at); });
+    } catch (const std::exception& error) {
+        fail(std::string("the slide's network samples were not chosen: ") + error.what());
+    }
+}
+
+// RTM Encode_22: a chosen tile read again, compressed as the main encode compresses it and decoded as
+// a viewer decodes it.
+void Encoder_t::prepare_sample (std::size_t at) noexcept
+{
+    try {
+        if (_phase.load() != Phase::ACTIVE) return;
+        const Candidate& tile = _candidates[_chosen[at]];
+        std::vector<std::uint8_t> pixels(_tile_bytes);
+        _source->read_tile(tile.x, tile.y, pixels);
+        const Buffer stream = compress_tile(_context, _desc.encoding, pixels, _planes, _desc.quality, _desc.subsampling, _desc.effort);
+        if (!stream) throw std::runtime_error("the sample did not compress");
+        Buffer decoded = Iris::Create_strong_buffer(TILE_BYTES);
+        const Buffer written = _context->decompress_tile({.compressed = stream, .optionalDestination = decoded,
+                                                          .desiredFormat = Iris::FORMAT_R8G8B8A8, .encoding = _desc.encoding,
+                                                          .plane = 0, .length = RECUT_TILE});
+        if (written != decoded) throw std::runtime_error("the sample decoded to another buffer than the one given");
+        _sample_decoded[at] = rgb_of(std::span(static_cast<const std::uint8_t*>(decoded->data()), TILE_BYTES));
+        _sample_source[at] = rgb_of(std::span(pixels).first(TILE_BYTES));
+    } catch (const std::exception& error) {
+        fail(std::string("a sample for the slide's network was not prepared: ") + error.what());
+        return;
+    }
+    if (_fit_remaining.fetch_sub(1) == 1) train_network();
+}
+
+namespace {
+/// The trainer @p cipher asks for: the caller's, or the reference network on the CPU.
+NetworkTrainer trainer_of (const EncoderCipher& cipher)
+{
+    switch (cipher.network) {
+        case EncoderNetwork::NETWORK_CALLER: return cipher.trainer;
+        case EncoderNetwork::NETWORK_NONE:
+        case EncoderNetwork::NETWORK_REFERENCE: return reference_trainer();
+    }
+    return reference_trainer();   // unreachable: check_cipher refuses a value the enumeration does not hold
+}
+} // namespace
+
+// RTM Encode_22: the samples handed to the trainer, a quarter of them, every fourth by score, held
+// out; the encoder goes on from the trainer's completion.
+void Encoder_t::train_network () noexcept
+{
+    for (std::size_t at = 0; at < _chosen.size(); ++at) {
+        const NetworkSample sample {.decoded = _sample_decoded[at], .source = _sample_source[at]};
+        (at % 4 == 3 ? _held_samples : _train_samples).push_back(sample);
+    }
+    const NetworkTrainingInfo info {.tile_length = RECUT_TILE, .train = _train_samples, .held_out = _held_samples,
+                                    .concurrency = _desc.concurrency};
+    const NetworkTrained trained = [guard = _guard](Result result, NetworkModel model) {
+        if (guard->called.test_and_set()) return;   // the completion is called once; a second call does nothing
+        const std::lock_guard lock(guard->mutex);
+        if (guard->encoder) guard->encoder->network_trained(std::move(result), std::move(model));
+    };
+    try {
+        const NetworkTrainer trainer = trainer_of(_cipher);
+        _training_started = std::chrono::steady_clock::now();
+        trainer(info, trained);
+    } catch (const std::exception& error) {
+        fail(std::string("the slide's network trainer threw: ") + error.what());
+    }
+}
+
+void Encoder_t::network_trained (Result result, NetworkModel model) noexcept
+{
+    if (_phase.load() != Phase::ACTIVE) return;
+    if (result.failed()) { fail("the slide's network trainer failed: " + result.message); return; }
+    if (model.onnx.empty()) { fail("the slide's network trainer handed back no model"); return; }
+    _training_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - _training_started).count();
+    _model = std::move(model);
+    _has_network = true;
+    issue([this] { fit_codebook(); });
+}
+
+// RTM Encode_23: the codebook fitted to the network's residual on the training samples, when the
+// slide has one plane and the model came with its inference; then the main encode.
+void Encoder_t::fit_codebook () noexcept
+{
+    try {
+        if (_phase.load() != Phase::ACTIVE) return;
+#if IRIS_SLIDE_VALIDATION
+        // RTM Encode_24: the model run through ONNX Runtime before anything is fitted to it or embedded.
+        if (_cipher.validate) (void)validate_model(_model, _held_samples.empty() ? _train_samples : _held_samples, RECUT_TILE);
+#endif
+        // RTM Encode_25: the held-out samples scored before and after the network, for the log.
+        for (const NetworkSample& held : _held_samples) {
+            if (!_model.correct) break;   // a caller's model with no inference is not scored
+            Fidelity::add(_held_decoded, Fidelity::score(held.decoded, held.source, RECUT_TILE));
+            const auto drawn = drawn_tile(held.decoded, corrections_of(_model, held.decoded, RECUT_TILE), nullptr, {}, RECUT_TILE);
+            Fidelity::add(_held_network, Fidelity::score(drawn, held.source, RECUT_TILE));
+        }
+        if (_cipher.codebook_entries >= 2 && _planes == 1 && _model.correct) {
+            _codebook = fit_cipher_codebook(_model, _train_samples, RECUT_TILE, _cipher.codebook_entries, _cipher.codebook_lambda);
+            _coded.resize(std::size_t{_layers.front().across} * _layers.front().down);
+        }
+    } catch (const std::exception& error) {
+        fail(std::string("the slide's network was not taken: ") + error.what());
+        return;
+    }
+    // The samples' pixels are not needed again.
+    std::vector<std::vector<std::uint8_t>>().swap(_sample_decoded);
+    std::vector<std::vector<std::uint8_t>>().swap(_sample_source);
+    _train_samples.clear();
+    _held_samples.clear();
+    _encoding.store(true);
+    advance();
+}
+
+// RTM Encode_23, Encode_25: a finest-layer tile decoded as a viewer decodes it once it is compressed,
+// and scored against its source as decoded, with the network and as drawn with the codebook; its
+// indices picked and coded meanwhile.
+void Encoder_t::score_tile (std::uint32_t x, std::uint32_t r, std::span<const std::uint8_t> pixels, const Buffer& stream)
+{
+    Buffer decoded = Iris::Create_strong_buffer(TILE_BYTES);
+    const Buffer written = _context->decompress_tile({.compressed = stream, .optionalDestination = decoded,
+                                                      .desiredFormat = Iris::FORMAT_R8G8B8A8, .encoding = _desc.encoding,
+                                                      .plane = 0, .length = RECUT_TILE});
+    if (written != decoded) throw std::runtime_error("the tile decoded to another buffer than the one given");
+    const auto decoded_rgb = rgb_of(std::span(static_cast<const std::uint8_t*>(decoded->data()), TILE_BYTES));
+    const auto source_rgb = rgb_of(pixels.first(TILE_BYTES));
+    const std::size_t at = std::size_t{r} * _layers.front().across + x;
+    TileScores& scores = _scores[at];
+    scores.decoded = Fidelity::score(decoded_rgb, source_rgb, RECUT_TILE);
+    if (!_has_network || !_model.correct) return;
+    const auto corrections = corrections_of(_model, decoded_rgb, RECUT_TILE);
+    scores.network = Fidelity::score(drawn_tile(decoded_rgb, corrections, nullptr, {}, RECUT_TILE), source_rgb, RECUT_TILE);
+    if (!_codebook) return;
+    CodedTile coded = code_tile(*_codebook, _model, decoded_rgb, source_rgb, RECUT_TILE, _cipher.codebook_lambda, CIPHER_LANES_DEFAULT);
+    scores.drawn = Fidelity::score(drawn_tile(decoded_rgb, corrections, &_codebook->fitted, coded.indices, RECUT_TILE), source_rgb, RECUT_TILE);
+    std::vector<std::uint16_t>().swap(coded.indices);   // scored; the lanes alone are kept
+    _coded[at] = std::move(coded);
+}
+
+// RTM Encode_22: the cipher appended to the encode's scratch file before it is renamed, so no reader
+// sees the slide without it.
+void Encoder_t::append_cipher_to_scratch ()
+{
+    if (!_has_network) return;
+    std::vector<CipherTileLanes> tiles;
+    std::vector<std::uint8_t> values;
+    CipherAppendDesc desc {
+        .slide  = _scratch,
+        .layers = {.start = finest_ife_layer(), .number = 1},
+        .model  = {.contract = Iris::File::constants::ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS,
+                   .serialized = Iris::Wrap_weak_buffer_fom_data(_model.onnx.data(), _model.onnx.size())}};
+    if (_codebook) {
+        for (const std::uint16_t half : _codebook->fitted.values) {   // little-endian, as IFE stores it
+            values.push_back(static_cast<std::uint8_t>(half & 0xFFU));
+            values.push_back(static_cast<std::uint8_t>(half >> 8U));
+        }
+        tiles.reserve(_coded.size());
+        for (const CodedTile& tile : _coded) tiles.emplace_back(tile.lanes);
+        desc.codebook = {.role = Iris::File::constants::CodebookRoles::CODEBOOK_ROLE_ADDED_AFTER_MODEL,
+                         .entries = _codebook->fitted.entries, .values = Codebook::VALUES,
+                         .dtype = Iris::File::constants::CodebookDtypes::CODEBOOK_FP16, .scale = 1.F,
+                         .stored = Iris::Wrap_weak_buffer_fom_data(values.data(), values.size())};
+        desc.tile_lanes = tiles;
+        desc.frequencies = _codebook->fitted.frequencies;
+        desc.precision = _codebook->fitted.precision;
+    }
+    CipherAppendInfo appended;
+    const Result result = append_cipher(desc, appended);
+    if (result.failed()) throw std::runtime_error("the slide's cipher was not appended: " + result.message);
 }
 
 Iris::Extent Encoder_t::ife_extent () const
@@ -595,6 +890,7 @@ void Encoder_t::work_tile (std::uint32_t depth, std::uint32_t r, std::uint32_t x
         if (!row.streams[x]) throw std::runtime_error("tile (" + std::to_string(x) + ", " + std::to_string(r) +
                                                       ") of layer " + std::to_string(depth) + " did not compress");
         charge(std::int64_t(row.streams[x]->size()) - std::int64_t(_tile_bytes));   // the allowance settled to the stream
+        if (depth == 0) score_tile(x, r, row.pixels[x], row.streams[x]);
     } catch (const std::exception& error) {
         fail(error.what());
         return;
@@ -705,9 +1001,97 @@ void Encoder_t::finish ()
         .MICRONS_PLANE     = float(measured.microns_between_planes),   // RTM Encode_13; 0 for one plane
     });
     _builder.finalize({.tileTable = table_at, .metadata = metadata_at});
-    _builder = Iris::File::Builder();   // the mapping is released before the rename
+    _builder = Iris::File::Builder();   // the mapping is released before the cipher's append and the rename
+    append_cipher_to_scratch();
     std::filesystem::rename(_scratch, _file);
+    write_log();
     _phase.store(Phase::DONE);
+}
+
+namespace {
+/// @p value with @p digits decimals, or `inf`.
+std::string decimals (double value, int digits)
+{
+    if (std::isinf(value)) return "inf";
+    std::array<char, 64> text {};
+    const int written = std::snprintf(text.data(), text.size(), "%.*f", digits, value);
+    return std::string(text.data(), static_cast<std::size_t>(std::max(written, 0)));
+}
+constexpr int DB_DIGITS = 4, SSIM_DIGITS = 6, SECONDS_DIGITS = 2;
+} // namespace
+
+/// The log's name for what trained the slide's network: none when the slide carries none.
+std::string Encoder_t::trainer_name () const
+{
+    if (!_has_network) return "none";
+    switch (_cipher.network) {
+        case EncoderNetwork::NETWORK_NONE:      return "none";
+        case EncoderNetwork::NETWORK_REFERENCE: return "cpu";
+        case EncoderNetwork::NETWORK_CALLER:    return "caller";
+    }
+    return "none";   // unreachable: check_cipher refuses a value the enumeration does not hold
+}
+
+// RTM Encode_25: `key = value` lines beside the slide, `<source stem>.<encoding>.log`, written to a
+// partial file and renamed into place, so no reader sees half a log. The finest layer's PSNR and SSIM
+// against the source as decoded, with the network and as drawn with the codebook; `final_*` repeats
+// the last of these the slide carries.
+void Encoder_t::write_log () const
+{
+    Fidelity::Score decoded, network, drawn;
+    std::uint64_t index_bytes = 0;
+    for (const TileScores& tile : _scores) {
+        Fidelity::add(decoded, tile.decoded);
+        Fidelity::add(network, tile.network);
+        Fidelity::add(drawn, tile.drawn);
+    }
+    for (const CodedTile& tile : _coded)   // the lanes as coded; `bytes` is the coder's scratch
+        for (const auto& lane : tile.lanes) index_bytes += lane.size();
+    const bool has_scored_network = network.values != 0, has_codebook = drawn.values != 0;
+    const Fidelity::Score* final_score = &decoded;   // the last stage the slide carries
+    if (has_scored_network) final_score = &network;
+    if (has_codebook) final_score = &drawn;
+    std::vector<std::pair<std::string, std::string>> lines {
+        {"slide", _file.filename().string()},
+        {"encoding", _desc.encoding == TILE_ENCODING_AV1 ? "av1" : "jpeg"},
+        {"quality", std::to_string(_desc.quality)},
+        {"trainer", trainer_name()},
+        {"finest_tiles", std::to_string(_scores.size())},
+    };
+    if (_has_network) {
+        lines.emplace_back("training_seconds", decimals(_training_seconds, SECONDS_DIGITS));
+        lines.emplace_back("held_out_decoded_psnr_db", decimals(Fidelity::psnr(_held_decoded), DB_DIGITS));
+        lines.emplace_back("held_out_network_psnr_db", decimals(Fidelity::psnr(_held_network), DB_DIGITS));
+    }
+    if (_codebook) {
+        const double cells = double(_scores.size()) * Network::cells_of(RECUT_TILE);
+        lines.emplace_back("codebook_entries", std::to_string(_codebook->fitted.entries));
+        lines.emplace_back("codebook_bits_per_cell", decimals(8.0 * double(index_bytes) / cells, SSIM_DIGITS));
+    }
+    lines.emplace_back("decoded_psnr_db", decimals(Fidelity::psnr(decoded), DB_DIGITS));
+    lines.emplace_back("decoded_ssim", decimals(Fidelity::ssim(decoded), SSIM_DIGITS));
+    if (has_scored_network) {
+        lines.emplace_back("network_psnr_db", decimals(Fidelity::psnr(network), DB_DIGITS));
+        lines.emplace_back("network_ssim", decimals(Fidelity::ssim(network), SSIM_DIGITS));
+    }
+    if (has_codebook) {
+        lines.emplace_back("codebook_psnr_db", decimals(Fidelity::psnr(drawn), DB_DIGITS));
+        lines.emplace_back("codebook_ssim", decimals(Fidelity::ssim(drawn), SSIM_DIGITS));
+    }
+    lines.emplace_back("final_psnr_db", decimals(Fidelity::psnr(*final_score), DB_DIGITS));
+    lines.emplace_back("final_ssim", decimals(Fidelity::ssim(*final_score), SSIM_DIGITS));
+    lines.emplace_back("slide_bytes", std::to_string(std::filesystem::file_size(_file)));
+    lines.emplace_back("encode_seconds",
+                       decimals(std::chrono::duration<double>(std::chrono::steady_clock::now() - _started).count(), SECONDS_DIGITS));
+    std::filesystem::path log = _file;
+    log.replace_extension(".log");
+    const std::filesystem::path partial = log.parent_path() / ("." + log.filename().string() + ".partial");
+    {
+        std::ofstream out(partial, std::ios::binary | std::ios::trunc);
+        for (const auto& [key, value] : lines) out << key << " = " << value << '\n';
+        if (!out.flush()) throw std::runtime_error("the encode's log was not written to " + partial.string());
+    }
+    std::filesystem::rename(partial, log);
 }
 
 void Encoder_t::fail (const std::string& why) noexcept
@@ -801,10 +1185,11 @@ void check_desc (const EncoderDesc& desc)
 }
 
 /// The encoder for @p source, after the descriptor's checks and the source's; throws naming the value refused.
-Encoder make_encoder (const EncoderDesc& desc, std::unique_ptr<Source> source, PressureProbe probe)
+Encoder make_encoder (const EncoderDesc& desc, const EncoderCipher& cipher, std::unique_ptr<Source> source, PressureProbe probe)
 {
     if (!source) throw std::runtime_error("create_encoder was given no source");
     check_desc(desc);
+    check_cipher(cipher);   // RTM Encode_22
     // RTM Encode_13: AV1 alone carries a Z-stack (D9); IFE's plane count is 16-bit.
     const std::uint32_t planes = source->planes();
     if (planes == 0 || planes > std::numeric_limits<std::uint16_t>::max())
@@ -816,7 +1201,7 @@ Encoder make_encoder (const EncoderDesc& desc, std::unique_ptr<Source> source, P
         throw std::runtime_error("the source is " + std::to_string(source->size().width) + " x " +
                                  std::to_string(source->size().height) + " pixels; an empty slide is not encoded");
     const std::uint64_t budget = desc.memory_budget ? desc.memory_budget : physical_memory() / BUDGET_DIVISOR;
-    return std::make_shared<Encoder_t>(desc, std::move(source), budget, probe);   // refuses a budget below the slide's working set
+    return std::make_shared<Encoder_t>(desc, cipher, std::move(source), budget, probe);   // refuses a budget below the slide's working set
 }
 
 /// The encoder a boundary was handed, or a throw naming @p call when it was given none.
@@ -834,15 +1219,29 @@ Result encoder_output_name (const std::filesystem::path& source, Encoding encodi
 
 Result create_encoder (const EncoderDesc& desc, Encoder& encoder) noexcept
 {
-    return at_boundary("create_encoder", [&desc, &encoder] {
-        check_desc(desc);   // refused before the source is opened
-        encoder = make_encoder(desc, open_source(desc.source), memory_pressure);
+    return create_encoder(desc, EncoderCipher {}, encoder);   // the reference network's cipher (D33)
+}
+
+// RTM Encode_22
+Result create_encoder (const EncoderDesc& desc, const EncoderCipher& cipher, Encoder& encoder) noexcept
+{
+    return at_boundary("create_encoder", [&desc, &cipher, &encoder] {
+        check_desc(desc);       // refused before the source is opened
+        check_cipher(cipher);
+        encoder = make_encoder(desc, cipher, open_source(desc.source), memory_pressure);
     });
 }
 
 Result create_encoder (const EncoderDesc& desc, std::unique_ptr<Source> source, Encoder& encoder, PressureProbe probe) noexcept
 {
-    return at_boundary("create_encoder", [&desc, &source, &encoder, probe] { encoder = make_encoder(desc, std::move(source), probe); });
+    return create_encoder(desc, EncoderCipher {}, std::move(source), encoder, probe);
+}
+
+Result create_encoder (const EncoderDesc& desc, const EncoderCipher& cipher, std::unique_ptr<Source> source, Encoder& encoder, PressureProbe probe) noexcept
+{
+    return at_boundary("create_encoder", [&desc, &cipher, &source, &encoder, probe] {
+        encoder = make_encoder(desc, cipher, std::move(source), probe);
+    });
 }
 
 Result dispatch_encoder (const Encoder& encoder) noexcept

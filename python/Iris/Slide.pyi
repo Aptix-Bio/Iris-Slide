@@ -3,12 +3,13 @@ Slide submodule that provides access to Iris Encoded Slide Files.
 """
 
 from __future__ import annotations
+import collections.abc
 import numpy
 import numpy.typing
 import typing
 from .iris_core import Format, Result, Version, Extent
 
-__all__ = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'Context', 'Encoding', 'Metadata', 'MetadataType', 'Slide', 'SlideInfo', 'TileGetInfo', 'TileReadInfo', 'get_codec_version', 'open_slide', 'validate_slide_path']
+__all__ = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'CipherAppendInfo', 'CodebookDtype', 'CodebookRole', 'Context', 'Encoding', 'Metadata', 'MetadataType', 'ModelContract', 'Slide', 'SlideInfo', 'TileGetInfo', 'TileReadInfo', 'append_cipher', 'get_codec_version', 'open_slide', 'validate_slide_path']
 class AssociatedImageEncoding:
     """
     Members:
@@ -89,6 +90,128 @@ class Attributes:
         ...
     @property
     def version(self) -> int:
+        ...
+class CipherAppendInfo:
+    """
+    Where append_cipher put the cipher
+    """
+    @property
+    def at(self) -> int:
+        """
+        The CIPHER block's byte offset, the slide's length before
+        """
+    @property
+    def precision(self) -> int:
+        """
+        The entropy table's probability bits; 0 with no codebook
+        """
+    @property
+    def run_size(self) -> int:
+        """
+        The run, CIPHER to the stream offsets: FILE_SUMMARY's CIPHER_RUN_SIZE
+        """
+    @property
+    def stored_tiles(self) -> int:
+        """
+        The tiles whose index streams were written
+        """
+    @property
+    def total(self) -> int:
+        """
+        The run and the tiles' streams: what the slide grew by
+        """
+class CodebookDtype:
+    """
+    Members:
+    
+      CODEBOOK_DTYPE_UNDEFINED
+    
+      CODEBOOK_INT8
+    
+      CODEBOOK_FP16
+    """
+    CODEBOOK_DTYPE_UNDEFINED: typing.ClassVar[CodebookDtype]
+    CODEBOOK_FP16: typing.ClassVar[CodebookDtype]
+    CODEBOOK_INT8: typing.ClassVar[CodebookDtype]
+    __members__: typing.ClassVar[dict[str, CodebookDtype]]
+    @typing.overload
+    def __eq__(self, other: CodebookDtype) -> bool:
+        ...
+    @typing.overload
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    @typing.overload
+    def __ne__(self, other: CodebookDtype) -> bool:
+        ...
+    @typing.overload
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
+class CodebookRole:
+    """
+    Members:
+    
+      CODEBOOK_ROLE_UNDEFINED
+    
+      CODEBOOK_ROLE_ADDED_AFTER_MODEL
+    """
+    CODEBOOK_ROLE_ADDED_AFTER_MODEL: typing.ClassVar[CodebookRole]
+    CODEBOOK_ROLE_UNDEFINED: typing.ClassVar[CodebookRole]
+    __members__: typing.ClassVar[dict[str, CodebookRole]]
+    @typing.overload
+    def __eq__(self, other: CodebookRole) -> bool:
+        ...
+    @typing.overload
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    @typing.overload
+    def __ne__(self, other: CodebookRole) -> bool:
+        ...
+    @typing.overload
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
         ...
 class Context:
     """
@@ -209,6 +332,51 @@ class MetadataType:
     def __repr__(self) -> str:
         ...
     def __setstate__(self, state: int) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
+class ModelContract:
+    """
+    Members:
+    
+      MODEL_CONTRACT_UNDEFINED
+    
+      MODEL_CONTRACT_RGB_CORRECTIONS
+    """
+    MODEL_CONTRACT_RGB_CORRECTIONS: typing.ClassVar[ModelContract]
+    MODEL_CONTRACT_UNDEFINED: typing.ClassVar[ModelContract]
+    __members__: typing.ClassVar[dict[str, ModelContract]]
+    @typing.overload
+    def __eq__(self, other: ModelContract) -> bool:
+        ...
+    @typing.overload
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    @typing.overload
+    def __ne__(self, other: ModelContract) -> bool:
+        ...
+    @typing.overload
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     def __str__(self) -> str:
         ...
@@ -347,6 +515,10 @@ class TileReadInfo:
         """
         The focal planes the tile carries; 0 for a tile that is not encoded
         """
+def append_cipher(slide: str, layer_start: typing.SupportsInt | typing.SupportsIndex, layer_count: typing.SupportsInt | typing.SupportsIndex, model: bytes, model_contract: ModelContract, codebook_role: CodebookRole = ..., codebook_entries: typing.SupportsInt | typing.SupportsIndex = 0, codebook_values: typing.SupportsInt | typing.SupportsIndex = 0, codebook_dtype: CodebookDtype = ..., codebook_scale: typing.SupportsFloat | typing.SupportsIndex = 0.0, codebook: bytes = b'', tile_indices: collections.abc.Sequence[typing.Annotated[numpy.typing.ArrayLike, numpy.uint16]] = [], lanes: typing.SupportsInt | typing.SupportsIndex = 4) -> CipherAppendInfo:
+    """
+    Append a cipher to the slide at slide, in place: the ONNX model serving layer_count layers from layer_start (layer 0 the lowest resolution), and, with a codebook role, the codebook (codebook_entries entries of codebook_values values of codebook_dtype, as bytes, entry 0 all zero) and each tile of those layers' indices, one uint16 array a tile in tile offsets order, (tile length / 4) squared of them, an empty array omitting the tile's stream; coded in lanes rANS lanes. Copy the slide first to keep it unchanged. Returns where the cipher went (CipherAppendInfo); raises RuntimeError naming what it refuses, the slide left as it was
+    """
 def get_codec_version() -> Version:
     """
     Get version of the Iris Slide module specifically, which is distinct from the overall Iris version (Iris.Core.get_version())
