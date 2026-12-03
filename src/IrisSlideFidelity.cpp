@@ -93,7 +93,7 @@ Score score (std::span<const std::uint8_t> image, std::span<const std::uint8_t> 
                                     std::to_string(bytes) + " bytes of RGB8");
     Score result {.values = bytes};
     for (std::size_t at = 0; at < bytes; ++at) {
-        const double error = double(image[at]) - double(source[at]);
+        const double error = static_cast<double>(image[at]) - static_cast<double>(source[at]);
         result.squared_error += error * error;
     }
     static const std::array<double, SSIM_WINDOW> weights = gaussian();

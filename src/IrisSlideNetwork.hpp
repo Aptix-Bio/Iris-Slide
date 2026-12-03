@@ -34,6 +34,8 @@
 namespace IrisSlide::Network {
 
 constexpr std::uint32_t CELL_SIDE          = 4;                         ///< a cell's edge in pixels
+constexpr std::uint32_t CELL_PIXELS        = CELL_SIDE * CELL_SIDE;     ///< 16 pixels a cell
+constexpr std::uint32_t CHANNELS           = 3;                         ///< red, green and blue a pixel
 constexpr std::uint32_t PATCH_SIDE         = 8;                         ///< the patch a cell reads, from 2 pixels before it
 constexpr std::uint32_t PATCH_INPUTS       = PATCH_SIDE * PATCH_SIDE * 3;   ///< 192
 constexpr std::uint32_t POSITION_INPUTS    = 8;                         ///< zero in the portable form

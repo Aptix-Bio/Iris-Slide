@@ -192,7 +192,7 @@ void check_desc(const CipherAppendDesc& desc)
     if (desc.layers.number == 0) refuse(desc, "it serves no layers");
     if (bytes_of(desc.model.serialized).empty()) refuse(desc, "it has no model");
     if (desc.model.contract == ModelContracts::MODEL_CONTRACT_UNDEFINED || File::constants::member_name(desc.model.contract).empty())
-        refuse(desc, "model contract " + std::to_string(unsigned(desc.model.contract)) + " names no contract IFE defines");
+        refuse(desc, "model contract " + std::to_string(static_cast<unsigned>(desc.model.contract)) + " names no contract IFE defines");
     if (desc.lanes == 0) refuse(desc, "0 lanes; 1 to " + std::to_string(RANS_LANES_MAX));
     const Cipher::Codebook& book = desc.codebook;
     if (book.role == CodebookRoles::CODEBOOK_ROLE_UNDEFINED) {
@@ -255,7 +255,7 @@ void check_against(const CipherAppendDesc& desc, const File::Abstraction::File& 
         if (indices.size() != cells)
             refuse(desc, "tile " + std::to_string(tile) + " has " + std::to_string(indices.size()) + " indices; its cells are " +
                          std::to_string(cells));
-        const auto past = std::find_if(indices.begin(), indices.end(), [&](RansSymbol i) { return i >= desc.codebook.entries; });
+        const auto past = std::find_if(indices.begin(), indices.end(), [entries = desc.codebook.entries](RansSymbol i) { return i >= entries; });
         if (past != indices.end())
             refuse(desc, "tile " + std::to_string(tile) + "'s cell " + std::to_string(past - indices.begin()) + " holds index " +
                          std::to_string(*past) + " of a codebook of " + std::to_string(desc.codebook.entries));

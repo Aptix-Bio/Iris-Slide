@@ -36,38 +36,60 @@ constexpr std::uint64_t mix (std::uint64_t key) noexcept
     return key ^ (key >> 31U);
 }
 
+/// The squared distance between a cell's residual @p r and an entry's code @p c (VALUES each),
+/// summed in value order, so every caller gets the same bits.
+double squared_distance (const float* r, const double* c) noexcept
+{
+    double error = 0.0;
+    for (std::uint32_t v = 0; v < VALUES; ++v) {
+        const double d = static_cast<double>(r[v]) - c[v];
+        error += d * d;
+    }
+    return error;
+}
+
+/// The least-cost entry for one cell's residual @p r under @p code and @p bits.
+std::uint16_t least_cost (const float* r, std::span<const double> code, std::span<const double> bits, double lambda) noexcept
+{
+    double best = std::numeric_limits<double>::infinity();
+    std::uint16_t pick = 0;
+    for (std::size_t e = 0; e < bits.size(); ++e) {
+        const double cost = squared_distance(r, &code[e * VALUES]) + lambda * bits[e];
+        if (cost < best) { best = cost; pick = static_cast<std::uint16_t>(e); }
+    }
+    return pick;
+}
+
 /// Each cell's least-cost entry under @p code (entries x VALUES, 8-bit units) and @p bits, over the
-/// cells in CHUNKS fixed shares, each by whichever thread claims it.
+/// cells in CHUNKS fixed shares, each by whichever thread claims it. The helpers are joined before
+/// it returns: the fit is the encoder's, before the main encode, where nothing else waits on it.
 void assign (std::span<const float> residuals, std::span<const double> code, std::span<const double> bits, double lambda,
              std::span<std::uint16_t> indices)
 {
-    const std::size_t cells = residuals.size() / VALUES, entries = bits.size();
+    const std::size_t cells = residuals.size() / VALUES;
     std::atomic<std::uint32_t> next {0};
-    const auto work = [&] {
+    const auto work = [&next, cells, residuals, code, bits, lambda, indices] {
         for (std::uint32_t chunk = next.fetch_add(1); chunk < CHUNKS; chunk = next.fetch_add(1)) {
             const std::size_t first = cells * chunk / CHUNKS, last = cells * (chunk + 1) / CHUNKS;
-            for (std::size_t cell = first; cell < last; ++cell) {
-                const float* r = &residuals[cell * VALUES];
-                double best = std::numeric_limits<double>::infinity();
-                std::uint16_t pick = 0;
-                for (std::size_t e = 0; e < entries; ++e) {
-                    const double* c = &code[e * VALUES];
-                    double error = 0.0;
-                    for (std::uint32_t v = 0; v < VALUES; ++v) {
-                        const double d = static_cast<double>(r[v]) - c[v];
-                        error += d * d;
-                    }
-                    const double cost = error + lambda * bits[e];
-                    if (cost < best) { best = cost; pick = static_cast<std::uint16_t>(e); }
-                }
-                indices[cell] = pick;
-            }
+            for (std::size_t cell = first; cell < last; ++cell) indices[cell] = least_cost(&residuals[cell * VALUES], code, bits, lambda);
         }
     };
     const std::uint32_t threads = std::clamp<std::uint32_t>(std::thread::hardware_concurrency(), 1, CHUNKS);
     std::vector<std::jthread> helpers;
     for (std::uint32_t t = 1; t < threads; ++t) helpers.emplace_back(work);
     work();
+}
+
+/// The cell the codebook serves worst under @p indices, the first of them.
+std::size_t worst_cell (std::span<const float> residuals, std::span<const double> code, std::span<const std::uint16_t> indices) noexcept
+{
+    double worst = -1.0;
+    std::size_t at = 0;
+    for (std::size_t cell = 0; cell < indices.size(); ++cell) {
+        const double error = squared_distance(&residuals[cell * VALUES], &code[std::size_t{indices[cell]} * VALUES]);
+        if (error > worst) { worst = error; at = cell; }
+    }
+    return at;
 }
 
 /// The bits a count costs while the codebook trains: -log2 of its share, each count one more, so an
@@ -126,14 +148,8 @@ Fitted fit (std::span<const float> residuals, std::uint32_t entries, double lamb
         const auto at = static_cast<std::size_t>(std::upper_bound(cumulative.begin(), cumulative.end(), draw) - cumulative.begin());
         const std::size_t chosen = std::min(at, cells - 1);
         for (std::uint32_t v = 0; v < VALUES; ++v) code[std::size_t{e} * VALUES + v] = residuals[chosen * VALUES + v];
-        for (std::size_t cell = 0; cell < cells; ++cell) {
-            double distance = 0.0;
-            for (std::uint32_t v = 0; v < VALUES; ++v) {
-                const double d = static_cast<double>(residuals[cell * VALUES + v]) - code[std::size_t{e} * VALUES + v];
-                distance += d * d;
-            }
-            nearest[cell] = std::min(nearest[cell], distance);
-        }
+        for (std::size_t cell = 0; cell < cells; ++cell)
+            nearest[cell] = std::min(nearest[cell], squared_distance(&residuals[cell * VALUES], &code[std::size_t{e} * VALUES]));
     }
 
     std::vector<std::uint16_t> indices(cells, 0);
@@ -156,18 +172,8 @@ Fitted fit (std::span<const float> residuals, std::uint32_t entries, double lamb
                     code[std::size_t{e} * VALUES + v] = sums[std::size_t{e} * VALUES + v] / static_cast<double>(counts[e]);
                 continue;
             }
-            double worst = -1.0;
-            std::size_t worst_cell = 0;
-            for (std::size_t cell = 0; cell < cells; ++cell) {
-                const std::uint16_t own = indices[cell];
-                double error = 0.0;
-                for (std::uint32_t v = 0; v < VALUES; ++v) {
-                    const double d = static_cast<double>(residuals[cell * VALUES + v]) - code[std::size_t{own} * VALUES + v];
-                    error += d * d;
-                }
-                if (error > worst) { worst = error; worst_cell = cell; }
-            }
-            for (std::uint32_t v = 0; v < VALUES; ++v) code[std::size_t{e} * VALUES + v] = residuals[worst_cell * VALUES + v];
+            const std::size_t worst = worst_cell(residuals, code, indices);
+            for (std::uint32_t v = 0; v < VALUES; ++v) code[std::size_t{e} * VALUES + v] = residuals[worst * VALUES + v];
         }
         bits = bits_of(counts, cells);
     }

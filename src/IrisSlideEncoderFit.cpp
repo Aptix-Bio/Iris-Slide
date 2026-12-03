@@ -28,9 +28,9 @@ void cell_residuals (std::span<const std::uint8_t> decoded, std::span<const std:
                      std::uint32_t length, float* out) noexcept
 {
     const std::size_t across = length / CELL;
-    for (std::size_t at = 0; at < std::size_t{length} * length * 3; ++at) {
-        const std::size_t pixel = at / 3, x = pixel % length, y = pixel / length;
-        const std::size_t cell = (y / CELL) * across + x / CELL, value = ((y % CELL) * CELL + x % CELL) * 3 + at % 3;
+    for (std::size_t at = 0; at < std::size_t{length} * length * Network::CHANNELS; ++at) {
+        const std::size_t pixel = at / Network::CHANNELS, x = pixel % length, y = pixel / length;
+        const std::size_t cell = (y / CELL) * across + x / CELL, value = ((y % CELL) * CELL + x % CELL) * Network::CHANNELS + at % Network::CHANNELS;
         const float corrected = std::clamp(static_cast<float>(decoded[at]) + 255.0F * corrections[at], 0.0F, 255.0F);
         out[cell * Codebook::VALUES + value] = static_cast<float>(source[at]) - corrected;
     }
@@ -66,17 +66,17 @@ std::vector<std::uint8_t> drawn_tile (std::span<const std::uint8_t> decoded, std
                                       const Codebook::Fitted* codebook, std::span<const std::uint16_t> indices,
                                       std::uint32_t tile_length)
 {
-    const std::size_t across = tile_length / CELL, bytes = std::size_t{tile_length} * tile_length * 3;
+    const std::size_t across = tile_length / CELL, bytes = std::size_t{tile_length} * tile_length * Network::CHANNELS;
     if (decoded.size() != bytes || corrections.size() != bytes || (codebook && indices.size() != across * across))
         throw std::invalid_argument("a drawn tile of length " + std::to_string(tile_length) + " from " + std::to_string(decoded.size()) +
                                     " values, " + std::to_string(corrections.size()) + " corrections and " +
                                     std::to_string(indices.size()) + " indices");
     std::vector<std::uint8_t> drawn(bytes);
     for (std::size_t at = 0; at < bytes; ++at) {
-        const std::size_t pixel = at / 3, x = pixel % tile_length, y = pixel / tile_length;
-        double value = double(decoded[at]) + 255.0 * double(corrections[at]);
+        const std::size_t pixel = at / Network::CHANNELS, x = pixel % tile_length, y = pixel / tile_length;
+        double value = static_cast<double>(decoded[at]) + 255.0 * static_cast<double>(corrections[at]);
         if (codebook) {
-            const std::size_t cell = (y / CELL) * across + x / CELL, place = ((y % CELL) * CELL + x % CELL) * 3 + at % 3;
+            const std::size_t cell = (y / CELL) * across + x / CELL, place = ((y % CELL) * CELL + x % CELL) * Network::CHANNELS + at % Network::CHANNELS;
             value += codebook->applied[std::size_t{indices[cell]} * Codebook::VALUES + place];
         }
         drawn[at] = static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0, 255.0)));
@@ -87,7 +87,7 @@ std::vector<std::uint8_t> drawn_tile (std::span<const std::uint8_t> decoded, std
 void check_cipher (const EncoderCipher& cipher)
 {
     if (static_cast<std::uint8_t>(cipher.network) > static_cast<std::uint8_t>(EncoderNetwork::NETWORK_CALLER))
-        throw std::runtime_error("network " + std::to_string(int(cipher.network)) + " is not one EncoderNetwork names");
+        throw std::runtime_error("network " + std::to_string(static_cast<int>(cipher.network)) + " is not one EncoderNetwork names");
     switch (cipher.network) {
         case EncoderNetwork::NETWORK_NONE:
         case EncoderNetwork::NETWORK_REFERENCE:
@@ -118,14 +118,14 @@ bool is_validation_built () noexcept
 
 double tissue_score (std::span<const std::uint8_t> rgba, std::uint32_t length) noexcept
 {
-    const auto luminance = [&](std::size_t pixel) {
-        const std::uint8_t* p = &rgba[pixel * 4];
+    const auto luminance = [rgba](std::size_t pixel) {
+        const std::uint8_t* p = &rgba[pixel * RGBA_BYTES];
         return (299U * p[0] + 587U * p[1] + 114U * p[2]) / 1000U;
     };
-    const auto is_glass = [&](std::size_t pixel) {
-        const std::uint8_t* p = &rgba[pixel * 4];
+    const auto is_glass = [rgba, luminance](std::size_t pixel) {
+        const std::uint8_t* p = &rgba[pixel * RGBA_BYTES];
         const std::uint8_t high = std::max({p[0], p[1], p[2]}), low = std::min({p[0], p[1], p[2]});
-        return luminance(pixel) >= GLASS_LUMINANCE && std::uint32_t(high - low) < GLASS_SPREAD;
+        return luminance(pixel) >= GLASS_LUMINANCE && static_cast<std::uint32_t>(high - low) < GLASS_SPREAD;
     };
     std::uint64_t steps = 0;
     for (std::uint32_t y = 0; y + 1 < length; ++y)
@@ -141,9 +141,9 @@ double tissue_score (std::span<const std::uint8_t> rgba, std::uint32_t length) n
 
 std::vector<std::uint8_t> rgb_of (std::span<const std::uint8_t> rgba)
 {
-    std::vector<std::uint8_t> rgb(rgba.size() / 4 * 3);
-    for (std::size_t pixel = 0; pixel < rgba.size() / 4; ++pixel)
-        for (std::size_t ch = 0; ch < 3; ++ch) rgb[pixel * 3 + ch] = rgba[pixel * 4 + ch];
+    std::vector<std::uint8_t> rgb(rgba.size() / RGBA_BYTES * Network::CHANNELS);
+    for (std::size_t pixel = 0; pixel < rgba.size() / RGBA_BYTES; ++pixel)
+        for (std::size_t ch = 0; ch < Network::CHANNELS; ++ch) rgb[pixel * Network::CHANNELS + ch] = rgba[pixel * RGBA_BYTES + ch];
     return rgb;
 }
 

@@ -436,7 +436,7 @@ TrainResult train (const TrainDesc& desc)
     for (std::uint32_t step = 0; step < recipe.steps; ++step) {
         // The chunks' gradients, each by whichever worker claims it; the sums do not depend on which.
         std::atomic<std::uint32_t> next {0};
-        const auto work = [&] {
+        const auto work = [&next, &recipe, &desc, &w, &chunks, step] {
             for (std::uint32_t chunk = next.fetch_add(1); chunk < BATCH_CHUNKS; chunk = next.fetch_add(1)) {
                 const auto first = static_cast<std::uint32_t>(std::uint64_t{recipe.batch} * chunk / BATCH_CHUNKS);
                 const auto last  = static_cast<std::uint32_t>(std::uint64_t{recipe.batch} * (chunk + 1) / BATCH_CHUNKS);
@@ -509,11 +509,12 @@ void tile_corrections (const Weights& weights, std::span<const std::uint8_t> dec
         features_of(decoded, tile_length, cell, input.data());
         forward(weights, input.data(), hidden.data(), output.data());
         const std::uint32_t row = cell / across, column = cell % across;
-        for (std::uint32_t r = 0; r < CELL_SIDE; ++r)
-            for (std::uint32_t c = 0; c < CELL_SIDE; ++c)
-                for (std::uint32_t ch = 0; ch < 3; ++ch)
-                    corrections[(std::size_t{row * CELL_SIDE + r} * tile_length + column * CELL_SIDE + c) * 3 + ch] =
-                        output[(r * CELL_SIDE + c) * 3 + ch] / CELL_FEATURE_SCALE;
+        for (std::uint32_t pixel = 0; pixel < CELL_PIXELS; ++pixel) {
+            const std::uint32_t r = pixel / CELL_SIDE, c = pixel % CELL_SIDE;
+            for (std::uint32_t ch = 0; ch < CHANNELS; ++ch)
+                corrections[(std::size_t{row * CELL_SIDE + r} * tile_length + column * CELL_SIDE + c) * CHANNELS + ch] =
+                    output[pixel * CHANNELS + ch] / CELL_FEATURE_SCALE;
+        }
     }
 }
 
@@ -533,13 +534,14 @@ void correct_tile (const Weights& weights, std::span<const std::uint8_t> decoded
         cell_values(decoded, tile_length, cell, values.data());
         forward(weights, input.data(), hidden.data(), output.data());
         const std::uint32_t row = cell / across, column = cell % across;
-        for (std::uint32_t r = 0; r < CELL_SIDE; ++r)
-            for (std::uint32_t c = 0; c < CELL_SIDE; ++c)
-                for (std::uint32_t ch = 0; ch < 3; ++ch) {
-                    const std::uint32_t k = (r * CELL_SIDE + c) * 3 + ch;
-                    const float value = std::clamp(values[k] + output[k] / CELL_FEATURE_SCALE, 0.0F, 1.0F) * EIGHT_BIT;
-                    corrected[(std::size_t{row * CELL_SIDE + r} * tile_length + column * CELL_SIDE + c) * 3 + ch] = value;
-                }
+        for (std::uint32_t pixel = 0; pixel < CELL_PIXELS; ++pixel) {
+            const std::uint32_t r = pixel / CELL_SIDE, c = pixel % CELL_SIDE;
+            for (std::uint32_t ch = 0; ch < CHANNELS; ++ch) {
+                const std::uint32_t k = pixel * CHANNELS + ch;
+                const float value = std::clamp(values[k] + output[k] / CELL_FEATURE_SCALE, 0.0F, 1.0F) * EIGHT_BIT;
+                corrected[(std::size_t{row * CELL_SIDE + r} * tile_length + column * CELL_SIDE + c) * CHANNELS + ch] = value;
+            }
+        }
     }
 }
 
