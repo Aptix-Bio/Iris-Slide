@@ -70,6 +70,32 @@ private:
 
 constexpr IrisSlide::LayerSize SLIDE {.width = 6 * TILE, .height = 4 * TILE};   // 6 x 4 finest tiles
 
+/// A Z-stack of three planes whose middle plane, the one Iris-Slide shows, is TissueSource's slide
+/// and whose outer planes are flat grey, which AV1 stores all but exactly.
+class FocusedStackSource final : public IrisSlide::Source {
+public:
+    static constexpr std::uint32_t PLANES = 3;
+    explicit FocusedStackSource(IrisSlide::LayerSize size) : _focused(size) {}
+    IrisSlide::LayerSize size() const noexcept override { return _focused.size(); }
+    const IrisSlide::SourceMeasurements& measurements() const noexcept override { return _focused.measurements(); }
+    std::uint32_t planes() const noexcept override { return PLANES; }
+    std::uint64_t read_scratch_bytes() const noexcept override { return 0; }
+    void read_tile(std::uint32_t x, std::uint32_t y, std::span<std::uint8_t> rgba) override
+    {
+        constexpr std::size_t PLANE_BYTES = std::size_t{TILE} * TILE * 4;
+        for (std::uint32_t plane = 0; plane < PLANES; ++plane) {
+            const auto out = rgba.subspan(plane * PLANE_BYTES, PLANE_BYTES);
+            if (plane == PLANES / 2) { _focused.read_tile(x, y, out); continue; }
+            for (std::size_t at = 0; at < PLANE_BYTES; at += 4) {
+                out[at] = out[at + 1] = out[at + 2] = 0xC0;
+                out[at + 3] = 0xFF;
+            }
+        }
+    }
+private:
+    TissueSource _focused;
+};
+
 /// Starts an encode of @p source with @p cipher into @p folder, AV1 at quality 80; the encoder.
 IrisSlide::Encoder start(std::unique_ptr<IrisSlide::Source> source, const std::filesystem::path& folder, const IrisSlide::EncoderCipher& cipher)
 {
@@ -251,6 +277,52 @@ TEST_CASE("Every encode writes a log beside the slide with its finest layer's fi
         scores.push_back(scores_of(lines));
     }
     CHECK(scores[0] == scores[1]);
+}
+
+TEST_CASE("A Z-stack's log scores its in-focus plane, the one Iris-Slide shows", "[Encode_25]")
+{
+    // Decided 2026-12-03: a Z-stack is scored on the plane a viewer opens on (shown_plane, the middle),
+    // where it was scored on its first plane, in an emulated stack the most blurred. Here the outer
+    // planes are flat grey, so a score of the first plane is all but lossless.
+    ScratchFolder folder;
+    IrisSlide::Encoder encoder;
+    const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path,
+                                       .encoding = IrisSlide::TILE_ENCODING_AV1, .quality = 80,
+                                       .subsampling = IrisSlide::SUBSAMPLE_420, .concurrency = 4};
+    REQUIRE(IrisSlide::create_encoder(desc, {.network = EncoderNetwork::NETWORK_NONE}, std::make_unique<FocusedStackSource>(SLIDE), encoder).succeeded());
+    REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    INFO(progress.error);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    const LogLines lines = read_log(folder.path / "tissue.av1.log");
+    const double decoded = std::stod(value_of(lines, "decoded_psnr_db"));
+    INFO("decoded PSNR " << decoded << " dB");
+    CHECK(std::isfinite(decoded));
+    CHECK(decoded < 55.0);   // the tissue's error, where a flat plane's is all but none
+}
+
+TEST_CASE("A Z-stack's network is trained on its in-focus plane, the one Iris-Slide shows", "[Encode_21][Encode_25]")
+{
+    // Decided 2026-12-03: the samples are chosen, decoded and scored on the plane a viewer opens on,
+    // where they were taken from the first plane, in an emulated stack the most blurred, and a network
+    // trained there made the in-focus plane worse. Here only the middle plane holds tissue, so a
+    // network trained on the first finds nothing to train on.
+    ScratchFolder folder;
+    IrisSlide::Encoder encoder;
+    const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path,
+                                       .encoding = IrisSlide::TILE_ENCODING_AV1, .quality = 80,
+                                       .subsampling = IrisSlide::SUBSAMPLE_420, .concurrency = 4};
+    REQUIRE(IrisSlide::create_encoder(desc, {.samples = 8}, std::make_unique<FocusedStackSource>(SLIDE), encoder).succeeded());
+    REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    INFO(progress.error);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    const LogLines lines = read_log(folder.path / "tissue.av1.log");
+    CHECK(value_of(lines, "trainer") == "cpu");
+    const double held_decoded = std::stod(value_of(lines, "held_out_decoded_psnr_db"));
+    INFO("held-out decoded PSNR " << held_decoded << " dB");
+    CHECK(held_decoded < 55.0);   // the tissue's samples, where a flat plane's are all but lossless
+    CHECK(std::stod(value_of(lines, "network_psnr_db")) > 0.0);
 }
 
 TEST_CASE("A trainer that fails fails the encode with its message, and no slide is left", "[Encode_22]")

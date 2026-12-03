@@ -47,6 +47,7 @@
 #include "IFE_Builder.hpp"
 #include "IrisSlideReduce.hpp"
 #include "IrisSlideEncoderOptions.hpp"
+#include "IrisSlideAv1Decode.hpp"
 #include "IrisSlideAv1Tiles.hpp"
 #include "IrisSlideCipherAppend.hpp"
 #include "IrisSlideEncoderFit.hpp"
@@ -314,6 +315,9 @@ private:
     /// The plane count IFE records for a layer and a stream: 0, which IFE reads as one plane, for
     /// a single plane, and the Z-stack's count otherwise.
     std::uint16_t z_planes () const noexcept { return _planes > 1 ? static_cast<std::uint16_t>(_planes) : 0; }
+    /// The in-focus plane, the one Iris-Slide shows (shown_plane, the middle): a Z-stack's network samples
+    /// are chosen, decoded and trained on it, and its tiles are scored on it (decided 2026-12-03); 0 for one plane.
+    std::uint16_t focus_plane () const noexcept { return shown_plane(static_cast<std::uint16_t>(_planes)); }
     void fail (const std::string& why) noexcept;
     void charge (std::int64_t bytes) noexcept;
     /// What a row of layer @p depth charges when it starts: its tiles' pixels and, for a written
@@ -386,7 +390,7 @@ private:
     bool                         _has_network = false;
     std::optional<CipherCodebook> _codebook;
     std::vector<CodedTile>       _coded;            // one a finest-layer tile, row-major
-    // The encode's scores for its log (EncoderQualityLog_32.15): each finest-layer tile's plane 0 as
+    // The encode's scores for its log (EncoderQualityLog_32.15): each finest-layer tile's shown plane as
     // decoded, with the network and as drawn with the codebook, written by the tile's own worker and
     // summed in tile order once the slide is sealed, so the log is the same for any worker count; the
     // held-out samples' before and after training; when the encode and the training started, and how
@@ -547,8 +551,8 @@ std::uint32_t Encoder_t::finest_ife_layer () const noexcept
     return static_cast<std::uint32_t>(ife_extent().layers.size() - 1);
 }
 
-// RTM Encode_21: a grid of candidate tiles over the finest layer, each read and scored for tissue
-// detail on its own task; the last to finish chooses.
+// RTM Encode_21: a grid of candidate tiles over the finest layer, each read and its in-focus plane
+// scored for tissue detail on its own task; the last to finish chooses.
 void Encoder_t::fit_samples ()
 {
     const Layer& finest = _layers.front();
@@ -564,7 +568,7 @@ void Encoder_t::fit_samples ()
                 if (_phase.load() != Phase::ACTIVE) return;
                 std::vector<std::uint8_t> pixels(_tile_bytes);
                 _source->read_tile(_candidates[at].x, _candidates[at].y, pixels);
-                _candidates[at].score = tissue_score(std::span(pixels).first(TILE_BYTES), RECUT_TILE);
+                _candidates[at].score = tissue_score(std::span(pixels).subspan(std::size_t{focus_plane()} * TILE_BYTES, TILE_BYTES), RECUT_TILE);
             } catch (const std::exception& error) {
                 fail(std::string("a candidate tile for the slide's network was not read: ") + error.what());
                 return;
@@ -595,8 +599,8 @@ void Encoder_t::choose_samples () noexcept
     }
 }
 
-// RTM Encode_22: a chosen tile read again, compressed as the main encode compresses it and decoded as
-// a viewer decodes it.
+// RTM Encode_22: a chosen tile read again, compressed as the main encode compresses it and its
+// in-focus plane decoded as a viewer decodes it.
 void Encoder_t::prepare_sample (std::size_t at) noexcept
 {
     try {
@@ -609,10 +613,10 @@ void Encoder_t::prepare_sample (std::size_t at) noexcept
         Buffer decoded = Iris::Create_strong_buffer(TILE_BYTES);
         const Buffer written = _context->decompress_tile({.compressed = stream, .optionalDestination = decoded,
                                                           .desiredFormat = Iris::FORMAT_R8G8B8A8, .encoding = _desc.encoding,
-                                                          .plane = 0, .length = RECUT_TILE});
+                                                          .plane = focus_plane(), .length = RECUT_TILE});
         if (written != decoded) throw std::runtime_error("the sample decoded to another buffer than the one given");
         _sample_decoded[at] = rgb_of(std::span(static_cast<const std::uint8_t*>(decoded->data()), TILE_BYTES));
-        _sample_source[at] = rgb_of(std::span(pixels).first(TILE_BYTES));
+        _sample_source[at] = rgb_of(std::span(pixels).subspan(std::size_t{focus_plane()} * TILE_BYTES, TILE_BYTES));
     } catch (const std::exception& error) {
         fail(std::string("a sample for the slide's network was not prepared: ") + error.what());
         return;
@@ -704,16 +708,18 @@ void Encoder_t::fit_codebook () noexcept
 
 // RTM Encode_23, Encode_25: a finest-layer tile decoded as a viewer decodes it once it is compressed,
 // and scored against its source as decoded, with the network and as drawn with the codebook; its
-// indices picked and coded meanwhile.
+// indices picked and coded meanwhile. A Z-stack's tile is scored on its in-focus plane, the one
+// Iris-Slide shows (shown_plane), as a viewer opens it (decided 2026-12-03).
 void Encoder_t::score_tile (std::uint32_t x, std::uint32_t r, std::span<const std::uint8_t> pixels, const Buffer& stream)
 {
+    const std::uint16_t plane = focus_plane();
     Buffer decoded = Iris::Create_strong_buffer(TILE_BYTES);
     const Buffer written = _context->decompress_tile({.compressed = stream, .optionalDestination = decoded,
                                                       .desiredFormat = Iris::FORMAT_R8G8B8A8, .encoding = _desc.encoding,
-                                                      .plane = 0, .length = RECUT_TILE});
+                                                      .plane = plane, .length = RECUT_TILE});
     if (written != decoded) throw std::runtime_error("the tile decoded to another buffer than the one given");
     const auto decoded_rgb = rgb_of(std::span(static_cast<const std::uint8_t*>(decoded->data()), TILE_BYTES));
-    const auto source_rgb = rgb_of(pixels.first(TILE_BYTES));
+    const auto source_rgb = rgb_of(pixels.subspan(std::size_t{plane} * TILE_BYTES, TILE_BYTES));
     const std::size_t at = std::size_t{r} * _layers.front().across + x;
     TileScores& scores = _scores[at];
     scores.decoded = Fidelity::score(decoded_rgb, source_rgb, RECUT_TILE);
