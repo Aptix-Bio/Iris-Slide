@@ -1,8 +1,8 @@
 # The Slide's Network and Codebook
 
-An Iris slide can carry a small neural network and a codebook of corrections in the Cipher block that a viewer adds to each decoded tile. A slide can be stored at a smaller size then draws at it's orginal source quality again relative to lossless images: on the test slides, AV1 at quality 80 is about a third the size of JPEG at quality 90 but is drawn at the same quality or higher relative to the original lossless data from the scanner. This document covers how Iris Slide's encoder makes the Cipher, how they are stored, and how to bring a network of your own.
+An Iris slide can carry a small neural network and a codebook of corrections in the Cipher block that a viewer adds to each decoded tile. A slide can be stored at a smaller size then draws at its original source quality again relative to lossless images: on the test slides, AV1 at quality 80 is about a third the size of JPEG at quality 90 but is drawn at the same quality or higher relative to the original lossless data from the scanner. This document covers how Iris Slide's encoder makes the Cipher and how they are stored.
 
-The encoder trains a tuned network by default. Any ONNX model you train that meets [the contract](#the-model-contract) may replace it ([bring your own model](#bring-your-own-model)).
+The encoder trains a tuned network by default with our preferred settings; however, any ONNX model you train that meets [the contract](#the-model-contract) may replace it ([bring your own model](#bring-your-own-model)).
 
 - [What a slide carries](#what-a-slide-carries)
 - [Quick start](#quick-start)
@@ -332,7 +332,7 @@ Both read the slide's CIPHER block through the Iris File Extension's parser.
 ## Limits and notes
 
 - **Tile length.** The network and the files serve any tile length that is a multiple of 4; the encoder writes 256-pixel tiles.
-- **Z-stacks.** The network is trained on a Z-stack's first plane and serves every plane. The codebook is not fitted, since a tile has one index stream for all its planes.
+- **Z-stacks.** The network is trained on a Z-stack's in-focus plane, the middle one, which Iris Slide shows by default, and serves every plane. The encoder's log scores that plane too. The codebook is not fitted, since a tile has one index stream for all its planes.
 - **Progress.** `encoder_progress` counts tiles written, so it stays at 0 % while the samples are prepared and the network trains (about 14 s on the test slide).
 - **The finest layer.** The cipher serves the finest layer; lower layers draw as decoded.
 - **Across platforms.** The CPU trainer's network and codebook are the same bits everywhere; whether a platform's AV1 encoder writes the same tile bytes as another's is checked separately, and a file-level guarantee needs both.
