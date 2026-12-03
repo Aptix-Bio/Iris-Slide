@@ -305,7 +305,7 @@ TEST_CASE("Every bit flip of a stream is refused or decodes, reading nothing out
     std::size_t flips = 0, refused = 0;
     for (std::size_t lane = 0; lane < lanes.size(); ++lane)
         for (std::size_t bit = 0; bit < lanes[lane].size() * BYTE_BITS; ++bit, ++flips)
-            refused += refused_after_flip(table, lanes, lane, bit / BYTE_BITS, unsigned(bit % BYTE_BITS), symbols.size());
+            refused += refused_after_flip(table, lanes, lane, bit / BYTE_BITS, static_cast<unsigned>(bit % BYTE_BITS), symbols.size());
     CHECK(flips == 1120);
     CHECK(refused == 1000);
 }

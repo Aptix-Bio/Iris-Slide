@@ -6,10 +6,12 @@
 #include <array>
 #include "IrisSlidePriv.hpp"
 #include "IrisSlideCipher.hpp"
+#include "IrisSlideNetwork.hpp"
 
 namespace IrisSlide {
 namespace {
-constexpr std::uint32_t CELL_SIDE = 4;
+using Cipher::CELL_SIDE;
+static_assert(CELL_SIDE == Network::CELL_SIDE, "the public cell is the network's");
 using Iris::File::constants::CipherStreams;
 
 /// Row 0 of @p tables, the row a VQ index stream codes with: its u16 frequencies, little-endian.
@@ -23,13 +25,14 @@ std::shared_ptr<const RansTable> table_of(const Iris::File::CipherEntryView::Ent
     return std::make_shared<const RansTable>(tables.precision, frequencies);
 }
 
-/// The cipher of @p slide, refusing a slide whose cipher could not be read.
-const SlideCipher& cipher_of(const Slide& slide)
+/// The cipher of @p slide, through @p cipher; a slide whose cipher could not be read is refused with
+/// the failure its open recorded, an IFE failure as IFE returned it (ARCHITECTURE D12).
+Result cipher_of(const Slide& slide, const SlideCipher*& cipher)
 {
-    if (!slide) throw std::runtime_error("no slide was given");
-    const SlideCipher& cipher = slide->cipher();
-    if (cipher.refusal) throw std::runtime_error(*cipher.refusal);
-    return cipher;
+    if (!slide) return codec_failure(SlideError::SLIDE_INFO_UNREADABLE, "the slide's cipher was not read: no slide was given");
+    if (slide->cipher().refusal) return *slide->cipher().refusal;
+    cipher = &slide->cipher();
+    return Result::success();
 }
 } // namespace
 
@@ -41,8 +44,9 @@ SlideCipher read_slide_cipher(const Iris::File::Parser& parser, const Iris::File
         cipher.layers.resize(layers);
         for (std::uint32_t layer = 0; layer < layers; ++layer) {
             LayerCipher& here = cipher.layers[layer];
+            // IFE's failure is kept as IFE returned it, its code naming the block and byte (D12).
             if (const Iris::Result read = parser.cipher_entry(layer, here.entry); read.failed())
-                throw std::runtime_error("layer " + std::to_string(layer) + "'s cipher entry: " + read.message);
+                return SlideCipher {.refusal = read};
             if (!here.entry || here.entry->streams != CipherStreams::CIPHER_STREAM_VQ_INDICES) continue;
             if (!here.entry->entropyTables)
                 throw std::runtime_error("layer " + std::to_string(layer) + "'s VQ index streams have no entropy tables");
@@ -53,7 +57,8 @@ SlideCipher read_slide_cipher(const Iris::File::Parser& parser, const Iris::File
                              : table_of(*here.entry->entropyTables);
         }
     } catch (const std::exception& e) {
-        cipher = SlideCipher {.refusal = std::string(e.what())};
+        cipher = SlideCipher {.refusal = codec_failure(SlideError::SLIDE_INFO_UNREADABLE,
+                                                       std::string("the slide's cipher was not read: ") + e.what())};
     }
     return cipher;
 }
@@ -62,7 +67,9 @@ SlideCipher read_slide_cipher(const Iris::File::Parser& parser, const Iris::File
 Result get_cipher(const CipherGetDesc& desc, CipherGetInfo& info) noexcept
 {
     try {
-        const SlideCipher& cipher = cipher_of(desc.slide);
+        const SlideCipher* read = nullptr;
+        if (const Result refused = cipher_of(desc.slide, read); refused.failed()) return refused;
+        const SlideCipher& cipher = *read;
         CipherGetInfo got {};
         if (desc.layer >= cipher.layers.size() || !cipher.layers[desc.layer].entry) {
             info = got;
@@ -101,7 +108,9 @@ Result read_tile_indices(const TileReadDesc& desc, std::span<std::uint16_t> indi
                              std::to_string(desc.tile) + "'s VQ indices were not read: " + why);
     };
     try {
-        const SlideCipher& cipher = cipher_of(desc.slide);
+        const SlideCipher* read_cipher = nullptr;
+        if (const Result refused = cipher_of(desc.slide, read_cipher); refused.failed()) return refused;
+        const SlideCipher& cipher = *read_cipher;
         TileReadInfo tile;   // refuses a layer or tile the slide does not have, as a tile read does
         if (const Result read = get_tile_read_info({.slide = desc.slide, .layer = desc.layer, .tile = desc.tile}, tile); read.failed())
             return read;
@@ -118,9 +127,10 @@ Result read_tile_indices(const TileReadDesc& desc, std::span<std::uint16_t> indi
         std::uint8_t count = 0;
         if (layer.entry && layer.entry->streams) {
             if (*layer.entry->streams != CipherStreams::CIPHER_STREAM_VQ_INDICES)
-                return unreadable("stream format " + std::to_string(unsigned(*layer.entry->streams)) + ", which holds no VQ indices");
+                return unreadable("stream format " + std::to_string(static_cast<unsigned>(*layer.entry->streams)) + ", which holds no VQ indices");
+            // IFE's failure as IFE returned it (D12).
             const Result sliced = desc.slide->get_slide_parser().cipher_lanes(desc.layer, desc.tile, lanes, count);
-            if (sliced.failed()) return unreadable(sliced.message);
+            if (sliced.failed()) return sliced;
         }
         if (count == 0) {
             std::fill(out.begin(), out.end(), std::uint16_t {0});

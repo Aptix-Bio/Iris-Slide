@@ -369,7 +369,7 @@ void check_layer(const Golden& golden, const IrisSlide::Slide& slide,
     }
     if (is_as_pinned) return;
     const SourcePixels source = source_pixels(golden.source, golden.planes);
-    const LayerView view {.source = source, .side = std::size_t(std::lround(double(FULL) * extent.scale / top.scale)),
+    const LayerView view {.source = source, .side = static_cast<std::size_t>(std::lround(static_cast<double>(FULL) * extent.scale / top.scale)),
                           .across = extent.xTiles, .top = layer + 1 == golden.layers};
     for (std::uint32_t t = 0; t < tiles; ++t) {
         INFO("layer " << layer << ", tile " << t);

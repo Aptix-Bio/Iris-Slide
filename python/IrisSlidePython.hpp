@@ -131,6 +131,58 @@ inline CipherAppendInfo _append_cipher (const std::string& slide, std::uint32_t 
     raise_if_failed(appended);
     return info;
 }
+// RTM Api_08
+/// What get_cipher hands back for a layer, with append_cipher's argument names: the slots as bytes,
+/// copied, since a Python object can outlive the slide's mapping the weak buffers lie in.
+struct CipherReadInfo {
+    std::uint32_t                         layer_start      = 0;
+    std::uint32_t                         layer_count      = 0;   ///< 0 when no entry serves the layer
+    Iris::File::constants::ModelContracts model_contract   = Iris::File::constants::ModelContracts::MODEL_CONTRACT_UNDEFINED;
+    py::bytes                             model;
+    Iris::File::constants::CodebookRoles  codebook_role    = Iris::File::constants::CodebookRoles::CODEBOOK_ROLE_UNDEFINED;
+    std::uint32_t                         codebook_entries = 0;
+    std::uint16_t                         codebook_values  = 0;
+    Iris::File::constants::CodebookDtypes codebook_dtype   = Iris::File::constants::CodebookDtypes::CODEBOOK_DTYPE_UNDEFINED;
+    float                                 codebook_scale   = 0.f;
+    py::bytes                             codebook;
+    Iris::File::constants::CipherStreams  tile_streams     = Iris::File::constants::CipherStreams::CIPHER_STREAM_UNDEFINED;
+};
+/// The bytes of @p buffer, copied; empty bytes for none.
+inline py::bytes copied (const Iris::Buffer& buffer)
+{
+    return buffer ? py::bytes(static_cast<const char*>(buffer->data()), buffer->size()) : py::bytes();
+}
+/// get_cipher for @p layer; a failed Result is raised as RuntimeError with its message.
+inline CipherReadInfo _get_cipher (const Slide& slide, std::uint32_t layer)
+{
+    CipherGetInfo got;
+    raise_if_failed(get_cipher({.slide = slide, .layer = layer}, got));
+    return {.layer_start = got.layers.start, .layer_count = got.layers.number,
+            .model_contract = got.model.contract, .model = copied(got.model.serialized),
+            .codebook_role = got.codebook.role, .codebook_entries = got.codebook.entries,
+            .codebook_values = got.codebook.values, .codebook_dtype = got.codebook.dtype,
+            .codebook_scale = got.codebook.scale, .codebook = copied(got.codebook.stored),
+            .tile_streams = got.tile_streams};
+}
+// RTM Api_08
+/// The tile's VQ indices as a [length / 4, length / 4] uint16 array, row-major over its 4 x 4 cells,
+/// and what read_tile_indices says of them; a tile with none reads as entry 0 throughout.
+inline std::pair<py::array_t<std::uint16_t>, TileIndicesInfo> _read_tile_indices (const Slide& slide, std::uint32_t layer,
+                                                                                  std::uint32_t tile)
+{
+    const TileReadInfo read = _get_tile_read_info(slide, layer, tile, std::nullopt);
+    const std::size_t side = read.length / 4;
+    auto array = py::array_t<std::uint16_t>(std::vector<std::size_t>{side, side});
+    TileIndicesInfo info;
+    Iris::Result indices;
+    {
+        const py::gil_scoped_release released;
+        indices = read_tile_indices({.slide = slide, .layer = layer, .tile = tile},
+                                    std::span(array.mutable_data(), static_cast<std::size_t>(array.size())), info);
+    }
+    raise_if_failed(indices);
+    return {array, info};
+}
 inline py::array_t<uint8_t> _read_slide_tile (const Slide& __sl, const unsigned __li, const unsigned __ti)
 {
     return _read_tile(__sl, __li, __ti, std::nullopt).first;
@@ -220,6 +272,9 @@ inline std::string PRINT_METADATA_TYPE (MetadataType type)
             break;
         case METADATA_DICOM:
             descr << "DICOM";
+            break;
+        case METADATA_FREE_TEXT:
+            descr << "Free text";
             break;
     }
     return descr.str();
@@ -326,6 +381,7 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .value("METADATA_UNDEFINED",        METADATA_UNDEFINED)
         .value("METADATA_I2S",              METADATA_I2S)
         .value("METADATA_DICOM",            METADATA_DICOM)
+        .value("METADATA_FREE_TEXT",        METADATA_FREE_TEXT)
         .def("__repr__",                    &PRINT_METADATA_TYPE);
 
     py::class_<Attributes>                                  (m, "Attributes")
@@ -411,6 +467,29 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .value("CODEBOOK_INT8",                     Iris::File::constants::CodebookDtypes::CODEBOOK_INT8)
         .value("CODEBOOK_FP16",                     Iris::File::constants::CodebookDtypes::CODEBOOK_FP16);
 
+    py::enum_<Iris::File::constants::CipherStreams>        (m, "CipherStream")
+        .value("CIPHER_STREAM_UNDEFINED",           Iris::File::constants::CipherStreams::CIPHER_STREAM_UNDEFINED)
+        .value("CIPHER_STREAM_VQ_INDICES",          Iris::File::constants::CipherStreams::CIPHER_STREAM_VQ_INDICES);
+
+    // RTM Api_08: the cipher read back, with append_cipher's names.
+    py::class_<CipherReadInfo>                              (m, "CipherInfo")
+        .def_readonly("layer_start",        &CipherReadInfo::layer_start,      "The first layer the entry serves, 0 the lowest resolution")
+        .def_readonly("layer_count",        &CipherReadInfo::layer_count,      "The layers it serves; 0 when no entry serves the layer")
+        .def_readonly("model_contract",     &CipherReadInfo::model_contract,   "The contract the model's tensors follow")
+        .def_readonly("model",              &CipherReadInfo::model,            "The serialized ONNX ModelProto, copied; empty for none")
+        .def_readonly("codebook_role",      &CipherReadInfo::codebook_role,    "How the codebook's entries are applied")
+        .def_readonly("codebook_entries",   &CipherReadInfo::codebook_entries, "The codebook's entries, entry 0 included")
+        .def_readonly("codebook_values",    &CipherReadInfo::codebook_values,  "The values in each entry")
+        .def_readonly("codebook_dtype",     &CipherReadInfo::codebook_dtype,   "Each value's type")
+        .def_readonly("codebook_scale",     &CipherReadInfo::codebook_scale,   "A value times this is a correction in 8-bit units")
+        .def_readonly("codebook",           &CipherReadInfo::codebook,         "The entries one after another, copied; empty for none")
+        .def_readonly("tile_streams",       &CipherReadInfo::tile_streams,     "What read_tile_indices reads; undefined for none")
+        .doc() = "The cipher entry serving a layer, as get_cipher reads it";
+    py::class_<TileIndicesInfo>                             (m, "TileIndicesInfo")
+        .def_readonly("cells",              &TileIndicesInfo::cells,           "The indices written: (tile length / 4) squared")
+        .def_readonly("stored",             &TileIndicesInfo::stored,          "False when the tile carries no indices and every one is 0")
+        .doc() = "What read_tile_indices wrote";
+
     py::class_<CipherAppendInfo>                            (m, "CipherAppendInfo")
         .def_readonly("at",                 &CipherAppendInfo::at,           "The CIPHER block's byte offset, the slide's length before")
         .def_readonly("run_size",           &CipherAppendInfo::run_size,     "The run, CIPHER to the stream offsets: FILE_SUMMARY's CIPHER_RUN_SIZE")
@@ -440,6 +519,12 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
              "The tile's stream as the file stores it, still encoded, as bytes (a copy), and what get_tile says of it (TileGetInfo); a Z-stacked tile's focal planes are all in its one stream. A tile that is not encoded gives empty bytes and z_planes 0. Raises RuntimeError when the tile cannot be got.",
              py::arg("layer") = 0,
              py::arg("tile") = 0)
+        .def("get_cipher",                  &_get_cipher,
+            py::arg("layer"),
+            "The cipher entry serving the layer: its model, codebook and tile streams, the bytes copied")
+        .def("read_tile_indices",           &_read_tile_indices,
+            py::arg("layer"), py::arg("tile"),
+            "The tile's VQ indices as a [length / 4, length / 4] uint16 array, and whether the tile stores them")
         .def("get_tile_read_info",          &_get_tile_read_info,
              "What read_tile would write, with nothing decoded",
              py::arg("layer") = 0,

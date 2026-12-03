@@ -641,9 +641,10 @@ NetworkTrainer trainer_of (const EncoderCipher& cipher)
 // out; the encoder goes on from the trainer's completion.
 void Encoder_t::train_network () noexcept
 {
+    constexpr std::size_t HELD_OUT_EVERY = 4;   // the last of each run of four samples by score is held out
     for (std::size_t at = 0; at < _chosen.size(); ++at) {
         const NetworkSample sample {.decoded = _sample_decoded[at], .source = _sample_source[at]};
-        (at % 4 == 3 ? _held_samples : _train_samples).push_back(sample);
+        (at % HELD_OUT_EVERY == HELD_OUT_EVERY - 1 ? _held_samples : _train_samples).push_back(sample);
     }
     const NetworkTrainingInfo info {.tile_length = RECUT_TILE, .train = _train_samples, .held_out = _held_samples,
                                     .concurrency = _desc.concurrency};

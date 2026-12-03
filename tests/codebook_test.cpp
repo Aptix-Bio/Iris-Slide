@@ -73,7 +73,7 @@ TEST_CASE("The codebook finds the corrections the cells sit around, entry 0 at z
     std::vector<std::uint16_t> indices(CELLS);
     const std::size_t corrected = C::choose(fitted, r, 1.0, indices);
     CHECK(corrected > 0);
-    CHECK(corrected == std::size_t(std::ranges::count_if(indices, [](std::uint16_t i) { return i != 0; })));
+    CHECK(corrected == static_cast<std::size_t>(std::ranges::count_if(indices, [](std::uint16_t i) { return i != 0; })));
     for (std::uint32_t cell = 8; cell < 16; ++cell) CHECK(indices[cell] == indices[cell - 8]);
     CHECK(indices[0] == 0);
 }

@@ -2,7 +2,7 @@
 # opt-in check of a trained network (IRIS_SLIDE_VALIDATION). The package holds every platform's
 # shared library and one set of headers; its SHA-512 equals the packageHash NuGet's catalog
 # publishes for 1.32.0 (https://api.nuget.org/v3/registration5-gz-semver2/microsoft.ml.onnxruntime/1.32.0.json,
-# published 2026-11-13), the version the Iris engine runs a slide's network with. Each library is
+# published 2026-11-13), the version Iris-Slide validates a slide's network with. Each library is
 # installed under the name its loader asks for: macOS's install name @rpath/libonnxruntime.1.dylib,
 # Linux's SONAME libonnxruntime.so.1.
 vcpkg_download_distfile(archive

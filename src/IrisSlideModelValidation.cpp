@@ -22,8 +22,9 @@
 
 namespace IrisSlide {
 namespace {
-constexpr std::int64_t  CHANNELS = 48;   ///< a 4 x 4 cell's RGB: MODEL_CONTRACT_RGB_CORRECTIONS
-constexpr std::uint32_t CELL     = 4;
+constexpr std::int64_t  CONTRACT_CHANNELS = Network::OUTPUTS;   ///< a 4 x 4 cell's RGB: MODEL_CONTRACT_RGB_CORRECTIONS
+using Network::CELL_SIDE;
+using Network::CHANNELS;   ///< red, green and blue
 constexpr std::size_t   SAMPLES_RUN = 4;
 
 [[noreturn]] void refuse (const std::string& why)
@@ -49,7 +50,7 @@ void check_tensor (const std::string& role, const std::string& expected, const s
         refuse("its " + role + " \"" + name + "\" is of element type " + std::to_string(int(info.GetElementType())) + "; the contract's is fp16");
     const std::vector<std::int64_t> shape = info.GetShape();
     if (shape.size() != 4) refuse("its " + role + " \"" + name + "\" has rank " + std::to_string(shape.size()) + "; the contract's is 4");
-    if (shape[1] != CHANNELS) refuse("its " + role + " \"" + name + "\" has " + std::to_string(shape[1]) + " channels; the contract's are 48");
+    if (shape[1] != CONTRACT_CHANNELS) refuse("its " + role + " \"" + name + "\" has " + std::to_string(shape[1]) + " channels; the contract's are 48");
     for (const std::size_t axis : {std::size_t{2}, std::size_t{3}})
         if (shape[axis] != -1 && shape[axis] != cells)
             refuse("its " + role + " \"" + name + "\" is " + std::to_string(shape[axis]) + " cells across; a tile of this slide is " + std::to_string(cells));
@@ -60,9 +61,9 @@ void check_tensor (const std::string& role, const std::string& expected, const s
 /// holding pixel (r, c), then the cell's row and column.
 std::size_t contract_index (std::size_t at, std::uint32_t length) noexcept
 {
-    const std::size_t cells = length / CELL, pixel = at / 3, x = pixel % length, y = pixel / length;
-    const std::size_t channel = ((y % CELL) * CELL + x % CELL) * 3 + at % 3;
-    return (channel * cells + y / CELL) * cells + x / CELL;
+    const std::size_t cells = length / CELL_SIDE, pixel = at / CHANNELS, x = pixel % length, y = pixel / length;
+    const std::size_t channel = ((y % CELL_SIDE) * CELL_SIDE + x % CELL_SIDE) * CHANNELS + at % CHANNELS;
+    return (channel * cells + y / CELL_SIDE) * cells + x / CELL_SIDE;
 }
 
 /// @p decoded (RGB8, row order) as the contract's input: [1, 48, cells, cells] fp16, each value / 255.
@@ -80,7 +81,7 @@ std::vector<Ort::Float16_t> input_of (std::span<const std::uint8_t> decoded, std
 float largest_difference (const Ort::Float16_t* corrections, std::span<const float> own, std::uint32_t length)
 {
     float largest = 0.F;
-    for (std::size_t at = 0; at < std::size_t{length} * length * 3; ++at) {
+    for (std::size_t at = 0; at < std::size_t{length} * length * CHANNELS; ++at) {
         const float value = Network::from_half(corrections[contract_index(at, length)].val);
         if (!std::isfinite(value)) refuse("a correction it gives is not finite");
         if (!own.empty()) largest = std::max(largest, std::abs(value - own[at]));
@@ -92,8 +93,8 @@ float largest_difference (const Ort::Float16_t* corrections, std::span<const flo
 ModelValidation validate_model (const NetworkModel& model, std::span<const NetworkSample> samples, std::uint32_t tile_length)
 {
     if (model.onnx.empty()) refuse("it has no bytes");
-    if (tile_length == 0 || tile_length % CELL != 0) refuse("a tile length of " + std::to_string(tile_length) + ", which 4 x 4 cells do not divide");
-    const auto cells = static_cast<std::int64_t>(tile_length / CELL);
+    if (tile_length == 0 || tile_length % CELL_SIDE != 0) refuse("a tile length of " + std::to_string(tile_length) + ", which 4 x 4 cells do not divide");
+    const auto cells = static_cast<std::int64_t>(tile_length / CELL_SIDE);
     std::optional<Ort::Session> session;
     try {
         Ort::SessionOptions options;
@@ -113,10 +114,10 @@ ModelValidation validate_model (const NetworkModel& model, std::span<const Netwo
 
     ModelValidation found;
     const Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-    const std::array<std::int64_t, 4> shape {1, CHANNELS, cells, cells};
+    const std::array<std::int64_t, 4> shape {1, CONTRACT_CHANNELS, cells, cells};
     const char* inputs[] = {input_name.c_str()};
     const char* outputs[] = {output_name.c_str()};
-    std::vector<float> own(std::size_t{tile_length} * tile_length * 3);
+    std::vector<float> own(std::size_t{tile_length} * tile_length * CHANNELS);
     for (std::size_t at = 0; at < std::min(samples.size(), SAMPLES_RUN); ++at) {
         std::vector<Ort::Float16_t> input = input_of(samples[at].decoded, tile_length);
         Ort::Value tensor = Ort::Value::CreateTensor<Ort::Float16_t>(memory, input.data(), input.size(), shape.data(), shape.size());

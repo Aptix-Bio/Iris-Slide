@@ -42,8 +42,7 @@ using TableBlock   = blocks::TILE_TABLE;
 
 /// IFE 1.1, the first version with the codec cipher and a FILE_SUMMARY's CIPHER_RUN pair, as major << 16 | minor.
 constexpr std::uint32_t FIRST_CIPHER_VERSION = 0x00010001u;
-/// The side of a cell the contract's corrections and a codebook entry cover.
-constexpr std::uint32_t CELL_SIDE = 4;
+using Cipher::CELL_SIDE;   ///< the side of a cell the contract's corrections and a codebook entry cover
 /// Room past the run's own bytes for the blocks' headers, the stream offsets and each stream's
 /// framing: a reservation, so only the pages written cost anything.
 constexpr std::size_t   CAPACITY_SLACK = std::size_t{1} << 20;
@@ -200,9 +199,9 @@ void check_desc(const CipherAppendDesc& desc)
         return;
     }
     if (File::constants::member_name(book.role).empty())
-        refuse(desc, "codebook role " + std::to_string(unsigned(book.role)) + " names no role IFE defines");
+        refuse(desc, "codebook role " + std::to_string(static_cast<unsigned>(book.role)) + " names no role IFE defines");
     const std::size_t width = value_bytes(book.dtype);
-    if (width == 0) refuse(desc, "codebook type " + std::to_string(unsigned(book.dtype)) + "; int8 or fp16");
+    if (width == 0) refuse(desc, "codebook type " + std::to_string(static_cast<unsigned>(book.dtype)) + "; int8 or fp16");
     if (book.entries < RANS_SYMBOLS_MIN || book.entries > (std::size_t{1} << RANS_PRECISION_MAX))
         refuse(desc, "a codebook of " + std::to_string(book.entries) + " entries; " + std::to_string(RANS_SYMBOLS_MIN) + " to " +
                      std::to_string(std::size_t{1} << RANS_PRECISION_MAX));
@@ -214,7 +213,7 @@ void check_desc(const CipherAppendDesc& desc)
         refuse(desc, "a codebook of " + std::to_string(stored.size()) + " bytes; " + std::to_string(book.entries) + " entries of " +
                      std::to_string(book.values) + " values of " + std::to_string(width) + " bytes are " +
                      std::to_string(std::size_t{book.entries} * entry_bytes));
-    if (std::any_of(stored.begin(), stored.begin() + std::ptrdiff_t(entry_bytes), [](File::BYTE b) { return b != 0; }))
+    if (std::any_of(stored.begin(), stored.begin() + static_cast<std::ptrdiff_t>(entry_bytes), [](File::BYTE b) { return b != 0; }))
         refuse(desc, "codebook entry 0 holds a nonzero value; entry 0 is all zero");
 }
 
@@ -336,7 +335,9 @@ CipherAppendInfo append(const CipherAppendDesc& desc)
             placed = builder.append_cipher(std::span(&entry, 1));
         }
         // FILE_SIZE, the revision and FILE_SUMMARY's run, then the tile table's pointer to the cipher,
-        // the write that makes it the slide's: until then a reader finds none.
+        // the write that makes it the slide's: until then a reader finds none. IFE's Builder appends
+        // and has no call that edits a block already written; its append_cipher leaves these fields
+        // to the caller, and each is stored at IFE's generated offset through IFE's store (D1).
         File::BYTE* base = memory.base();
         File::store<std::uint64_t>(base + HeaderBlock::offset::FILE_SIZE, placed.at + placed.total);
         File::store<std::uint32_t>(base + HeaderBlock::offset::FILE_REVISION, fields.revision + 1);
@@ -357,11 +358,9 @@ CipherAppendInfo append(const CipherAppendDesc& desc)
     const File::Abstraction::File* file = nullptr;
     const File::Parser parser = parsed(desc.slide, file);
     std::optional<File::CipherEntryView> view;
-    const Iris::Result read = parser.cipher_entry(desc.layers.start, view);
-    if (read.failed() || !view || !view->model || view->model->bytes.size() != model.size() ||
-        has_codebook != view->codebook.has_value())
-        throw std::runtime_error(desc.slide.string() + " does not read back the cipher written" +
-                                 (read.failed() ? ": " + read.message : std::string()));
+    throw_if_failed(parser.cipher_entry(desc.layers.start, view));   // IFE's failure as IFE returned it (D12)
+    if (!view || !view->model || view->model->bytes.size() != model.size() || has_codebook != view->codebook.has_value())
+        throw std::runtime_error(desc.slide.string() + " does not read back the cipher written");
     rollback.kept = true;
     return info;
 }
@@ -429,7 +428,7 @@ IndexFile read_index_file(const std::filesystem::path& path, const File::Abstrac
     if (codebook_bytes > all.size() - HEADER_BYTES)
         refuse_index("codebook of " + std::to_string(codebook_bytes) + " bytes, past the file's " + std::to_string(all.size()));
     const auto codebook = all.subspan(HEADER_BYTES, codebook_bytes);
-    if (std::any_of(codebook.begin(), codebook.begin() + std::ptrdiff_t(entry_bytes), [](std::uint8_t b) { return b != 0; }))
+    if (std::any_of(codebook.begin(), codebook.begin() + static_cast<std::ptrdiff_t>(entry_bytes), [](std::uint8_t b) { return b != 0; }))
         refuse_index("entry 0, which holds a nonzero value; entry 0 is all zero");
     out.codebook.assign(codebook.begin(), codebook.end());
 

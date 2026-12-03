@@ -1,5 +1,6 @@
 # RTM Api_09, Bindings_01
-"""Iris.Slide.append_cipher (CipherAppendPublic_32.14, decided 2026-12-02), against the installed module.
+"""Iris.Slide.append_cipher (CipherAppendPublic_32.14, decided 2026-12-02), and the cipher read back through
+Slide.get_cipher and Slide.read_tile_indices, against the installed module.
 
 A cipher is appended to a copy of the hosted decode golden grid_8x8.jpeg.iris, which the Python build's
 python_goldens_fetch test fetches and names in IRIS_SLIDE_GOLDENS, as the C++ public-header test does
@@ -52,8 +53,27 @@ class CipherAppendTest(unittest.TestCase):
             self.assertEqual(info.stored_tiles, 1)
             self.assertEqual(slide.stat().st_size, info.at + info.total)
             # The slide still opens and reads its tiles.
-            pixels, read = Slide.open_slide(str(slide)).read_tile(TOP_LAYER, INDEXED)
+            opened = Slide.open_slide(str(slide))
+            pixels, read = opened.read_tile(TOP_LAYER, INDEXED)
             self.assertEqual(read.length, 256)
+            # And reads its cipher back as written: the entry, its model and codebook as bytes, and each
+            # tile's indices, a tile with none read as entry 0.
+            cipher = opened.get_cipher(TOP_LAYER)
+            self.assertEqual((cipher.layer_start, cipher.layer_count), (TOP_LAYER, 1))
+            self.assertEqual(cipher.model, MODEL)
+            self.assertEqual(cipher.model_contract, Slide.ModelContract.MODEL_CONTRACT_RGB_CORRECTIONS)
+            self.assertEqual((cipher.codebook_entries, cipher.codebook_values), (ENTRIES, VALUES))
+            self.assertEqual(cipher.codebook_dtype, Slide.CodebookDtype.CODEBOOK_INT8)
+            self.assertEqual(cipher.codebook, codebook)
+            self.assertEqual(cipher.tile_streams, Slide.CipherStream.CIPHER_STREAM_VQ_INDICES)
+            written, stored = opened.read_tile_indices(TOP_LAYER, INDEXED)
+            self.assertTrue(stored.stored)
+            self.assertEqual(written.shape, (256 // 4, 256 // 4))
+            numpy.testing.assert_array_equal(written.reshape(-1), indices[INDEXED])
+            empty, none = opened.read_tile_indices(TOP_LAYER, 0)
+            self.assertFalse(none.stored)
+            self.assertFalse(empty.any())
+            self.assertEqual(opened.get_cipher(0).layer_count, 0)
 
     def test_a_model_alone_is_appended(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

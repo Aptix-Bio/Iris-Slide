@@ -7,7 +7,7 @@ import collections.abc
 import numpy
 import numpy.typing
 import typing
-__all__ = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'CipherAppendInfo', 'CodebookDtype', 'CodebookRole', 'Context', 'Encoding', 'Metadata', 'MetadataType', 'ModelContract', 'Slide', 'SlideInfo', 'TileGetInfo', 'TileReadInfo', 'append_cipher', 'get_codec_version', 'open_slide', 'validate_slide_path']
+__all__ = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'CipherAppendInfo', 'CipherInfo', 'CipherStream', 'CodebookDtype', 'CodebookRole', 'Context', 'Encoding', 'Metadata', 'MetadataType', 'ModelContract', 'Slide', 'SlideInfo', 'TileGetInfo', 'TileIndicesInfo', 'TileReadInfo', 'append_cipher', 'get_codec_version', 'open_slide', 'validate_slide_path']
 class AssociatedImageEncoding:
     """
     Members:
@@ -118,6 +118,110 @@ class CipherAppendInfo:
         """
         The run and the tiles' streams: what the slide grew by
         """
+class CipherInfo:
+    """
+    The cipher entry serving a layer, as get_cipher reads it
+    """
+    @property
+    def codebook(self) -> bytes:
+        """
+        The entries one after another, copied; empty for none
+        """
+    @property
+    def codebook_dtype(self) -> CodebookDtype:
+        """
+        Each value's type
+        """
+    @property
+    def codebook_entries(self) -> int:
+        """
+        The codebook's entries, entry 0 included
+        """
+    @property
+    def codebook_role(self) -> CodebookRole:
+        """
+        How the codebook's entries are applied
+        """
+    @property
+    def codebook_scale(self) -> float:
+        """
+        A value times this is a correction in 8-bit units
+        """
+    @property
+    def codebook_values(self) -> int:
+        """
+        The values in each entry
+        """
+    @property
+    def layer_count(self) -> int:
+        """
+        The layers it serves; 0 when no entry serves the layer
+        """
+    @property
+    def layer_start(self) -> int:
+        """
+        The first layer the entry serves, 0 the lowest resolution
+        """
+    @property
+    def model(self) -> bytes:
+        """
+        The serialized ONNX ModelProto, copied; empty for none
+        """
+    @property
+    def model_contract(self) -> ModelContract:
+        """
+        The contract the model's tensors follow
+        """
+    @property
+    def tile_streams(self) -> CipherStream:
+        """
+        What read_tile_indices reads; undefined for none
+        """
+class CipherStream:
+    """
+    Members:
+    
+      CIPHER_STREAM_UNDEFINED
+    
+      CIPHER_STREAM_VQ_INDICES
+    """
+    CIPHER_STREAM_UNDEFINED: typing.ClassVar[CipherStream]
+    CIPHER_STREAM_VQ_INDICES: typing.ClassVar[CipherStream]
+    __members__: typing.ClassVar[dict[str, CipherStream]]
+    @typing.overload
+    def __eq__(self, other: CipherStream) -> bool:
+        ...
+    @typing.overload
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    @typing.overload
+    def __ne__(self, other: CipherStream) -> bool:
+        ...
+    @typing.overload
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
 class CodebookDtype:
     """
     Members:
@@ -304,11 +408,14 @@ class MetadataType:
       METADATA_I2S
     
       METADATA_DICOM
+    
+      METADATA_FREE_TEXT
     """
     METADATA_DICOM: typing.ClassVar[MetadataType]  # value = <MetadataType.METADATA_DICOM: 2>
+    METADATA_FREE_TEXT: typing.ClassVar[MetadataType]  # value = <MetadataType.METADATA_FREE_TEXT: 3>
     METADATA_I2S: typing.ClassVar[MetadataType]  # value = <MetadataType.METADATA_I2S: 1>
     METADATA_UNDEFINED: typing.ClassVar[MetadataType]  # value = <MetadataType.METADATA_UNDEFINED: 0>
-    __members__: typing.ClassVar[dict[str, MetadataType]]  # value = {'METADATA_UNDEFINED': <MetadataType.METADATA_UNDEFINED: 0>, 'METADATA_I2S': <MetadataType.METADATA_I2S: 1>, 'METADATA_DICOM': <MetadataType.METADATA_DICOM: 2>}
+    __members__: typing.ClassVar[dict[str, MetadataType]]  # value = {'METADATA_UNDEFINED': <MetadataType.METADATA_UNDEFINED: 0>, 'METADATA_I2S': <MetadataType.METADATA_I2S: 1>, 'METADATA_DICOM': <MetadataType.METADATA_DICOM: 2>, 'METADATA_FREE_TEXT': <MetadataType.METADATA_FREE_TEXT: 3>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
@@ -392,6 +499,10 @@ class Slide:
         """
         Return image information about an associated image such as label or thumbnail
         """
+    def get_cipher(self, layer: int) -> CipherInfo:
+        """
+        The cipher entry serving the layer: its model, codebook and tile streams, the bytes copied
+        """
     def get_info(self) -> tuple[Iris.Iris.Result, SlideInfo]:
         ...
     def get_tile(self, layer: int = 0, tile: int = 0) -> tuple[bytes, TileGetInfo]:
@@ -419,6 +530,10 @@ class Slide:
     def read_tile(self, layer: int = 0, tile: int = 0, z_plane: int | None = None) -> tuple[numpy.typing.NDArray[numpy.uint8], TileReadInfo]:
         """
         Decode one tile: its [length, length, 4] RGBA array and what the read wrote (TileReadInfo). z_plane names the focal plane, the AV1 stream's shown frame from 0 (Iris-Slide's encoder writes them in Z order); left out, the plane Iris-Slide shows. A tile that is not encoded gives an empty array and z_planes 0. Raises RuntimeError when the tile cannot be read.
+        """
+    def read_tile_indices(self, layer: int, tile: int) -> tuple[numpy.typing.NDArray[numpy.uint16], TileIndicesInfo]:
+        """
+        The tile's VQ indices as a [length / 4, length / 4] uint16 array, and whether the tile stores them
         """
 class SlideInfo:
     """
@@ -468,6 +583,20 @@ class TileGetInfo:
     def z_planes(self) -> int:
         """
         The focal planes the stream carries; 0 for a tile that is not encoded
+        """
+class TileIndicesInfo:
+    """
+    What read_tile_indices wrote
+    """
+    @property
+    def cells(self) -> int:
+        """
+        The indices written: (tile length / 4) squared
+        """
+    @property
+    def stored(self) -> bool:
+        """
+        False when the tile carries no indices and every one is 0
         """
 class TileReadInfo:
     """

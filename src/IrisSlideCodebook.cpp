@@ -121,6 +121,31 @@ double log2_of (double value) noexcept
     return static_cast<double>(exponent) + 2.0 * sum / LN2;
 }
 
+namespace {
+/// Moves each entry of @p code after entry 0 to the mean of the cells @p indices give it, summed in
+/// cell order, and counts them into @p counts; an entry no cell takes is seeded again from the cell
+/// the codebook serves worst, the first of them.
+void update_entries (std::span<const float> residuals, std::span<const std::uint16_t> indices, std::vector<double>& code,
+                     std::vector<std::uint64_t>& counts)
+{
+    std::vector<double> sums(code.size(), 0.0);
+    std::fill(counts.begin(), counts.end(), 0);
+    for (std::size_t cell = 0; cell < indices.size(); ++cell) {
+        const std::uint16_t e = indices[cell];
+        ++counts[e];
+        for (std::uint32_t v = 0; v < VALUES; ++v) sums[std::size_t{e} * VALUES + v] += residuals[cell * VALUES + v];
+    }
+    for (std::size_t e = 1; e < counts.size(); ++e) {
+        if (counts[e] == 0) {
+            const std::size_t worst = worst_cell(residuals, code, indices);
+            for (std::uint32_t v = 0; v < VALUES; ++v) code[e * VALUES + v] = residuals[worst * VALUES + v];
+            continue;
+        }
+        for (std::uint32_t v = 0; v < VALUES; ++v) code[e * VALUES + v] = sums[e * VALUES + v] / static_cast<double>(counts[e]);
+    }
+}
+} // namespace
+
 Fitted fit (std::span<const float> residuals, std::uint32_t entries, double lambda, std::uint64_t seed)
 {
     if (entries < RANS_SYMBOLS_MIN || entries > (std::uint32_t{1} << RANS_PRECISION_MAX))
@@ -157,24 +182,7 @@ Fitted fit (std::span<const float> residuals, std::uint32_t entries, double lamb
     std::vector<std::uint64_t> counts(entries, 0);
     for (std::uint32_t iteration = 0; iteration < ITERATIONS; ++iteration) {
         assign(residuals, code, bits, lambda, indices);
-        // Each entry the mean of the cells it serves, summed in cell order; an entry none serves is
-        // seeded again from the cell the codebook serves worst, the first of them.
-        std::vector<double> sums(code.size(), 0.0);
-        std::fill(counts.begin(), counts.end(), 0);
-        for (std::size_t cell = 0; cell < cells; ++cell) {
-            const std::uint16_t e = indices[cell];
-            ++counts[e];
-            for (std::uint32_t v = 0; v < VALUES; ++v) sums[std::size_t{e} * VALUES + v] += residuals[cell * VALUES + v];
-        }
-        for (std::uint32_t e = 1; e < entries; ++e) {
-            if (counts[e] != 0) {
-                for (std::uint32_t v = 0; v < VALUES; ++v)
-                    code[std::size_t{e} * VALUES + v] = sums[std::size_t{e} * VALUES + v] / static_cast<double>(counts[e]);
-                continue;
-            }
-            const std::size_t worst = worst_cell(residuals, code, indices);
-            for (std::uint32_t v = 0; v < VALUES; ++v) code[std::size_t{e} * VALUES + v] = residuals[worst * VALUES + v];
-        }
+        update_entries(residuals, indices, code, counts);
         bits = bits_of(counts, cells);
     }
 

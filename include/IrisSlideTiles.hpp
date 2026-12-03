@@ -94,6 +94,9 @@ struct TileGetInfo {
 [[nodiscard]] IRIS_EXPORT Iris::Result get_tile (const TileReadDesc& desc, TileGetInfo& info) noexcept;
 // RTM Api_08
 namespace Cipher {
+/// The edge in pixels of the cell one VQ index covers, and that MODEL_CONTRACT_RGB_CORRECTIONS
+/// corrects as 48 values: a tile of length L has (L / CELL_SIDE) squared indices.
+constexpr std::uint32_t CELL_SIDE = 4;
 /// The layers a slide's cipher entry serves: `number` of them from `start`, layer 0 the lowest
 /// resolution; a number of 0 serves none.
 struct Layers {
@@ -143,15 +146,16 @@ struct TileIndicesInfo {
 };
 /// Hands back the cipher entry serving @p desc's layer, as stored, into @p info. A slide or layer
 /// with none is a success with every field empty, so the tiles are drawn as decoded. A slide whose
-/// cipher cannot be read is refused with SlideError::SLIDE_INFO_UNREADABLE naming the field and its
-/// value; its tiles still read. A failure leaves @p info unchanged. Safe on any thread.
+/// cipher cannot be read is refused with IFE's Result, as IFE returned it, when IFE refused it, and
+/// otherwise with SlideError::SLIDE_INFO_UNREADABLE naming the field and its value; its tiles still read. A failure leaves @p info unchanged. Safe on any thread.
 [[nodiscard]] IRIS_EXPORT Iris::Result get_cipher (const CipherGetDesc& desc, CipherGetInfo& info) noexcept;
 /// Writes the VQ index of each 4 x 4 cell of the tile @p desc names into the first info.cells entries
 /// of @p indices, and what it wrote into @p info; a tile with none writes zeros, entry 0. It reads
 /// @p desc's slide, layer and tile; its format and focal plane are not read, so one desc serves this
 /// call and read_tile. A span shorter than the tile's cells is refused naming both; a tile length
 /// that is not a multiple of 4, a tile the slide does not have, an index past the codebook or
-/// indices that cannot be read are SlideError::TILE_UNREADABLE. Safe on any thread.
+/// indices that cannot be decoded are SlideError::TILE_UNREADABLE; lanes IFE refuses to slice are
+/// IFE's Result, as IFE returned it. Safe on any thread.
 [[nodiscard]] IRIS_EXPORT Iris::Result read_tile_indices (const TileReadDesc& desc, std::span<std::uint16_t> indices,
                                                           TileIndicesInfo& info) noexcept;
 } // namespace IrisSlide

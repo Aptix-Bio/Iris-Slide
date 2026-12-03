@@ -75,12 +75,12 @@ void features_of (std::span<const std::uint8_t> decoded, std::uint32_t length, s
 {
     const std::uint32_t across = cells_across(length);
     const std::uint32_t row = cell / across, column = cell % across;
-    std::array<float, 3> mean {};
-    for (std::uint32_t ch = 0; ch < 3; ++ch) {
+    std::array<float, CHANNELS> mean {};
+    for (std::uint32_t ch = 0; ch < CHANNELS; ++ch) {
         float sum = 0.0F;
         for (std::uint32_t r = 0; r < CELL_SIDE; ++r)
             for (std::uint32_t c = 0; c < CELL_SIDE; ++c)
-                sum += static_cast<float>(decoded[(std::size_t{row * CELL_SIDE + r} * length + column * CELL_SIDE + c) * 3 + ch]) / EIGHT_BIT;
+                sum += static_cast<float>(decoded[(std::size_t{row * CELL_SIDE + r} * length + column * CELL_SIDE + c) * CHANNELS + ch]) / EIGHT_BIT;
         mean[ch] = sum / 16.0F;
     }
     for (std::uint32_t R = 0; R < PATCH_SIDE; ++R) {
@@ -88,14 +88,14 @@ void features_of (std::span<const std::uint8_t> decoded, std::uint32_t length, s
         for (std::uint32_t C = 0; C < PATCH_SIDE; ++C) {
             const std::int64_t x = std::int64_t{column} * CELL_SIDE - 2 + C;
             const bool inside = y >= 0 && y < length && x >= 0 && x < length;
-            for (std::uint32_t ch = 0; ch < 3; ++ch) {
-                const float value = inside ? static_cast<float>(decoded[(static_cast<std::size_t>(y) * length + static_cast<std::size_t>(x)) * 3 + ch]) / EIGHT_BIT : 0.0F;
-                out[(R * PATCH_SIDE + C) * 3 + ch] = (value - mean[ch]) * CELL_FEATURE_SCALE;
+            for (std::uint32_t ch = 0; ch < CHANNELS; ++ch) {
+                const float value = inside ? static_cast<float>(decoded[(static_cast<std::size_t>(y) * length + static_cast<std::size_t>(x)) * CHANNELS + ch]) / EIGHT_BIT : 0.0F;
+                out[(R * PATCH_SIDE + C) * CHANNELS + ch] = (value - mean[ch]) * CELL_FEATURE_SCALE;
             }
         }
     }
-    for (std::uint32_t ch = 0; ch < 3; ++ch) out[PATCH_INPUTS + ch] = mean[ch];
-    for (std::uint32_t at = 0; at < POSITION_INPUTS; ++at) out[PATCH_INPUTS + 3 + at] = 0.0F;
+    for (std::uint32_t ch = 0; ch < CHANNELS; ++ch) out[PATCH_INPUTS + ch] = mean[ch];
+    for (std::uint32_t at = 0; at < POSITION_INPUTS; ++at) out[PATCH_INPUTS + CHANNELS + at] = 0.0F;
 }
 
 /// The hidden units (after ReLU) and the outputs of @p input.
@@ -139,9 +139,9 @@ void cell_values (std::span<const std::uint8_t> tile, std::uint32_t length, std:
     const std::uint32_t row = cell / across, column = cell % across;
     for (std::uint32_t r = 0; r < CELL_SIDE; ++r)
         for (std::uint32_t c = 0; c < CELL_SIDE; ++c)
-            for (std::uint32_t ch = 0; ch < 3; ++ch)
-                out[(r * CELL_SIDE + c) * 3 + ch] =
-                    static_cast<float>(tile[(std::size_t{row * CELL_SIDE + r} * length + column * CELL_SIDE + c) * 3 + ch]) / EIGHT_BIT;
+            for (std::uint32_t ch = 0; ch < CHANNELS; ++ch)
+                out[(r * CELL_SIDE + c) * CHANNELS + ch] =
+                    static_cast<float>(tile[(std::size_t{row * CELL_SIDE + r} * length + column * CELL_SIDE + c) * CHANNELS + ch]) / EIGHT_BIT;
 }
 
 void check_train (const TrainDesc& desc)
@@ -545,32 +545,51 @@ void correct_tile (const Weights& weights, std::span<const std::uint8_t> decoded
     }
 }
 
+namespace {
+/// One patch channel's weights of hidden unit @p j, as fold() places them: each patch pixel's weight
+/// times the scale, and the mean's input less the patch's mean term, spread over the cell's own
+/// pixels, since the mean is theirs.
+using FoldedPatch = std::array<std::array<float, PATCH_SIDE * PATCH_SIDE>, CHANNELS>;
+FoldedPatch folded_patch (const Weights& weights, std::uint32_t j) noexcept
+{
+    FoldedPatch patch {};
+    for (std::uint32_t ch = 0; ch < CHANNELS; ++ch) {
+        float sum = 0.0F;
+        for (std::uint32_t at = 0; at < PATCH_SIDE * PATCH_SIDE; ++at) {
+            const float value = weights.first[std::size_t{at * CHANNELS + ch} * HIDDEN + j];
+            patch[ch][at] = CELL_FEATURE_SCALE * value;
+            sum += value;
+        }
+        const float mean = weights.first[std::size_t{PATCH_INPUTS + ch} * HIDDEN + j] - CELL_FEATURE_SCALE * sum;
+        for (std::uint32_t pixel = 0; pixel < CELL_PIXELS; ++pixel) {
+            const std::uint32_t R = PATCH_MARGIN + pixel / CELL_SIDE, C = PATCH_MARGIN + pixel % CELL_SIDE;
+            patch[ch][R * PATCH_SIDE + C] += mean / static_cast<float>(CELL_PIXELS);
+        }
+    }
+    return patch;
+}
+
+/// Places @p patch as hidden unit @p j's 3 x 3 kernel over the cells around a cell: patch pixel
+/// (R, C) lies in kernel cell (a, b) at the cell's pixel (r, c), its channel ch output channel
+/// (r, c, ch).
+void place_patch (const FoldedPatch& patch, std::uint32_t j, ConvGraph& graph) noexcept
+{
+    for (std::uint32_t ch = 0; ch < CHANNELS; ++ch) {
+        for (std::uint32_t at = 0; at < PATCH_SIDE * PATCH_SIDE; ++at) {
+            const std::uint32_t R = at / PATCH_SIDE + PATCH_MARGIN, C = at % PATCH_SIDE + PATCH_MARGIN;
+            const std::uint32_t r = R % CELL_SIDE, c = C % CELL_SIDE, a = R / CELL_SIDE, b = C / CELL_SIDE;
+            const std::uint32_t channel = (r * CELL_SIDE + c) * CHANNELS + ch;
+            graph.first[((std::size_t{j} * OUTPUTS + channel) * CONV_SIDE + a) * CONV_SIDE + b] = patch[ch][at];
+        }
+    }
+}
+} // namespace
+
 ConvGraph fold (const Weights& weights) noexcept
 {
     ConvGraph graph {};
     for (std::uint32_t j = 0; j < HIDDEN; ++j) {
-        // The patch's weights times the scale; the mean's input less the patch's mean term, spread over
-        // the cell's own 16 pixels, since the mean is theirs.
-        std::array<std::array<float, PATCH_SIDE * PATCH_SIDE>, 3> patch {};
-        for (std::uint32_t ch = 0; ch < 3; ++ch) {
-            float sum = 0.0F;
-            for (std::uint32_t R = 0; R < PATCH_SIDE; ++R)
-                for (std::uint32_t C = 0; C < PATCH_SIDE; ++C) {
-                    const float value = weights.first[std::size_t{(R * PATCH_SIDE + C) * 3 + ch} * HIDDEN + j];
-                    patch[ch][R * PATCH_SIDE + C] = CELL_FEATURE_SCALE * value;
-                    sum += value;
-                }
-            const float mean = weights.first[std::size_t{PATCH_INPUTS + ch} * HIDDEN + j] - CELL_FEATURE_SCALE * sum;
-            for (std::uint32_t R = 2; R < 2 + CELL_SIDE; ++R)
-                for (std::uint32_t C = 2; C < 2 + CELL_SIDE; ++C) patch[ch][R * PATCH_SIDE + C] += mean / 16.0F;
-        }
-        for (std::uint32_t ch = 0; ch < 3; ++ch)
-            for (std::uint32_t R = 0; R < PATCH_SIDE; ++R)
-                for (std::uint32_t C = 0; C < PATCH_SIDE; ++C) {
-                    const std::uint32_t r = (R + 2) % CELL_SIDE, c = (C + 2) % CELL_SIDE, a = (R + 2) / CELL_SIDE, b = (C + 2) / CELL_SIDE;
-                    const std::uint32_t channel = (r * CELL_SIDE + c) * 3 + ch;
-                    graph.first[((std::size_t{j} * OUTPUTS + channel) * 3 + a) * 3 + b] = patch[ch][R * PATCH_SIDE + C];
-                }
+        place_patch(folded_patch(weights, j), j, graph);
         graph.first_bias[j] = weights.first_bias[j];
     }
     for (std::uint32_t k = 0; k < OUTPUTS; ++k) {
@@ -583,13 +602,13 @@ ConvGraph fold (const Weights& weights) noexcept
 std::vector<std::uint8_t> onnx_model (const ConvGraph& graph)
 {
     Proto body;
-    body.message(1, conv("tiles", "first.weight", "first.bias", "hidden", 3, 1));
+    body.message(1, conv("tiles", "first.weight", "first.bias", "hidden", CONV_SIDE, (CONV_SIDE - 1) / 2));
     Proto relu;
     relu.text(1, "hidden").text(2, "rectified").text(4, "Relu");
     body.message(1, relu);
     body.message(1, conv("rectified", "second.weight", "second.bias", "corrections", 1, 0));
     body.text(2, "slide_network");
-    const std::array<std::int64_t, 4> first_dims {HIDDEN, OUTPUTS, 3, 3};
+    const std::array<std::int64_t, 4> first_dims {HIDDEN, OUTPUTS, CONV_SIDE, CONV_SIDE};
     const std::array<std::int64_t, 1> first_bias_dims {HIDDEN};
     const std::array<std::int64_t, 4> second_dims {OUTPUTS, HIDDEN, 1, 1};
     const std::array<std::int64_t, 1> second_bias_dims {OUTPUTS};

@@ -18,7 +18,7 @@
 
 namespace IrisSlide {
 namespace {
-constexpr std::uint32_t CELL = 4;
+using Network::CELL_SIDE;
 constexpr std::uint32_t GLASS_LUMINANCE = 220;   ///< a pixel this bright and this grey is bare glass, which a tissue score skips
 constexpr std::uint32_t GLASS_SPREAD    = 20;
 
@@ -27,10 +27,10 @@ constexpr std::uint32_t GLASS_SPREAD    = 20;
 void cell_residuals (std::span<const std::uint8_t> decoded, std::span<const std::uint8_t> source, std::span<const float> corrections,
                      std::uint32_t length, float* out) noexcept
 {
-    const std::size_t across = length / CELL;
+    const std::size_t across = length / CELL_SIDE;
     for (std::size_t at = 0; at < std::size_t{length} * length * Network::CHANNELS; ++at) {
         const std::size_t pixel = at / Network::CHANNELS, x = pixel % length, y = pixel / length;
-        const std::size_t cell = (y / CELL) * across + x / CELL, value = ((y % CELL) * CELL + x % CELL) * Network::CHANNELS + at % Network::CHANNELS;
+        const std::size_t cell = (y / CELL_SIDE) * across + x / CELL_SIDE, value = ((y % CELL_SIDE) * CELL_SIDE + x % CELL_SIDE) * Network::CHANNELS + at % Network::CHANNELS;
         const float corrected = std::clamp(static_cast<float>(decoded[at]) + 255.0F * corrections[at], 0.0F, 255.0F);
         out[cell * Codebook::VALUES + value] = static_cast<float>(source[at]) - corrected;
     }
@@ -66,7 +66,7 @@ std::vector<std::uint8_t> drawn_tile (std::span<const std::uint8_t> decoded, std
                                       const Codebook::Fitted* codebook, std::span<const std::uint16_t> indices,
                                       std::uint32_t tile_length)
 {
-    const std::size_t across = tile_length / CELL, bytes = std::size_t{tile_length} * tile_length * Network::CHANNELS;
+    const std::size_t across = tile_length / CELL_SIDE, bytes = std::size_t{tile_length} * tile_length * Network::CHANNELS;
     if (decoded.size() != bytes || corrections.size() != bytes || (codebook && indices.size() != across * across))
         throw std::invalid_argument("a drawn tile of length " + std::to_string(tile_length) + " from " + std::to_string(decoded.size()) +
                                     " values, " + std::to_string(corrections.size()) + " corrections and " +
@@ -76,7 +76,7 @@ std::vector<std::uint8_t> drawn_tile (std::span<const std::uint8_t> decoded, std
         const std::size_t pixel = at / Network::CHANNELS, x = pixel % tile_length, y = pixel / tile_length;
         double value = static_cast<double>(decoded[at]) + 255.0 * static_cast<double>(corrections[at]);
         if (codebook) {
-            const std::size_t cell = (y / CELL) * across + x / CELL, place = ((y % CELL) * CELL + x % CELL) * Network::CHANNELS + at % Network::CHANNELS;
+            const std::size_t cell = (y / CELL_SIDE) * across + x / CELL_SIDE, place = ((y % CELL_SIDE) * CELL_SIDE + x % CELL_SIDE) * Network::CHANNELS + at % Network::CHANNELS;
             value += codebook->applied[std::size_t{indices[cell]} * Codebook::VALUES + place];
         }
         drawn[at] = static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0, 255.0)));
@@ -173,7 +173,7 @@ NetworkTrainer reference_trainer ()
 CipherCodebook fit_cipher_codebook (const NetworkModel& model, std::span<const NetworkSample> train, std::uint32_t tile_length,
                                     std::uint32_t entries, double lambda)
 {
-    const std::size_t cells = std::size_t{tile_length / CELL} * (tile_length / CELL);
+    const std::size_t cells = std::size_t{tile_length / CELL_SIDE} * (tile_length / CELL_SIDE);
     std::vector<float> residuals(train.size() * cells * Codebook::VALUES);
     for (std::size_t t = 0; t < train.size(); ++t) {
         const auto corrections = corrections_of(model, train[t].decoded, tile_length);
@@ -187,7 +187,7 @@ CipherCodebook fit_cipher_codebook (const NetworkModel& model, std::span<const N
 CodedTile code_tile (const CipherCodebook& codebook, const NetworkModel& model, std::span<const std::uint8_t> decoded,
                      std::span<const std::uint8_t> source, std::uint32_t tile_length, double lambda, std::uint8_t lanes)
 {
-    const std::size_t cells = std::size_t{tile_length / CELL} * (tile_length / CELL);
+    const std::size_t cells = std::size_t{tile_length / CELL_SIDE} * (tile_length / CELL_SIDE);
     const auto corrections = corrections_of(model, decoded, tile_length);
     std::vector<float> residuals(cells * Codebook::VALUES);
     cell_residuals(decoded, source, corrections, tile_length, residuals.data());

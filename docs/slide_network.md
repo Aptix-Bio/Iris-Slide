@@ -177,7 +177,7 @@ The codebook holds `codebook_entries` (16) corrections of a 4 × 4 cell, 48 valu
 
 ## Bring your own model
 
-The format carries any ONNX model that meets [the contract](#the-model-contract), and Iris Core runs any such model through ONNX Runtime, so a stronger architecture can replace the reference network on the slides where it pays. To use your own, give the encoder a **trainer**.
+The format carries any ONNX model that meets [the contract](#the-model-contract), and a viewer runs whatever model the slide carries, so a stronger architecture can replace the reference network on the slides where it pays. To use your own, give the encoder a **trainer**.
 
 Iris's image management system (IMS), offered separately from this library and shipping only with it, trains the slide's network on the GPU and can draw on a larger number of reference tiles, for potentially greater enhancement. It reaches the encoder through the same `NetworkTrainer` interface any caller uses.
 
@@ -327,7 +327,9 @@ The C++ call also takes tiles already coded (`tile_lanes`, `frequencies`, `preci
 - `get_cipher({.slide, .layer}, info)` hands back the entry serving a layer: the layers it serves, the model (contract and serialised bytes), the codebook (role, entries, values a cell, type, scale, stored values) and the tile streams' format. A slide or layer without one is a success with every field empty.
 - `read_tile_indices({.slide, .layer, .tile}, indices, info)` decodes a tile's indices, one a cell, row-major; a tile that stores none writes entry 0 throughout.
 
-Both read the slide's CIPHER block through the Iris File Extension's parser.
+Both read the slide's CIPHER block through the Iris File Extension's parser. A tile of length L has (L / `Cipher::CELL_SIDE`) squared cells, `CELL_SIDE` being 4.
+
+In Python, `slide.get_cipher(layer)` gives a `CipherInfo` whose fields carry `append_cipher`'s argument names (`layer_start`, `layer_count`, `model`, `model_contract`, `codebook_role`, `codebook_entries`, `codebook_values`, `codebook_dtype`, `codebook_scale`, `codebook`, `tile_streams`), the model and codebook as bytes copied from the slide; `slide.read_tile_indices(layer, tile)` gives the indices as a `[L / 4, L / 4]` uint16 array and a `TileIndicesInfo` (`cells`, and `stored`, false for a tile that stores none).
 
 ## Limits and notes
 

@@ -37,11 +37,13 @@ constexpr std::uint32_t CELL_SIDE          = 4;                         ///< a c
 constexpr std::uint32_t CELL_PIXELS        = CELL_SIDE * CELL_SIDE;     ///< 16 pixels a cell
 constexpr std::uint32_t CHANNELS           = 3;                         ///< red, green and blue a pixel
 constexpr std::uint32_t PATCH_SIDE         = 8;                         ///< the patch a cell reads, from 2 pixels before it
-constexpr std::uint32_t PATCH_INPUTS       = PATCH_SIDE * PATCH_SIDE * 3;   ///< 192
+constexpr std::uint32_t PATCH_MARGIN       = (PATCH_SIDE - CELL_SIDE) / 2;   ///< 2 pixels of the patch on each side of its cell
+constexpr std::uint32_t CONV_SIDE          = 3;                         ///< the folded first convolution's kernel, 3 x 3 cells
+constexpr std::uint32_t PATCH_INPUTS       = PATCH_SIDE * PATCH_SIDE * CHANNELS;   ///< 192
 constexpr std::uint32_t POSITION_INPUTS    = 8;                         ///< zero in the portable form
-constexpr std::uint32_t INPUTS             = PATCH_INPUTS + 3 + POSITION_INPUTS;   ///< 203
+constexpr std::uint32_t INPUTS             = PATCH_INPUTS + CHANNELS + POSITION_INPUTS;   ///< 203: the patch, the cell's mean and its position
 constexpr std::uint32_t HIDDEN             = 32;
-constexpr std::uint32_t OUTPUTS            = CELL_SIDE * CELL_SIDE * 3;  ///< 48 corrections a cell
+constexpr std::uint32_t OUTPUTS            = CELL_PIXELS * CHANNELS;    ///< 48 corrections a cell
 constexpr float         CELL_FEATURE_SCALE = 4.0F;                      ///< the patch inputs' scale, and the outputs' divisor
 /// The chunks a batch's gradient is summed over, each in sample order, then added in chunk order:
 /// fixed, so the thread count never changes a sum.

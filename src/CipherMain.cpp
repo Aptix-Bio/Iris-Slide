@@ -110,7 +110,7 @@ int append(const Arguments& args)
     if (const Iris::Result appended = IrisSlide::append_cipher(desc, info); appended.failed()) throw std::runtime_error(appended.message);
     std::cout << "Appended the cipher to " << args.slide.string() << " at byte " << info.at << ": " << info.total
               << " bytes, the run " << info.run_size << ", " << info.stored_tiles << " tiles' index streams at "
-              << unsigned(info.precision) << "-bit precision\n";
+              << static_cast<unsigned>(info.precision) << "-bit precision\n";
     return EXIT_DONE;
 }
 }  // namespace

@@ -11,6 +11,8 @@ AssociatedImageEncoding = _slide_module.AssociatedImageEncoding
 AssociatedImageInfo = _slide_module.AssociatedImageInfo
 Attributes = _slide_module.Attributes
 CipherAppendInfo = _slide_module.CipherAppendInfo
+CipherInfo = _slide_module.CipherInfo
+CipherStream = _slide_module.CipherStream
 CodebookDtype = _slide_module.CodebookDtype
 CodebookRole = _slide_module.CodebookRole
 Context = _slide_module.Context
@@ -20,6 +22,8 @@ MetadataType = _slide_module.MetadataType
 ModelContract = _slide_module.ModelContract
 Slide = _slide_module.Slide
 SlideInfo = _slide_module.SlideInfo
+TileGetInfo = _slide_module.TileGetInfo
+TileIndicesInfo = _slide_module.TileIndicesInfo
 TileReadInfo = _slide_module.TileReadInfo
 append_cipher = _slide_module.append_cipher
 get_codec_version = _slide_module.get_codec_version
@@ -31,6 +35,8 @@ __all__ = [
     'AssociatedImageInfo', 
     'Attributes',
     'CipherAppendInfo',
+    'CipherInfo',
+    'CipherStream',
     'CodebookDtype',
     'CodebookRole',
     'Context',
@@ -40,6 +46,8 @@ __all__ = [
     'ModelContract',
     'Slide',
     'SlideInfo',
+    'TileGetInfo',
+    'TileIndicesInfo',
     'TileReadInfo',
     'append_cipher',
     'get_codec_version',

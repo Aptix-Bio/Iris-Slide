@@ -28,7 +28,7 @@ struct LayerCipher {
 
 /// A slide's cipher, read when the slide opens.
 struct SlideCipher {
-    std::optional<std::string> refusal;   ///< why the cipher could not be read; the calls refuse with it
+    std::optional<Iris::Result> refusal;   ///< why the cipher could not be read, IFE's Result as IFE returned it; the calls refuse with it
     std::vector<LayerCipher>   layers;    ///< one a layer of the slide
 };
 

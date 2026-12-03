@@ -563,7 +563,7 @@ TEST_CASE("A clinical stream appended to a slide reads back where it was written
     REQUIRE(file.clinicalSize == TEST_PATIENT.size());
     const auto after = bytes_of(done.file);
     REQUIRE(file.clinicalOffset + file.clinicalSize == after.size());
-    CHECK(std::string(after.begin() + std::ptrdiff_t(file.clinicalOffset), after.end()) == TEST_PATIENT);
+    CHECK(std::string(after.begin() + static_cast<std::ptrdiff_t>(file.clinicalOffset), after.end()) == TEST_PATIENT);
     // Only the header's size and revision and METADATA's pointer change before the old end: every
     // tile byte is where it was.
     REQUIRE(after.size() > before.size());
