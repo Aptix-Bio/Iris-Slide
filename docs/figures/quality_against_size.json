@@ -1,10 +1,8 @@
 {
- "description": "Quality against slide file size on the test slide (RMS2485 of NCI Imaging Data Commons' RMS-Mutation-Prediction collection, CC BY 4.0: a 27,887 x 30,165-pixel whole-slide image stored losslessly as HTJ2K), each rung decoded and with its slide model (32 hidden units), drawn through ASTC 4x4, the mean of window 1 (rows 23 to 38, columns 43 to 58 of the finest layer) and window 2 (rows 19 to 34, columns 61 to 76) against the lossless source. slide_mb counts the stored slide with its model. Measured 2026-12-01.",
+ "description": "Quality against slide file size on the test slide (RMS2485 of NCI Imaging Data Commons' RMS-Mutation-Prediction collection, CC BY 4.0: a 27,887 x 30,165-pixel whole-slide image stored losslessly as HTJ2K), each rung as decoded and with its slide model (the reference architecture, 32 hidden units, without the codebook), scored before a viewer's GPU block encode: the PSNR of the tiles' pixels against the lossless source, the mean of window 1 (rows 23 to 38, columns 43 to 58 of the finest layer) and window 2 (rows 19 to 34, columns 61 to 76). slide_mb counts the stored slide with its model. Measured 2026-12-01.",
  "bar": {
-  "label": "the original slide (JPEG q90) as drawn",
-  "psnr_db": 35.34,
-  "ssim": 0.98293,
-  "lpips": 0.02412
+  "label": "the original slide (JPEG q90) as decoded",
+  "psnr_db": 35.93
  },
  "rungs": [
   {
@@ -12,126 +10,98 @@
    "quality": 80,
    "drawn": "decoded",
    "slide_mb": 49.25,
-   "psnr_db": 35.116,
-   "ssim": 0.98254,
-   "lpips": 0.0346
+   "psnr_db": 35.584
   },
   {
    "codec": "av1",
    "quality": 75,
    "drawn": "decoded",
    "slide_mb": 41.29,
-   "psnr_db": 34.754,
-   "ssim": 0.97978,
-   "lpips": 0.0433
+   "psnr_db": 35.087
   },
   {
    "codec": "av1",
    "quality": 70,
    "drawn": "decoded",
    "slide_mb": 34.42,
-   "psnr_db": 34.312,
-   "ssim": 0.97616,
-   "lpips": 0.05554
+   "psnr_db": 34.524
   },
   {
    "codec": "av1",
    "quality": 80,
    "drawn": "model",
    "slide_mb": 49.26,
-   "psnr_db": 35.618,
-   "ssim": 0.98213,
-   "lpips": 0.02742
+   "psnr_db": 37.09
   },
   {
    "codec": "av1",
    "quality": 75,
    "drawn": "model",
    "slide_mb": 41.3,
-   "psnr_db": 35.334,
-   "ssim": 0.97927,
-   "lpips": 0.03252
+   "psnr_db": 36.629
   },
   {
    "codec": "av1",
    "quality": 70,
    "drawn": "model",
    "slide_mb": 34.43,
-   "psnr_db": 34.978,
-   "ssim": 0.97554,
-   "lpips": 0.03865
+   "psnr_db": 36.093
   },
   {
    "codec": "jpeg",
    "quality": 90,
    "drawn": "decoded",
    "slide_mb": 157.9,
-   "psnr_db": 35.34,
-   "ssim": 0.98293,
-   "lpips": 0.02412
+   "psnr_db": 35.93
   },
   {
    "codec": "jpeg",
    "quality": 85,
    "drawn": "decoded",
    "slide_mb": 114.89,
-   "psnr_db": 34.859,
-   "ssim": 0.97921,
-   "lpips": 0.02916
+   "psnr_db": 35.203
   },
   {
    "codec": "jpeg",
    "quality": 80,
    "drawn": "decoded",
    "slide_mb": 92.76,
-   "psnr_db": 34.48,
-   "ssim": 0.97568,
-   "lpips": 0.0352
+   "psnr_db": 34.718
   },
   {
    "codec": "jpeg",
    "quality": 75,
    "drawn": "decoded",
    "slide_mb": 79.92,
-   "psnr_db": 34.138,
-   "ssim": 0.97223,
-   "lpips": 0.04161
+   "psnr_db": 34.32
   },
   {
    "codec": "jpeg",
    "quality": 90,
    "drawn": "model",
    "slide_mb": 157.91,
-   "psnr_db": 35.974,
-   "ssim": 0.985,
-   "lpips": 0.0159
+   "psnr_db": 37.586
   },
   {
    "codec": "jpeg",
    "quality": 85,
    "drawn": "model",
    "slide_mb": 114.9,
-   "psnr_db": 35.678,
-   "ssim": 0.98233,
-   "lpips": 0.02108
+   "psnr_db": 37.066
   },
   {
    "codec": "jpeg",
    "quality": 80,
    "drawn": "model",
    "slide_mb": 92.77,
-   "psnr_db": 35.43,
-   "ssim": 0.97987,
-   "lpips": 0.02667
+   "psnr_db": 36.676
   },
   {
    "codec": "jpeg",
    "quality": 75,
    "drawn": "model",
    "slide_mb": 79.92,
-   "psnr_db": 35.203,
-   "ssim": 0.97749,
-   "lpips": 0.03204
+   "psnr_db": 36.338
   }
  ]
 }
