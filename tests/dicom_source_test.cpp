@@ -21,6 +21,11 @@
 #include "IrisSlideDicomSource.hpp"
 #include "IrisSlideGeometry.hpp"
 #include "dicom_builder.hpp"
+#include "IrisSlideEncoderCipher.hpp"
+
+/// EncoderTakesNetwork_32.5: an encode trains the slide's model by default; the cases here are not
+/// about it.
+static const IrisSlide::EncoderCipher NO_CIPHER {.model = IrisSlide::EncoderModel::MODEL_NONE};
 
 using Catch::Matchers::ContainsSubstring;
 
@@ -189,7 +194,7 @@ TEST_CASE("A synthetic JPEG whole-slide instance encodes through the public API"
     const auto path = dicom_builder::write_instance(dicom_builder::whole_slide(slide()), "source_encode");
     IrisSlide::Encoder encoder;
     const IrisSlide::EncoderDesc desc {.source = path, .destination = path.parent_path()};
-    const auto created = IrisSlide::create_encoder(desc, encoder);
+    const auto created = IrisSlide::create_encoder(desc, NO_CIPHER, encoder);
     INFO(created.message);
     REQUIRE(created.succeeded());
     REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());

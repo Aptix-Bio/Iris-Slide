@@ -1,0 +1,260 @@
+/**
+ * @file IrisSlideModel.hpp
+ * @brief The slide's model, trained by the encoder on the slide's own tiles
+ * (NetworkDeterministic_32.2).
+ *
+ * RTM Encode_19, Encode_20
+ *
+ * ARCHITECTURE D33 and D35 (decided 2026-12-02): the encoder trains the model a viewer adds to
+ * each decoded tile, in C++, to a recipe first trained and measured in PyTorch, whose held-out gain
+ * this trainer reproduces (tests/model_test.cpp). The model reads each 4 x 4
+ * cell of a decoded RGB tile through 203 inputs (the 8 x 8 patch at offset -2, zero beyond the tile,
+ * less the cell's mean, times CELL_FEATURE_SCALE; the mean; 8 zeros), has 32 hidden units with ReLU,
+ * and writes 48 corrections, the cell's 16 pixels' RGB in row order, which divided by
+ * CELL_FEATURE_SCALE are added to the decoded cell in 0..1. It trains with Adam on a cosine rate
+ * from 2e-3 to 1e-5 over 3,000 steps of 8,192 cells drawn from the training tiles, the loss the mean
+ * squared error in 8-bit units, then is quantised as it ships (int8 weights by output column with
+ * fp16 scales, fp16 biases) and folded into the graph a viewer runs: Conv 3 x 3 over 48-channel
+ * cells (48 to 32, padding 1), ReLU, Conv 1 x 1 (32 to 48).
+ *
+ * The trained weights are bit-identical on every platform and for any thread count, a property of
+ * this CPU path (D40; the requirement across machines is the forward pass): this file is compiled
+ * without fused multiply-add (CMakeLists.txt), every sum runs in a fixed order, a batch is summed
+ * over fixed chunks added in chunk order, the random numbers, normal draws and cosine are this
+ * file's own, since a platform library's may differ in its last bits, and fp16 rounding is IFE's
+ * float_to_half, integer arithmetic with ties to even (IFE_Bytes.hpp).
+ *
+ * The Iris Slide Encoder is licensed under the MIT software license.
+ */
+#ifndef IrisSlideModel_hpp
+#define IrisSlideModel_hpp
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+#include "IrisSlideCell.hpp"       // CELL_SIDE, CHANNELS, OUTPUTS and a tile's cells, which the reader shares
+#include "IrisSlideFidelity.hpp"   // Fidelity::PEAK, an 8-bit value's range
+#include "IFE_Bytes.hpp"   // Iris::File::float_to_half and half_to_float: binary16, ties to even, plain integer arithmetic
+#include "IrisAsync.hpp"
+
+namespace IrisSlide::Model {
+
+constexpr float         EIGHT_BIT          = static_cast<float>(Fidelity::PEAK);   ///< an 8-bit value's range, as a correction scales
+constexpr std::uint32_t PATCH_SIDE         = 8;                         ///< the patch a cell reads, from 2 pixels before it
+constexpr std::uint32_t PATCH_MARGIN       = (PATCH_SIDE - CELL_SIDE) / 2;   ///< 2 pixels of the patch on each side of its cell
+constexpr std::uint32_t CONV_SIDE          = 3;                         ///< the folded first convolution's kernel, 3 x 3 cells
+constexpr std::uint32_t PATCH_INPUTS       = PATCH_SIDE * PATCH_SIDE * CHANNELS;   ///< 192
+constexpr std::uint32_t POSITION_INPUTS    = 8;                         ///< zero in the portable form
+constexpr std::uint32_t INPUTS             = PATCH_INPUTS + CHANNELS + POSITION_INPUTS;   ///< 203: the patch, the cell's mean and its position
+constexpr std::uint32_t HIDDEN             = 32;
+constexpr float         CELL_FEATURE_SCALE = 4.0F;                      ///< the patch inputs' scale, and the outputs' divisor
+/// The chunks a batch's gradient is summed over, each in sample order, then added in chunk order:
+/// fixed, so the thread count never changes a sum.
+constexpr std::uint32_t BATCH_CHUNKS       = 64;
+
+/// The model's parameters: `first[i * HIDDEN + j]` from input i to hidden unit j, `second[j *
+/// OUTPUTS + k]` from hidden unit j to output k.
+struct Weights {
+    std::array<float, INPUTS * HIDDEN>  first {};
+    std::array<float, HIDDEN>           first_bias {};
+    std::array<float, HIDDEN * OUTPUTS> second {};
+    std::array<float, OUTPUTS>          second_bias {};
+};
+
+/// A tile the model is trained or scored on: its decoded RGB8, as a viewer decodes it, and the
+/// source's, each tile_bytes(tile length) in row order.
+struct TrainingTile {
+    std::span<const std::uint8_t> decoded;
+    std::span<const std::uint8_t> source;
+};
+
+/// The PyTorch recipe the trainer reproduces, at 32 hidden units.
+struct Recipe {
+    std::uint32_t steps    = 3000;
+    std::uint32_t batch    = 8192;
+    float         rate     = 2e-3F;    ///< the cosine schedule's peak
+    float         floor    = 1e-5F;    ///< added to the schedule at every step
+    float         beta1    = 0.9F;
+    float         beta2    = 0.999F;
+    float         epsilon  = 1e-8F;
+    std::uint64_t seed     = 0;
+};
+
+struct TrainDesc {
+    std::span<const TrainingTile> train;      ///< the tiles trained on; at least one
+    std::span<const TrainingTile> held_out;   ///< the tiles scored on; may be none
+    std::uint32_t                 tile_length = 256;   ///< every tile's edge in pixels, a multiple of CELL_SIDE
+    Recipe                        recipe {};
+    std::uint32_t                 threads = 1;   ///< workers; the weights do not depend on it
+};
+
+/// The trained model, quantised as it ships, and its score on the held-out tiles: PSNR against
+/// the source in dB, decoded and corrected (0 with none held out).
+struct TrainResult {
+    Weights weights {};
+    double  decoded_psnr = 0.0;
+    double  model_psnr = 0.0;
+};
+
+/// The 203 inputs of each of a tile's cells, `features[cell * INPUTS + i]`, cells row-major. @p decoded
+/// is tile_bytes(@p tile_length) of RGB8; @p features holds cells_of(@p tile_length) * INPUTS. Throws
+/// std::invalid_argument for a tile length that is not a positive multiple of CELL_SIDE or spans of
+/// other sizes.
+void cell_features (std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> features);
+
+/// Trains to @p desc.recipe and quantises. Throws std::invalid_argument for no training tiles, a tile
+/// length that is not a positive multiple of CELL_SIDE, a tile of other than its bytes, a batch of 0 or
+/// a recipe whose rates or betas are not finite and positive.
+TrainResult train (const TrainDesc& desc);
+
+// MARK: - The recipe's pieces: each step's samples, its rate and the score, so any trainer of the
+// reference model can train to one recipe on the same samples
+
+/// Refuses @p desc as train() does, naming the value.
+void check_train (const TrainDesc& desc);
+/// Cell @p cell's 48 values of @p tile, of edge @p length, in 0..1: its pixels in row order, RGB together.
+void cell_values (std::span<const std::uint8_t> tile, std::uint32_t length, std::uint32_t cell, float* out) noexcept;
+/// The weights training starts from: Kaiming normal for the hidden layer, zero for the output layer.
+Weights initial_weights (std::uint64_t seed) noexcept;
+/// The cell sample @p sample of step @p step's batch trains on: train tile (index / cells a tile),
+/// its cell (index % cells a tile).
+std::uint64_t sample_of (const TrainDesc& desc, std::uint32_t step, std::uint32_t sample) noexcept;
+/// dL/dy for each correction y of a cell per unit of its error (decoded + y / CELL_FEATURE_SCALE -
+/// source, in 0..1): the loss is the batch's mean of 255^2 times each cell's mean squared error.
+float loss_scale (const TrainDesc& desc) noexcept;
+/// Adam's running powers of beta1 and beta2, from 1 before the first step.
+struct AdamPowers {
+    double beta1 = 1.0;
+    double beta2 = 1.0;
+};
+/// One Adam step's scalars at the recipe's cosine rate: a parameter moves by step_size * m / (sqrt(v)
+/// / root_correction2 + epsilon). Advances @p powers.
+struct AdamStep {
+    float step_size        = 0.F;
+    float root_correction2 = 0.F;
+};
+AdamStep adam_step (const Recipe& recipe, std::uint32_t step, AdamPowers& powers) noexcept;
+/// @p weights, quantised as they ship, scored on @p desc's held-out tiles.
+TrainResult scored (const TrainDesc& desc, const Weights& weights);
+
+/// @p weights quantised in place as they ship: each output column's weights to the int8 levels of
+/// an fp16 scale (the column's largest magnitude / 127), each bias to fp16.
+void quantise (Weights& weights) noexcept;
+
+/// The corrections @p weights makes to the tile @p decoded, of edge @p tile_length: for each value, the
+/// amount in 0..1 a viewer adds to the value / 255 before it clamps, into @p corrections (tile_bytes
+/// floats, pixels in row order). What a trainer's ModelInference returns.
+void tile_corrections (const Weights& weights, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections);
+
+/// The tile @p decoded, of edge @p tile_length, corrected by @p weights: each value decoded / 255 plus
+/// its correction, clamped to 0..1, times 255, into @p corrected (tile_bytes floats in row order). As
+/// the viewer adds it, before its slot format.
+void correct_tile (const Weights& weights, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrected);
+
+/// The viewer's graph of a model: Conv 3 x 3 (48 to HIDDEN, padding 1), ReLU, Conv 1 x 1 (HIDDEN to
+/// 48), over a tile of any length as 48-channel cells, channel (r * 4 + c) * 3 + ch of a cell's pixel (r, c), values
+/// decoded / 255; its output is each value's correction in 0..1.
+struct ConvGraph {
+    std::array<float, HIDDEN * OUTPUTS * 9>  first {};        ///< [HIDDEN][48][3][3]
+    std::array<float, HIDDEN>                first_bias {};
+    std::array<float, OUTPUTS * HIDDEN>      second {};       ///< [48][HIDDEN][1][1]
+    std::array<float, OUTPUTS>               second_bias {};
+};
+
+/// @p weights folded into the graph: the patch, its mean and the scale into the 3 x 3 convolution's
+/// weights, the divisor into the 1 x 1's. Exact up to rounding.
+ConvGraph fold (const Weights& weights) noexcept;
+
+/// The graph as an ONNX model (IR 10, opset 21): input `tiles` and output `corrections`, each
+/// [N, 48, H, W] fp16, H and W the tile's edge in cells, so one model serves any tile length; its
+/// weights fp16; the model contract RGB_CORRECTIONS.
+std::vector<std::uint8_t> onnx_model (const ConvGraph& graph);
+
+/// SplitMix64 of @p key: a counter-based generator, the model's initialisation and the codebook's
+/// seeding drawing from it, so both are plain integer arithmetic and the same on every platform.
+constexpr std::uint64_t mix (std::uint64_t key) noexcept
+{
+    key += 0x9E3779B97F4A7C15ULL;   // SplitMix64's increment and multipliers (Steele, Lea and Flood 2014)
+    key = (key ^ (key >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+    key = (key ^ (key >> 27U)) * 0x94D049BB133111EBULL;
+    return key ^ (key >> 31U);
+}
+
+/// A double uniform in [0, 1) from the top bits of @p bits, as many as a double's significand holds.
+constexpr double uniform_of (std::uint64_t bits) noexcept
+{
+    constexpr int SIGNIFICAND = std::numeric_limits<double>::digits;   // 53
+    constexpr int UNUSED = std::numeric_limits<std::uint64_t>::digits - SIGNIFICAND;
+    return static_cast<double>(bits >> UNUSED) / static_cast<double>(std::uint64_t{1} << SIGNIFICAND);
+}
+
+/// Waits on every fence in @p fences, whatever the outcome of each; the first outcome other than
+/// COMPLETE, in their order, or COMPLETE when every task ran.
+inline Iris::Async::Fence::Outcome first_unfinished (std::span<const Iris::Async::Fence> fences) noexcept
+{
+    Iris::Async::Fence::Outcome first = Iris::Async::Fence::Outcome::COMPLETE;
+    for (const Iris::Async::Fence& fence : fences) {
+        const Iris::Async::Fence::Outcome outcome = fence.wait();
+        if (first == Iris::Async::Fence::Outcome::COMPLETE) first = outcome;
+    }
+    return first;
+}
+
+/// A fit's workers: the calling thread and a pool of helpers, started once for a training run or a
+/// codebook fit and reused by each of its passes, whose workers claim chunks of one job between them.
+/// The pool is Iris-Headers' Iris::Async::Pool, the fit's own: the fit itself runs as a task of the
+/// encoder's pool, and a task may not wait on the pool that runs it, while each pass waits for its
+/// chunks.
+class Workers {
+public:
+    /// @p threads in all, the calling thread among them; at least one.
+    explicit Workers (std::uint32_t threads) :
+    _helpers (std::max(threads, 1U) - 1),
+    _pool    (_helpers == 0 ? nullptr : std::make_unique<Iris::Async::Pool>(_helpers))
+    {}
+
+    /// Runs @p work on the calling thread and on every helper, and returns once each has finished.
+    /// Throws std::runtime_error naming the outcome for a helper's share the pool did not run, after
+    /// every share has finished.
+    template <class Work>
+        requires std::is_nothrow_invocable_v<const Work&>
+    void run (const Work& work) const
+    {
+        // Each share issued refers to `work`, which lives in the caller's frame, so `joined` waits on
+        // every one before run returns or unwinds, an issue that throws included.
+        Joined joined;
+        joined.fences.reserve(_helpers);
+        for (std::uint32_t helper = 0; helper < _helpers; ++helper)
+            joined.fences.push_back(_pool->issue_task_with_fence([&work]() noexcept { work(); }));
+        work();
+        const Iris::Async::Fence::Outcome outcome = first_unfinished(joined.fences);
+        if (outcome != Iris::Async::Fence::Outcome::COMPLETE)
+            throw std::runtime_error("a fit helper's share ended with outcome " + std::to_string(static_cast<int>(outcome)) +
+                                     "; it was not run");
+    }
+
+private:
+    /// The fences of the shares one run issued, each waited on when it ends (RAII join).
+    struct Joined {
+        std::vector<Iris::Async::Fence> fences;
+
+        Joined () = default;
+        Joined (const Joined&) = delete;
+        Joined& operator= (const Joined&) = delete;
+        ~Joined () { (void)first_unfinished(fences); }
+    };
+
+    std::uint32_t                      _helpers;
+    std::unique_ptr<Iris::Async::Pool> _pool;   // none for one thread
+};
+
+} // namespace IrisSlide::Model
+#endif /* IrisSlideModel_hpp */

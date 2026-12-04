@@ -14,6 +14,9 @@ option(IRIS_BUILD_ENCODER "Build the IrisSlide Encoder executable" ON)
 option(IRIS_BUILD_PYTHON "Build IrisSlide Python modules" OFF)
 option(IRIS_SYSTEM_DEPENDENCIES "Find the third-party libraries installed on the system instead of through vcpkg" OFF)
 option(IRIS_SLIDE_BUILD_TESTS "Build the Catch2 tests in tests/ (vcpkg.json's tests feature)" OFF)
+# RTM Encode_24 (ModelValidation_32.12): the encoder runs a trained model through ONNX Runtime before
+# it embeds it, when a caller asks (EncoderCipher::validate). Off by default: a release carries no ORT.
+option(IRIS_SLIDE_VALIDATION "Check a trained model in ONNX Runtime before it is embedded (vcpkg.json's validation feature)" OFF)
 
 # VcpkgCaching_2 (RTM Build_01, Build_05): every dependency, first-party and third-party, comes
 # from vcpkg.json through cmake/toolchains/vcpkg.cmake, prebuilt from vcpkg's binary cache,
@@ -32,6 +35,9 @@ if (IRIS_BUILD_PYTHON)
 endif()
 if (IRIS_SLIDE_BUILD_TESTS)
     list(APPEND VCPKG_MANIFEST_FEATURES tests)
+endif()
+if (IRIS_SLIDE_VALIDATION)
+    list(APPEND VCPKG_MANIFEST_FEATURES validation)
 endif()
 
 function(get_codec_version)
@@ -133,6 +139,11 @@ set (
     unofficial::dav1d::dav1d
 )
 set (IrisSlideEncoderDependencies ${IrisSlideDependencies} Threads::Threads)
+# RTM Encode_24: ONNX Runtime for the encoder's check of a trained model, when asked for.
+if (IRIS_SLIDE_VALIDATION)
+    find_package(onnxruntime CONFIG REQUIRED)
+    list(APPEND IrisSlideEncoderDependencies onnxruntime::onnxruntime)
+endif()
 if (IRIS_BUILD_ENCODER)
     find_package(unofficial-libdicom CONFIG REQUIRED)
     list(APPEND IrisSlideEncoderDependencies unofficial::libdicom::dicom)
@@ -157,6 +168,9 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlide.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideJpegFrames.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideAv1Decode.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideRans.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideCipher.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideCipherAppend.cpp
 )
 # The Highway kernels and the reduction are optimised in every build type: at -O0 each vector
 # intrinsic is an out-of-line call, which makes a debug encode tens of times slower without making
@@ -169,6 +183,13 @@ function(iris_slide_optimise_kernels)
         PROPERTIES COMPILE_OPTIONS "$<$<AND:$<CONFIG:Debug>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-O2>")   # MSVC refuses /O2 with its debug /RTC1
 endfunction()
 iris_slide_optimise_kernels()
+# RTM Encode_19, Encode_23 (AcrossPlatforms_32.11, ARCHITECTURE D40): the model and the codebook fit to the same bits on every
+# platform only if no product is fused into an add, so their files are compiled without contraction:
+# Clang and GCC contract by default, MSVC's /fp:precise does not since Visual Studio 2022.
+set_source_files_properties(
+    ${PROJECT_SOURCE_DIR}/src/IrisSlideModel.cpp
+    ${PROJECT_SOURCE_DIR}/src/IrisSlideCodebook.cpp
+    PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/fp:precise,-ffp-contract=off>")
 set (
     IrisSlideEncoderSources
     ${irisheaders_SOURCE_DIR}/src/IrisAsync.cpp
@@ -183,7 +204,18 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideAv1Tiles.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideMemoryPressure.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideClinical.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideEncoderFit.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideFidelity.cpp
+    # The slide's model and codebook are fitted by the encoder alone, their passes on Iris-Headers'
+    # thread pool (IrisAsync.cpp, above) and their held-out scores by the encode's one PSNR routine
+    # (IrisSlideFidelity.cpp); a reader compiles neither and takes the cell edge, cells_of and the
+    # contract's outputs from IrisSlideCell.hpp, which brings neither (CodebookFit_32.9).
+    ${SLIDE_SOURCE_DIR}/IrisSlideModel.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideCodebook.cpp
 )
+if (IRIS_SLIDE_VALIDATION)
+    list(APPEND IrisSlideEncoderSources ${SLIDE_SOURCE_DIR}/IrisSlideModelValidation.cpp)
+endif()
 set (
     IrisSlideInclude
     ${PROJECT_SOURCE_DIR}/include
@@ -197,7 +229,8 @@ function(iris_slide_compile_settings target)
     target_include_directories(${target} PRIVATE ${IrisSlideInclude})
     target_compile_definitions(${target} PRIVATE
         IRIS_EXPORT_API=true
-        IFE_EXPORT=)
+        IFE_EXPORT=
+        IRIS_SLIDE_VALIDATION=$<BOOL:${IRIS_SLIDE_VALIDATION}>)   # RTM Encode_24: 1 when ONNX Runtime is linked
     # MSVC reads a source file in the system code page unless told otherwise; the sources are UTF-8
     # (a u8"" literal written in the system code page arrives with different bytes). MSVC is set for
     # cl and for clang-cl, which takes the same option (WindowsCompilers_17.9; RTM Build_08).
@@ -210,9 +243,10 @@ add_library(
     ${IrisSlideSources}
 )
 iris_slide_compile_settings(IrisSlideLib)
-# RTM Api_04: Iris-Slide's own public headers, installed beside Iris-Headers'.
+# RTM Api_04, Api_09: Iris-Slide's own public headers, installed beside Iris-Headers'.
 target_sources(IrisSlideLib PUBLIC FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/include
-               FILES ${PROJECT_SOURCE_DIR}/include/IrisSlideTiles.hpp)
+               FILES ${PROJECT_SOURCE_DIR}/include/IrisSlideTiles.hpp ${PROJECT_SOURCE_DIR}/include/IrisSlideEncoderCipher.hpp
+                     ${PROJECT_SOURCE_DIR}/include/IrisSlideCipherAppend.hpp)
 set_target_properties(
     IrisSlideLib 
     PROPERTIES CXX_VISIBILITY_PRESET hidden
@@ -254,9 +288,11 @@ if (IRIS_BUILD_STATIC)
     # RTM Build_09
     # A parent project that builds this directory (ParentBuild_34.4) links the static library and
     # includes its public headers from the source tree: include/ and the Iris-Headers they name
-    # (IrisSlideCore.hpp). An installed package gives the same through its config, so neither
-    # reaches the exported target.
-    target_include_directories(IrisSlideStatic INTERFACE $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>)
+    # (IrisSlideCore.hpp), and the Iris File Extension's, whose generated IFE_Blocks.hpp declares the
+    # cipher enumerations IrisSlideTiles.hpp names. An install through vcpkg has IFE's headers from its
+    # port, beside Iris-Slide's; none reaches the exported target, so an install of its own adds them.
+    target_include_directories(IrisSlideStatic INTERFACE $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:$<TARGET_PROPERTY:IrisFileExtensionStatic,INTERFACE_INCLUDE_DIRECTORIES>>)
     target_link_libraries(IrisSlideStatic INTERFACE $<BUILD_INTERFACE:Iris::IrisHeaders>)
     set(IrisSlideTargets ${IrisSlideTargets} IrisSlideStatic)
 endif(IRIS_BUILD_STATIC)
@@ -284,6 +320,15 @@ if (IRIS_BUILD_ENCODER AND (IRIS_BUILD_SHARED OR IRIS_BUILD_STATIC))
     iris_slide_compile_settings(IrisSlideClinical)
     target_link_libraries (IrisSlideClinical PRIVATE Iris::IrisHeaders IrisFileExtensionStatic)
     set(IrisSlideTargets ${IrisSlideTargets} IrisSlideClinical)
+    # CipherStreamWriter_32.8: a slide's codec cipher appended to it in place.
+    add_executable (
+        IrisSlideCipher
+        $<TARGET_OBJECTS:IrisSlideLib>
+        ${SLIDE_SOURCE_DIR}/CipherMain.cpp
+    )
+    iris_slide_compile_settings(IrisSlideCipher)
+    target_link_libraries (IrisSlideCipher PRIVATE Iris::IrisHeaders IrisFileExtensionStatic ${IrisSlideDependencies})
+    set(IrisSlideTargets ${IrisSlideTargets} IrisSlideCipher)
 endif()
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

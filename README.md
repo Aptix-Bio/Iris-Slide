@@ -2,7 +2,7 @@
 
 Copyright &copy; 2025 Iris Developers; MIT Software License
 
-Iris Slide is the open-source decoder and encoder of Iris whole slide image files, maintained at [Aptix-Bio](https://github.com/Aptix-Bio/Iris-Slide). It was named Iris-Codec until 2026-11-24. It provides:
+Iris Slide is the open-source decoder and encoder of Iris whole slide image files, maintained at [Aptix-Bio](https://github.com/Aptix-Bio/Iris-Slide). It provides:
 - Reading and writing Iris whole slide image (WSI) files (*.iris*)
 - Decoding JPEG-compressed tile image data, and JPEG or AVIF associated images
 
@@ -39,6 +39,7 @@ The Iris Slide encoder reads a DICOM whole-slide image and writes it as an Iris 
 - **Layers**: each lower layer derived by a 2x Mitchell-Netravali reduction in fixed-point arithmetic, the same bytes on every CPU, down to the first that fits one tile; a layer step of any power of two from 2 between written layers (default 2)
 - **Deterministic and bounded**: the same source and options give a byte-identical file; memory held at once stays within a budget (half of physical memory by default), and while the operating system reports memory pressure the encoder holds less, down to the least the slide needs
 - **Identity**: from DICOM only the pixel spacing, magnification, ICC profile and, for a Z-stack, the focal-plane spacing (DistanceBetweenFocalPlanes, written as MICRONS_PLANE) are carried; the caller's I2S attributes are the slide's only attributes
+- **The slide's model and codebook**: the encoder trains a small model on the slide's own tiles, fits a codebook of corrections to what the model leaves, and writes both into the slide's CIPHER block, so a viewer brings lower-quality tiles back toward the source. The model is Iris Slide's reference model by default, or any model the caller trains with any library. Stored as AV1 with its cipher, a slide is about 55 to 70 % smaller than the same slide as JPEG quality 90 and draws at that quality (see [The Slide's Model and Codebook](#the-slides-model-and-codebook) and the full reference, [docs/slide_model.md](docs/slide_model.md))
 
 ## How the codec sits on the Iris File Extension
 
@@ -47,19 +48,40 @@ The [Iris File Extension](https://github.com/Aptix-Bio/Iris-File-Extension) owns
 ```mermaid
 flowchart LR
     subgraph codec["Iris Slide"]
-        src["source: DICOM (JPEG, JPEG 2000, HTJ2K)"] --> enc["Encoder: a task per tile, bicubic layers, JPEG tiles"]
+        src["source: DICOM (JPEG, JPEG 2000, HTJ2K)"] --> enc["Encoder: a task per tile, bicubic layers, JPEG or AV1 tiles, the slide's model and codebook"]
         slide["Slide: decode tiles and images"]
     end
     subgraph ife["Iris File Extension"]
         builder["Builder: claim + fill, frames, header"]
         parser["Parser: mapping, validation, spans"]
     end
-    enc -- "append_tile / append_image / place the structure" --> builder
+    enc -- "append_tile / append_image / place the structure / append the cipher" --> builder
     builder --> file[(".iris file")]
     file --> parser -- "tile() / image()" --> slide
 ```
 
 The Builder writes each block where the head is when it is asked, so the encoder chooses the layout: blocks that never change first, those an edit replaces last — tiles, tile table, metadata, ICC profile, associated images, attributes. A slide is written to a scratch file in the system temp directory and moved into place once it is complete, so a failed encode leaves nothing at the destination.
+
+# The Slide's Model and Codebook
+
+> **Full reference: [docs/slide_model.md](docs/slide_model.md)** — what a slide carries, how an encode builds it, the model contract, the reference model, the codebook, bringing your own model, validation in ONNX Runtime, and every option.
+
+An Iris slide can carry, beside its tiles, a small model and a codebook of corrections that a viewer adds to each decoded tile, so a slide stored at a lower quality draws close to its source again. Both live in the slide's **CIPHER** block ([Iris File Extension 1.1](https://github.com/Aptix-Bio/Iris-File-Extension)), and both are optional: any reader draws the tiles as decoded without them.
+
+**Smaller slides.** The cipher lets a slide be stored at a lower quality and still draw at the quality of JPEG quality 90. Stored as AV1 with its cipher, a slide is about 55 to 70 % smaller than as JPEG quality 90: about 70 % on a slide from NCI's Imaging Data Commons (49.3 MB against 157.9 MB) and 55 % summed over 16 test slides. The figure in [the reference model](docs/slide_model.md#the-reference-model) shows quality against stored size.
+
+**One encode writes all of it, by default.** The encoder chooses tissue tiles, trains the model on them, fits the codebook to what the model leaves, picks and codes each finest-layer tile's corrections as it compresses the tile, and lays the cipher down before the tile table that points at it, so the slide is sealed once. On the test slide at AV1 quality 80 this adds about 1 MB to a 49 MB slide and raises two held-out windows from 35.16 and 35.03 dB to 35.76 and 35.57 dB after the GPU's ASTC 4 × 4 encode.
+
+**The reference model** is Iris Slide's default: a small model trained by Iris Slide's own C++, which gives the same model on every CPU platform ([details](docs/slide_model.md#the-reference-model)).
+
+![The reference model](docs/reference_model.svg)
+
+**Bring your own model.** The format carries any ONNX model that meets its contract, so any architecture, trained with any library, can replace the reference model. Give the encoder a trainer: it is handed the samples and a completion, which it calls once, `Result` first, from any thread, as an Asio asynchronous operation calls its completion handler ([the API and its rules](docs/slide_model.md#bring-your-own-model)). With `--validate on` the encoder runs the model through ONNX Runtime before embedding it ([validation](docs/slide_model.md#validation-in-onnx-runtime)). A model trained elsewhere joins a slide already written through `append_cipher` ([adding a cipher](docs/slide_model.md#adding-a-cipher-to-a-slide-already-written)).
+
+```shell
+./IrisSlideEncoder -s slide.dcm -o ./output/ -e av1 -q 80                    # the reference model and codebook
+./IrisSlideEncoder -s slide.dcm -o ./output/ --model none                  # no cipher
+```
 
 # Installation
 
@@ -97,6 +119,7 @@ The build system provides several configurable options to customize your build:
 | `IRIS_BUILD_ENCODER` | `ON` | Build the encoder executable for converting WSI files |
 | `IRIS_BUILD_PYTHON` | `OFF` | Build Python bindings |
 | `IRIS_SYSTEM_DEPENDENCIES` | `OFF` | Find the dependencies installed on the system instead of through vcpkg |
+| `IRIS_SLIDE_VALIDATION` | `OFF` | Link ONNX Runtime so the encoder can run a trained model through it before embedding it (`--validate on`; [validation](docs/slide_model.md#validation-in-onnx-runtime)) |
 
 ## Python
 [![Conda Version](https://img.shields.io/conda/vn/conda-forge/iris-slide.svg?style=for-the-badge&logo=anaconda)](https://anaconda.org/conda-forge/iris-slide) 
@@ -158,6 +181,13 @@ const irisSlide = await createModule();
 - `--layer-step`: the scale between written layers, a power of two from 2 (default 2)
 - `--memory-budget`: GiB held at once at most (default: half of physical memory); under the system's memory pressure the encoder holds less
 - `-c, --concurrency`: worker threads (default: every core)
+- `--model`: the slide's model, trained on its own tiles and written in its CIPHER block: `reference` (the default) or `none`
+- `--codebook`: the codebook's entries, added after the model; `0` for the model alone (default 16)
+- `--lambda`: the codebook's rate weight, a cell's entry costing its squared error plus λ times its bits (default 30)
+- `--samples`: the tissue tiles the model trains on, a quarter held out (default 64)
+- `--validate`: `on` to run the trained model through ONNX Runtime before it is embedded (default `off`; needs a build with `IRIS_SLIDE_VALIDATION=ON`)
+
+The cipher's options are described in full in [docs/slide_model.md](docs/slide_model.md#options).
 
 **Python:**
 ```python
@@ -238,6 +268,27 @@ const url = 'https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg.iris';
   const info = slide.getSlideInfo();
 })();
 ```
+## Adding a Cipher to a Slide
+
+`append_cipher` (`IrisSlideCipherAppend.hpp`) appends an ONNX model, and optionally a codebook and each tile's indices, to a slide already written, in place; copy the slide first to keep it unchanged ([details](docs/slide_model.md#adding-a-cipher-to-a-slide-already-written)).
+
+**C++:**
+```cpp
+#include <Iris/IrisSlideCipherAppend.hpp>
+
+IrisSlide::CipherAppendInfo appended;   // where the cipher went: its offset, its size, the tiles with streams
+Iris::Result result = IrisSlide::append_cipher({.slide = "copy.iris", .layers = {.start = 3, .number = 1},
+    .model = {.contract = Iris::File::constants::ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS,
+              .serialized = Iris::Wrap_weak_buffer_fom_data(onnx.data(), onnx.size())}}, appended);
+```
+
+**Python:**
+```python
+from Iris import Slide
+info = Slide.append_cipher('copy.iris', layer_start=3, layer_count=1, model=onnx_bytes,
+                           model_contract=Slide.ModelContract.MODEL_CONTRACT_RGB_CORRECTIONS)
+```
+
 For complete examples and advanced usage, see the [full documentation](https://github.com/Aptix-Bio/Iris-Headers) and [API reference](https://github.com/Aptix-Bio/Iris-Headers/blob/main/include/IrisSlideCore.hpp).
 
 # Detailed API Documentation
@@ -473,7 +524,7 @@ written = Encoder.encode_slide_file(
 )                           # an option left out takes the encoder's default (every core for concurrency)
 ```
 
-**Parameters:** `source`, `outdir` (default: the source's folder), `encoding` (`'jpeg'`, the default, or `'av1'`), `quality`, `subsampling` (left out, the encoding's default: `'422'` for JPEG, `'420'` for AV1, its only chroma), `effort` (AV1 only: `0`, the fastest and the default, to `6`, the slowest and usually the smallest), `layer_step`, `memory_budget` (bytes; 0 is half of physical memory, held lower while the system reports memory pressure), `concurrency` (at least 1; left out, every core), `i2s_attributes` (the slide's Iris Interoperability Specification attributes as key and value text, written as its `METADATA_I2S` attributes; a key that is not ASCII or a value that is not UTF-8 is refused naming it), `i2s_version` (the I2S version, `major << 8 | minor`, so I2S 0.1 is 1; required with `i2s_attributes`), `show_progress`. The lower-level calls are `create_encoder`, `dispatch_encoder`, `encoder_progress` and `interrupt_encoder`.
+**Parameters:** `source`, `outdir` (default: the source's folder), `encoding` (`'jpeg'`, the default, or `'av1'`), `quality`, `subsampling` (left out, the encoding's default: `'422'` for JPEG, `'420'` for AV1, its only chroma), `effort` (AV1 only: `0`, the fastest and the default, to `6`, the slowest and usually the smallest), `layer_step`, `memory_budget` (bytes; 0 is half of physical memory, held lower while the system reports memory pressure), `concurrency` (at least 1; left out, every core), `i2s_attributes` (the slide's Iris Interoperability Specification attributes as key and value text, written as its `METADATA_I2S` attributes; a key that is not ASCII or a value that is not UTF-8 is refused naming it), `i2s_version` (the I2S version, `major << 8 | minor`, so I2S 0.1 is 1; required with `i2s_attributes`), `model` (`'reference'`, the default, or `'none'`), `codebook_entries` (16; 0 for the model alone), `codebook_lambda` (30), `samples` (64), `validate` (run the trained model through ONNX Runtime first; needs a build with `IRIS_SLIDE_VALIDATION=ON`), `show_progress`. A trainer of the caller's own is C++'s for now ([why](docs/slide_model.md#options)). The lower-level calls are `create_encoder`, `dispatch_encoder`, `encoder_progress` and `interrupt_encoder`.
 
 ## JavaScript Detailed Examples
 

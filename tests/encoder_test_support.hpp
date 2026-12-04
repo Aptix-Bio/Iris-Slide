@@ -8,7 +8,9 @@
 #include <cmath>
 #include <filesystem>
 #include <random>
+#include <span>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 
@@ -43,16 +45,28 @@ inline double psnr_db(double squared_error, double samples)
     return squared_error == 0 ? IDENTICAL_DB : 10.0 * std::log10(PEAK * PEAK * samples / squared_error);
 }
 
+/// FNV-1a's 64-bit offset basis and prime (Fowler, Noll and Vo), a test's fingerprint of pinned bytes.
+constexpr std::uint64_t FNV1A_OFFSET_BASIS = 0xCBF29CE484222325ULL;
+constexpr std::uint64_t FNV1A_PRIME        = 0x100000001B3ULL;
+
+/// FNV-1a of @p bytes, continuing from @p hash, so a run of spans hashes as their concatenation.
+inline std::uint64_t fnv1a(std::span<const std::uint8_t> bytes, std::uint64_t hash = FNV1A_OFFSET_BASIS)
+{
+    for (const std::uint8_t byte : bytes) hash = (hash ^ byte) * FNV1A_PRIME;
+    return hash;
+}
+
 /// How often a test reads an encoder's progress.
 constexpr auto POLL = std::chrono::milliseconds(20);
 
-/// A folder of its own under the temporary directory, removed with everything in it when the
-/// test leaves, a failed REQUIRE included.
+/// A folder of its own under the temporary directory, named for @p kind, removed with everything in it
+/// when the test leaves, a failed REQUIRE included.
 struct ScratchFolder {
     std::filesystem::path path;
-    ScratchFolder()
+    explicit ScratchFolder(std::string_view kind = "encoder")
     {
-        path = std::filesystem::temp_directory_path() / ("IrisSlideTest_encoder_" + std::to_string(std::random_device{}()));
+        path = std::filesystem::temp_directory_path() /
+               ("IrisSlideTest_" + std::string(kind) + "_" + std::to_string(std::random_device{}()));
         std::filesystem::create_directories(path);
     }
     ScratchFolder(const ScratchFolder&) = delete;

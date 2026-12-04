@@ -1,14 +1,13 @@
 # VcpkgCaching_2 (FirstPartyPorts_2.7; RTM Build_01): Iris-File-Extension at a commit, verified by
-# the archive's SHA-512, in place of FetchContent at the tip of a branch. The commit is the head of
-# Aptix-Bio/Iris-File-Extension#19 (a failure's place an Iris::Location, ResultLocation_12.7), the
-# paired branch's commit until it merges, then main's merge (development/PIPELINE.md, rule 4). It
-# carries IFE main's merge of its pull request 17 (tile encodings 4 and 5 undefined, the 1.1
-# TILE_TABLE of 46 bytes without MIP_LEVELS), for which the decode goldens were regenerated.
+# the archive's SHA-512, in place of FetchContent at the tip of a branch. The commit is main's merge of
+# Aptix-Bio/Iris-File-Extension#21 (the 1.1 codec cipher, its entries array, read by the Parser's
+# cipher_entry and written by append_cipher, which returns a Result), as the paired
+# pull request's pin moves at its merge (development/PIPELINE.md, rule 4).
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO Aptix-Bio/Iris-File-Extension
-    REF 6b9a23f80479632538810751eff910ff065ddf56
-    SHA512 82911661f402e3ffa59e5a4284916132d78d03b262402a45a4f3eb53d643e04c5811af0d9e72765a8e76f475909afdc3257b2ceb057c7468d06c26b545ea704f
+    REF 287886f29d6149d3b71481e99c7541981c939bda
+    SHA512 df4ba78f650945af16fdc26ba9ddbd6736741ea2a9926ca0221110466b9bf787b7116d4504b12163b1dd7f09cb33c92046e1e840ee73949102e78a118ed0f4ec
     HEAD_REF main
 )
 # IFE generates its block layer from spec/*.json at configure (generator/, standard library only).

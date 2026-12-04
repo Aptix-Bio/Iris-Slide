@@ -29,6 +29,7 @@
 #include "IrisSlideGeometry.hpp"
 #include "IrisSlideAv1Decode.hpp"
 #include "IrisSlideContext.hpp"
+#include "IrisSlideCipher.hpp"
 #include "IrisSlide.hpp"
 
 #include <cstdint>

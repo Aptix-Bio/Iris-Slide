@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 440" width="1040" height="440" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
+  <title id="title">Iris-Slide's reference model</title>
+  <desc id="desc">A decoded 256 x 256 RGB tile is regrouped into 64 x 64 cells of 48 channels, passed through a 3 x 3 convolution to 32 channels with ReLU, then a 1 x 1 convolution back to 48 channels; the corrections, and the codebook entry each cell's VQ index names, are added to the decoded tile and clamped.</desc>
+  <style>@media (prefers-color-scheme: dark){[fill="#ffffff"]{fill:#0d1117}[stroke="#ffffff"]{stroke:#0d1117}[fill="#24292f"]{fill:#e6edf3}[stroke="#24292f"]{stroke:#e6edf3}[fill="#57606a"]{fill:#9198a1}[stroke="#57606a"]{stroke:#9198a1}[fill="#eef1f5"]{fill:#4a525c}[stroke="#eef1f5"]{stroke:#4a525c}[fill="#dde3ea"]{fill:#3d444d}[stroke="#dde3ea"]{stroke:#3d444d}[fill="#c9d1db"]{fill:#30363d}[stroke="#c9d1db"]{stroke:#30363d}[fill="#dbeafe"]{fill:#2a4a75}[stroke="#dbeafe"]{stroke:#2a4a75}[fill="#c3dafe"]{fill:#22406a}[stroke="#c3dafe"]{stroke:#22406a}[fill="#9ec5fe"]{fill:#1a3358}[stroke="#9ec5fe"]{stroke:#1a3358}[fill="#d3f9d8"]{fill:#2b5c35}[stroke="#d3f9d8"]{stroke:#2b5c35}[fill="#b2f2bb"]{fill:#244f2d}[stroke="#b2f2bb"]{stroke:#244f2d}[fill="#8ce99a"]{fill:#1d4225}[stroke="#8ce99a"]{stroke:#1d4225}[fill="#f3d9fa"]{fill:#5a2f66}[stroke="#f3d9fa"]{stroke:#5a2f66}[fill="#eebefa"]{fill:#4e285a}[stroke="#eebefa"]{stroke:#4e285a}[fill="#e599f7"]{fill:#42204d}[stroke="#e599f7"]{stroke:#42204d}[fill="#ae3ec9"]{fill:#d07be3}[stroke="#ae3ec9"]{stroke:#d07be3}[fill="#ffe8cc"]{fill:#6b4420}[stroke="#ffe8cc"]{stroke:#6b4420}[fill="#ffd8a8"]{fill:#5e3b1b}[stroke="#ffd8a8"]{stroke:#5e3b1b}[fill="#ffc078"]{fill:#513216}[stroke="#ffc078"]{stroke:#513216}[fill="#d9480f"]{fill:#f0883e}[stroke="#d9480f"]{stroke:#f0883e}}</style>
+  <rect x="0" y="0" width="1040" height="440" rx="12" fill="#ffffff"/>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#57606a"/>
+    </marker>
+  </defs>
+
+  <text x="520" y="32" font-size="15" text-anchor="middle" fill="#24292f" font-weight="700">The reference model: 8,112 trained parameters; a cell sees 12 × 12 pixels, trained on its 8 × 8 patch</text>
+
+  <!-- A: decoded tile, 256 x 256 x 3 -->
+  <g stroke="#57606a" stroke-width="1.2" stroke-linejoin="round">
+    <polygon points="40,120 110,71 116,71 46,120" fill="#eef1f5"/>
+    <polygon points="46,120 116,71 116,251 46,300" fill="#c9d1db"/>
+    <rect x="40" y="120" width="6" height="180" fill="#dde3ea"/>
+  </g>
+  <text x="70" y="330" font-size="13" text-anchor="middle" fill="#24292f" font-weight="600">Decoded tile</text>
+  <text x="70" y="347" font-size="12" text-anchor="middle" fill="#57606a">256 × 256 × 3</text>
+  <text x="70" y="363" font-size="12" text-anchor="middle" fill="#57606a">value / 255</text>
+
+  <!-- space to depth -->
+  <line x1="132" y1="210" x2="196" y2="210" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="164" y="196" font-size="11" text-anchor="middle" fill="#57606a">4 × 4 cells</text>
+
+  <!-- B: cells, 64 x 64 x 48 -->
+  <g stroke="#57606a" stroke-width="1.2" stroke-linejoin="round">
+    <polygon points="206,175 241,150 281,150 246,175" fill="#dbeafe"/>
+    <polygon points="246,175 281,150 281,220 246,245" fill="#9ec5fe"/>
+    <rect x="206" y="175" width="40" height="70" fill="#c3dafe"/>
+  </g>
+  <rect x="226" y="196" width="12" height="12" fill="#f59f00" fill-opacity="0.55" stroke="#d9480f" stroke-width="1"/>
+  <text x="244" y="275" font-size="13" text-anchor="middle" fill="#24292f" font-weight="600">Cells</text>
+  <text x="244" y="292" font-size="12" text-anchor="middle" fill="#57606a">64 × 64 × 48</text>
+  <text x="244" y="308" font-size="12" text-anchor="middle" fill="#57606a">16 pixels × RGB a cell</text>
+
+  <!-- conv 3x3 + ReLU -->
+  <line x1="238" y1="202" x2="420" y2="202" stroke="#d9480f" stroke-width="1" stroke-dasharray="3 3"/>
+  <line x1="296" y1="214" x2="412" y2="214" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="354" y="234" font-size="11" text-anchor="middle" fill="#24292f" font-weight="600">Conv 3 × 3</text>
+  <text x="354" y="249" font-size="11" text-anchor="middle" fill="#57606a">48 → 32, pad 1, ReLU</text>
+
+  <!-- C: hidden, 64 x 64 x 32 -->
+  <g stroke="#57606a" stroke-width="1.2" stroke-linejoin="round">
+    <polygon points="422,175 457,150 485,150 450,175" fill="#ffe8cc"/>
+    <polygon points="450,175 485,150 485,220 450,245" fill="#ffc078"/>
+    <rect x="422" y="175" width="28" height="70" fill="#ffd8a8"/>
+  </g>
+  <text x="452" y="275" font-size="13" text-anchor="middle" fill="#24292f" font-weight="600">Hidden</text>
+  <text x="452" y="292" font-size="12" text-anchor="middle" fill="#57606a">64 × 64 × 32</text>
+
+  <!-- conv 1x1 -->
+  <line x1="500" y1="214" x2="584" y2="214" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="542" y="234" font-size="11" text-anchor="middle" fill="#24292f" font-weight="600">Conv 1 × 1</text>
+  <text x="542" y="249" font-size="11" text-anchor="middle" fill="#57606a">32 → 48</text>
+
+  <!-- D: corrections, 64 x 64 x 48 -->
+  <g stroke="#57606a" stroke-width="1.2" stroke-linejoin="round">
+    <polygon points="594,175 629,150 669,150 634,175" fill="#d3f9d8"/>
+    <polygon points="634,175 669,150 669,220 634,245" fill="#8ce99a"/>
+    <rect x="594" y="175" width="40" height="70" fill="#b2f2bb"/>
+  </g>
+  <text x="632" y="275" font-size="13" text-anchor="middle" fill="#24292f" font-weight="600">Corrections</text>
+  <text x="632" y="292" font-size="12" text-anchor="middle" fill="#57606a">64 × 64 × 48</text>
+  <text x="632" y="308" font-size="12" text-anchor="middle" fill="#57606a">the ONNX graph's output</text>
+
+  <!-- codebook entry, a cell's VQ index -->
+  <g stroke="#57606a" stroke-width="1.2" stroke-linejoin="round">
+    <polygon points="594,74 619,56 659,56 634,74" fill="#f3d9fa"/>
+    <polygon points="634,74 659,56 659,106 634,124" fill="#e599f7"/>
+    <rect x="594" y="74" width="40" height="50" fill="#eebefa"/>
+  </g>
+  <text x="440" y="78" font-size="13" text-anchor="end" fill="#24292f" font-weight="600">Codebook entry</text>
+  <text x="440" y="95" font-size="12" text-anchor="end" fill="#57606a">48 values a cell, named by its VQ index,</text>
+  <text x="440" y="111" font-size="12" text-anchor="end" fill="#57606a">rANS-coded in the slide's CIPHER block</text>
+  <line x1="446" y1="92" x2="586" y2="92" stroke="#ae3ec9" stroke-width="1" stroke-dasharray="2 3"/>
+
+  <!-- the sum -->
+  <circle cx="760" cy="214" r="17" fill="#ffffff" stroke="#57606a" stroke-width="1.5"/>
+  <text x="760" y="221" font-size="22" text-anchor="middle" fill="#24292f">+</text>
+  <line x1="684" y1="214" x2="740" y2="214" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <path d="M664,100 C720,110 760,140 760,194" fill="none" stroke="#ae3ec9" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+  <path d="M70,372 C70,415 760,415 760,234" fill="none" stroke="#57606a" stroke-width="1.2" stroke-dasharray="2 4" marker-end="url(#arrow)"/>
+  <text x="420" y="428" font-size="11" text-anchor="middle" fill="#57606a">the decoded tile itself, value / 255</text>
+
+  <!-- clamp -->
+  <line x1="778" y1="214" x2="858" y2="214" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="818" y="200" font-size="11" text-anchor="middle" fill="#57606a">clamp 0..1</text>
+
+  <!-- E: corrected tile -->
+  <g stroke="#57606a" stroke-width="1.2" stroke-linejoin="round">
+    <polygon points="868,120 938,71 944,71 874,120" fill="#eef1f5"/>
+    <polygon points="874,120 944,71 944,251 874,300" fill="#c9d1db"/>
+    <rect x="868" y="120" width="6" height="180" fill="#dde3ea"/>
+  </g>
+  <text x="905" y="330" font-size="13" text-anchor="middle" fill="#24292f" font-weight="600">Corrected tile</text>
+  <text x="905" y="347" font-size="12" text-anchor="middle" fill="#57606a">256 × 256 × 3</text>
+  <text x="905" y="363" font-size="12" text-anchor="middle" fill="#57606a">then ASTC or BC7 on the GPU</text>
+</svg>

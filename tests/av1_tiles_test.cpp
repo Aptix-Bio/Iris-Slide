@@ -27,6 +27,11 @@
 #include "IrisFileExtension.hpp"
 #include "dav1d_support.hpp"
 #include "encoder_test_support.hpp"
+#include "IrisSlideEncoderCipher.hpp"
+
+/// EncoderTakesNetwork_32.5: an encode trains the slide's model by default; the cases here are not
+/// about it.
+static const IrisSlide::EncoderCipher NO_CIPHER {.model = IrisSlide::EncoderModel::MODEL_NONE};
 
 using Catch::Matchers::ContainsSubstring;
 using encoder_test::ScratchFolder;
@@ -183,7 +188,7 @@ Iris::Result encode_stack(const ScratchFolder& folder, std::uint32_t planes, Iri
     desc.subsampling = IrisSlide::default_subsampling(encoding);
     desc.effort = effort;
     IrisSlide::Encoder encoder;
-    const auto created = IrisSlide::create_encoder(desc, std::make_unique<StackSource>(size, planes), encoder, probe);
+    const auto created = IrisSlide::create_encoder(desc, NO_CIPHER, std::make_unique<StackSource>(size, planes), encoder, probe);
     if (created.failed()) return created;
     REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
     progress = wait_for(encoder);
