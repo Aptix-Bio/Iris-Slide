@@ -11,11 +11,13 @@
 #include "IrisSlideCipherAppend.hpp"
 #include "IrisSlideIndexFile.hpp"
 #include "IrisSlideRans.hpp"
+#include "IrisSlideNetwork.hpp"   // Network::OUTPUTS, the contract's cell
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
+#include <concepts>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -28,6 +30,7 @@
 #include "IrisBuffer.hpp"
 #include "IrisCore.hpp"
 #include "IrisMemory.hpp"
+#include "IFE_Primitives.hpp"   // versioned_root, the root handle at the slide's own version
 
 namespace IrisSlide {
 namespace {
@@ -40,8 +43,8 @@ using HeaderBlock  = blocks::FILE_HEADER;
 using SummaryBlock = blocks::FILE_SUMMARY;
 using TableBlock   = blocks::TILE_TABLE;
 
-/// IFE 1.1, the first version with the codec cipher and a FILE_SUMMARY's CIPHER_RUN pair, as major << 16 | minor.
-constexpr std::uint32_t FIRST_CIPHER_VERSION = 0x00010001u;
+/// The first IFE version with the codec cipher's entries, as IFE generates it (major << 16 | minor).
+constexpr std::uint32_t FIRST_CIPHER_VERSION = blocks::CIPHER_ENTRIES::since;
 using Cipher::CELL_SIDE;   ///< the side of a cell the contract's corrections and a codebook entry cover
 /// Room past the run's own bytes for the blocks' headers, the stream offsets and each stream's
 /// framing: a reservation, so only the pages written cost anything.
@@ -52,6 +55,7 @@ constexpr std::size_t   FRAMING_A_TILE = 64;
 struct SlideFields {
     std::uint64_t file_size   = 0;
     std::uint32_t version     = 0;   // major << 16 | minor
+    std::uint16_t major       = 0, minor = 0;
     std::uint32_t revision    = 0;
     File::Offset  tile_table  = File::constants::NULL_OFFSET;
     File::Offset  summary     = File::constants::NULL_OFFSET;
@@ -70,22 +74,26 @@ File::Parser parsed(const std::filesystem::path& path, const File::Abstraction::
     return parser;
 }
 
-SlideFields fields_of(const File::BYTE* base)
+/// The fields an append changes, read through IFE's generated readers (D1), which know the version
+/// each field arrived in: a 1.0 slide reads no FILE_SUMMARY and no CIPHER_RUN pair. @p base is the
+/// mapping of a slide whose structure IFE validated, @p size its bytes.
+SlideFields fields_of(const File::BYTE* base, std::size_t size)
 {
-    SlideFields fields {
-        .file_size  = File::load<std::uint64_t>(base + HeaderBlock::offset::FILE_SIZE),
-        .version    = std::uint32_t{File::load<std::uint16_t>(base + HeaderBlock::offset::EXTENSION_MAJOR)} << 16 |
-                      File::load<std::uint16_t>(base + HeaderBlock::offset::EXTENSION_MINOR),
-        .revision   = File::load<std::uint32_t>(base + HeaderBlock::offset::FILE_REVISION),
-        .tile_table = File::load<std::uint64_t>(base + HeaderBlock::offset::TILE_TABLE_OFFSET),
+    const HeaderBlock header = File::versioned_root(base, size);
+    const TableBlock table = header.tile_table_offset();
+    const SummaryBlock summary = header.summary_offset();   // empty in a slide without one, every 1.0 slide among them
+    return {
+        .file_size  = header.file_size(),
+        .version    = header.__version,
+        .major      = header.extension_major(),
+        .minor      = header.extension_minor(),
+        .revision   = header.file_revision(),
+        .tile_table = table.__offset,
+        .summary    = summary.__offset,
+        .cipher     = table.cipher_offset().__offset,
+        .run_offset = summary.cipher_run_offset().__offset,
+        .run_size   = summary.cipher_run_size().value_or(0),
     };
-    if (fields.version < FIRST_CIPHER_VERSION) return fields;
-    fields.summary = File::load<std::uint64_t>(base + HeaderBlock::offset::SUMMARY_OFFSET);
-    fields.cipher  = File::load<std::uint64_t>(base + fields.tile_table + TableBlock::offset::CIPHER_OFFSET);
-    if (fields.summary == File::constants::NULL_OFFSET) return fields;
-    fields.run_offset = File::load<std::uint64_t>(base + fields.summary + SummaryBlock::offset::CIPHER_RUN_OFFSET);
-    fields.run_size   = File::load<std::uint64_t>(base + fields.summary + SummaryBlock::offset::CIPHER_RUN_SIZE);
-    return fields;
 }
 
 /// A stored codebook value's width for @p dtype; 0 for a type IFE does not define.
@@ -105,42 +113,43 @@ std::span<const File::BYTE> bytes_of(const Iris::Buffer& buffer) noexcept
     return {static_cast<const File::BYTE*>(buffer->data()), buffer->size()};
 }
 
-template <typename T>
+/// @p value stored at @p offset of @p file, little-endian through IFE's store (D1).
+template <std::unsigned_integral T>
 void write_at(std::fstream& file, std::uint64_t offset, T value)
 {
-    File::BYTE bytes[sizeof(T)];
-    File::store<T>(bytes, value);
+    std::array<File::BYTE, sizeof(T)> bytes {};
+    File::store<T>(bytes.data(), value);
     file.seekp(static_cast<std::streamoff>(offset));
-    file.write(reinterpret_cast<const char*>(bytes), sizeof(T));
+    file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
 }
 
 /// The slide's header, FILE_SUMMARY's CIPHER_RUN pair and the tile table's CIPHER_OFFSET put back as
-/// they were, and its appended bytes cut off, unless released: a failed append leaves the slide as it
-/// found it. Runs after the mapping is closed, which Windows needs before the file is resized.
-struct Rollback {
-    std::filesystem::path path;
-    SlideFields fields;
-    bool kept = false;
-    ~Rollback()
-    {
-        if (kept) return;
-        try {
-            std::fstream slide(path, std::ios::in | std::ios::out | std::ios::binary);
-            write_at<std::uint64_t>(slide, fields.tile_table + TableBlock::offset::CIPHER_OFFSET, fields.cipher);
-            if (fields.summary != File::constants::NULL_OFFSET) {
-                write_at<std::uint64_t>(slide, fields.summary + SummaryBlock::offset::CIPHER_RUN_OFFSET, fields.run_offset);
-                write_at<std::uint64_t>(slide, fields.summary + SummaryBlock::offset::CIPHER_RUN_SIZE, fields.run_size);
-            }
-            write_at<std::uint64_t>(slide, HeaderBlock::offset::FILE_SIZE, fields.file_size);
-            write_at<std::uint32_t>(slide, HeaderBlock::offset::FILE_REVISION, fields.revision);
-            slide.close();
-            std::error_code ignored;
-            std::filesystem::resize_file(path, fields.file_size, ignored);
-        } catch (...) {
-            // Nothing more can be done in a destructor; the append's own exception names the failure.
+/// @p fields recorded them, and its appended bytes cut off, so a failed append leaves the slide as it
+/// found it. Called after the mapping is closed, which Windows needs before the file is resized.
+/// Returns why the slide could not be put back, naming the path and the step, or an empty string.
+std::string put_back(const std::filesystem::path& path, const SlideFields& fields) noexcept
+{
+    try {
+        std::fstream slide(path, std::ios::in | std::ios::out | std::ios::binary);
+        if (!slide) return path.string() + " could not be opened to put back its header";
+        write_at<std::uint64_t>(slide, fields.tile_table + TableBlock::offset::CIPHER_OFFSET, fields.cipher);
+        if (fields.summary != File::constants::NULL_OFFSET) {
+            write_at<std::uint64_t>(slide, fields.summary + SummaryBlock::offset::CIPHER_RUN_OFFSET, fields.run_offset);
+            write_at<std::uint64_t>(slide, fields.summary + SummaryBlock::offset::CIPHER_RUN_SIZE, fields.run_size);
         }
+        write_at<std::uint64_t>(slide, HeaderBlock::offset::FILE_SIZE, fields.file_size);
+        write_at<std::uint32_t>(slide, HeaderBlock::offset::FILE_REVISION, fields.revision);
+        slide.close();
+        if (slide.fail()) return path.string() + "'s header could not be written back";
+        std::error_code resized;
+        std::filesystem::resize_file(path, fields.file_size, resized);
+        if (resized)
+            return path.string() + " could not be cut back to " + std::to_string(fields.file_size) + " bytes: " + resized.message();
+        return {};
+    } catch (const std::exception& error) {
+        return path.string() + " could not be put back: " + error.what();
     }
-};
+}
 
 /// Each tile's stream coded: its lanes' runs in `lanes`, over bytes `scratch` holds.
 struct CodedTiles {
@@ -202,11 +211,11 @@ void check_desc(const CipherAppendDesc& desc)
         refuse(desc, "codebook role " + std::to_string(static_cast<unsigned>(book.role)) + " names no role IFE defines");
     const std::size_t width = value_bytes(book.dtype);
     if (width == 0) refuse(desc, "codebook type " + std::to_string(static_cast<unsigned>(book.dtype)) + "; int8 or fp16");
-    if (book.entries < RANS_SYMBOLS_MIN || book.entries > (std::size_t{1} << RANS_PRECISION_MAX))
+    if (book.entries < RANS_SYMBOLS_MIN || book.entries > RANS_SYMBOLS_MAX)
         refuse(desc, "a codebook of " + std::to_string(book.entries) + " entries; " + std::to_string(RANS_SYMBOLS_MIN) + " to " +
-                     std::to_string(std::size_t{1} << RANS_PRECISION_MAX));
+                     std::to_string(RANS_SYMBOLS_MAX));
     if (book.values == 0) refuse(desc, "a codebook of 0 values an entry");
-    if (!std::isfinite(book.scale) || book.scale <= 0.f) refuse(desc, "codebook scale " + std::to_string(book.scale) + "; finite and above 0");
+    if (!std::isfinite(book.multiplier) || book.multiplier <= 0.f) refuse(desc, "codebook multiplier " + std::to_string(book.multiplier) + "; finite and above 0");
     const auto stored = bytes_of(book.stored);
     const std::size_t entry_bytes = std::size_t{book.values} * width;
     if (stored.size() != std::size_t{book.entries} * entry_bytes)
@@ -247,7 +256,7 @@ void check_against(const CipherAppendDesc& desc, const File::Abstraction::File& 
         refuse(desc, "indices for " + std::to_string(desc.tile_indices.size()) + " tiles; its layers have " + std::to_string(tiles));
     const std::uint32_t length = file.tileTable.tileLength;
     if (length % CELL_SIDE != 0) refuse(desc, "a tile length of " + std::to_string(length) + ", which 4 x 4 cells do not divide");
-    const std::size_t cells = std::size_t{length / CELL_SIDE} * (length / CELL_SIDE);
+    const std::size_t cells = Network::cells_of(length);
     for (std::size_t tile = 0; tile < desc.tile_indices.size(); ++tile) {
         const auto indices = desc.tile_indices[tile];
         if (indices.empty()) continue;
@@ -269,62 +278,11 @@ static_assert(std::is_same_v<RansSymbol, std::uint16_t>, "a public index is a co
     throw std::invalid_argument("the index file's " + what);
 }
 
-template <class T> T load_le(std::span<const std::uint8_t> bytes, std::size_t at) noexcept
+/// The cipher written into the slide's mapping and the slide read back as a reader finds it: the
+/// part of an append that changes the slide. Fills @p info.
+void write_and_read_back(const CipherAppendDesc& desc, const SlideFields& fields, const File::CipherEntryInfo& entry,
+                         std::size_t capacity, CipherAppendInfo& info)
 {
-    std::array<std::uint8_t, sizeof(T)> raw {};
-    std::memcpy(raw.data(), bytes.data() + at, raw.size());
-    if constexpr (std::endian::native == std::endian::big) std::reverse(raw.begin(), raw.end());
-    return std::bit_cast<T>(raw);
-}
-/// The append, throwing std::invalid_argument for what it refuses before writing and
-/// std::runtime_error, after putting the slide back, for what fails after.
-CipherAppendInfo append(const CipherAppendDesc& desc)
-{
-    check_desc(desc);
-    SlideFields fields;
-    {
-        // The mapping is released at the end of this scope, before the slide is written.
-        const File::Abstraction::File* file = nullptr;
-        const File::Parser parser = parsed(desc.slide, file);
-        fields = fields_of(parser.data());
-        if (fields.version < FIRST_CIPHER_VERSION)
-            refuse(desc, "the slide is IFE " + std::to_string(fields.version >> 16) + "." + std::to_string(fields.version & 0xFFFFu) +
-                         ", before the codec cipher of 1.1");
-        if (fields.cipher != File::constants::NULL_OFFSET)
-            refuse(desc, "the slide already carries a cipher, at offset " + std::to_string(fields.cipher) + "; a slide has one");
-        if (fields.file_size != parser.size())
-            refuse(desc, "the slide records " + std::to_string(fields.file_size) + " bytes in FILE_SIZE and holds " +
-                         std::to_string(parser.size()));
-        check_against(desc, *file);
-    }
-
-    const bool has_codebook = desc.codebook.role != CodebookRoles::CODEBOOK_ROLE_UNDEFINED;
-    CodedTiles streams = has_codebook && desc.tile_lanes.empty() ? coded(desc) : CodedTiles {};
-    if (has_codebook && !desc.tile_lanes.empty()) {   // coded by the caller as it went
-        streams.precision = desc.precision;
-        streams.frequencies.assign(desc.frequencies.begin(), desc.frequencies.end());
-        streams.tiles.assign(desc.tile_lanes.begin(), desc.tile_lanes.end());
-        for (const auto& tile : desc.tile_lanes) {
-            if (tile.empty()) continue;
-            ++streams.stored;
-            for (const auto& lane : tile) streams.bytes += lane.size();
-        }
-    }
-    const auto model = bytes_of(desc.model.serialized);
-    const auto stored = bytes_of(desc.codebook.stored);
-    const File::CipherCodebookInfo book {
-        .k = desc.codebook.entries, .d = desc.codebook.values, .role = desc.codebook.role, .dtype = desc.codebook.dtype,
-        .scale = desc.codebook.scale, .values = stored, .precision = streams.precision, .frequencies = streams.frequencies,
-        .tiles = streams.tiles};
-    const File::CipherEntryInfo entry {
-        .firstLayer = static_cast<std::uint16_t>(desc.layers.start),
-        .lastLayer  = static_cast<std::uint16_t>(desc.layers.start + desc.layers.number - 1),
-        .contract   = desc.model.contract, .model = model, .codebook = has_codebook ? &book : nullptr};
-    const std::size_t capacity = static_cast<std::size_t>(fields.file_size) + model.size() + stored.size() + streams.bytes +
-                                 streams.tiles.size() * FRAMING_A_TILE + streams.frequencies.size() * 2 + CAPACITY_SLACK;
-
-    CipherAppendInfo info {.stored_tiles = streams.stored, .precision = streams.precision};
-    Rollback rollback {.path = desc.slide, .fields = fields};
     {
         Iris::Memory memory;
         const Iris::Result mapped = Iris::create_memory({.capacity = capacity, .filepath = desc.slide}, memory);
@@ -353,15 +311,71 @@ CipherAppendInfo append(const CipherAppendDesc& desc)
         info.run_size = placed.runSize;
         info.total = placed.total;
     }
-
     // The slide as a reader finds it: valid, the entry where it was written.
     const File::Abstraction::File* file = nullptr;
     const File::Parser parser = parsed(desc.slide, file);
     std::optional<File::CipherEntryView> view;
     throw_if_failed(parser.cipher_entry(desc.layers.start, view));   // IFE's failure as IFE returned it (D12)
-    if (!view || !view->model || view->model->bytes.size() != model.size() || has_codebook != view->codebook.has_value())
+    const bool has_codebook = entry.codebook != nullptr;
+    if (!view || !view->model || view->model->bytes.size() != entry.model.size() || has_codebook != view->codebook.has_value())
         throw std::runtime_error(desc.slide.string() + " does not read back the cipher written");
-    rollback.kept = true;
+}
+/// The append, throwing std::invalid_argument for what it refuses before writing and
+/// std::runtime_error, after putting the slide back, for what fails after.
+CipherAppendInfo append(const CipherAppendDesc& desc)
+{
+    check_desc(desc);
+    SlideFields fields;
+    {
+        // The mapping is released at the end of this scope, before the slide is written.
+        const File::Abstraction::File* file = nullptr;
+        const File::Parser parser = parsed(desc.slide, file);
+        fields = fields_of(parser.data(), parser.size());
+        if (fields.version < FIRST_CIPHER_VERSION)
+            refuse(desc, "the slide is IFE " + std::to_string(fields.major) + "." + std::to_string(fields.minor) +
+                         ", before the codec cipher of 1.1");
+        if (fields.cipher != File::constants::NULL_OFFSET)
+            refuse(desc, "the slide already carries a cipher, at offset " + std::to_string(fields.cipher) + "; a slide has one");
+        if (fields.file_size != parser.size())
+            refuse(desc, "the slide records " + std::to_string(fields.file_size) + " bytes in FILE_SIZE and holds " +
+                         std::to_string(parser.size()));
+        check_against(desc, *file);
+    }
+
+    const bool has_codebook = desc.codebook.role != CodebookRoles::CODEBOOK_ROLE_UNDEFINED;
+    CodedTiles streams = has_codebook && desc.tile_lanes.empty() ? coded(desc) : CodedTiles {};
+    if (has_codebook && !desc.tile_lanes.empty()) {   // coded by the caller as it went
+        streams.precision = desc.precision;
+        streams.frequencies.assign(desc.frequencies.begin(), desc.frequencies.end());
+        streams.tiles.assign(desc.tile_lanes.begin(), desc.tile_lanes.end());
+        for (const auto& tile : desc.tile_lanes) {
+            if (tile.empty()) continue;
+            ++streams.stored;
+            for (const auto& lane : tile) streams.bytes += lane.size();
+        }
+    }
+    const auto model = bytes_of(desc.model.serialized);
+    const auto stored = bytes_of(desc.codebook.stored);
+    const File::CipherCodebookInfo book {
+        .k = desc.codebook.entries, .d = desc.codebook.values, .role = desc.codebook.role, .dtype = desc.codebook.dtype,
+        .multiplier = desc.codebook.multiplier, .values = stored, .precision = streams.precision, .frequencies = streams.frequencies,
+        .tiles = streams.tiles};
+    const File::CipherEntryInfo entry {
+        .firstLayer = static_cast<std::uint16_t>(desc.layers.start),
+        .lastLayer  = static_cast<std::uint16_t>(desc.layers.start + desc.layers.number - 1),
+        .contract   = desc.model.contract, .model = model, .codebook = has_codebook ? &book : nullptr};
+    const std::size_t capacity = static_cast<std::size_t>(fields.file_size) + model.size() + stored.size() + streams.bytes +
+                                 streams.tiles.size() * FRAMING_A_TILE + streams.frequencies.size() * 2 + CAPACITY_SLACK;
+
+    CipherAppendInfo info {.stored_tiles = streams.stored, .precision = streams.precision};
+    try {
+        write_and_read_back(desc, fields, entry, capacity, info);
+    } catch (const std::exception& error) {
+        // The slide put back as it was found; one that could not be is named beside the failure.
+        const std::string unrestored = put_back(desc.slide, fields);
+        if (!unrestored.empty()) throw std::runtime_error(std::string(error.what()) + "; and " + unrestored);
+        throw;
+    }
     return info;
 }
 }  // namespace
@@ -381,12 +395,21 @@ Result append_cipher(const CipherAppendDesc& desc, CipherAppendInfo& info) noexc
     }
 }
 
+namespace {
+/// Each field's byte offset in an index file's header, every field little-endian (IrisSlideIndexFile.hpp).
+struct IndexHeaderAt {
+    static constexpr std::size_t VERSION = 4, LAYER = 6, ENTRIES = 8, VALUES = 12, DTYPE = 14, MULTIPLIER = 16, TILES = 20,
+                                 CELLS = 24, END = 28;
+};
+}  // namespace
+
 IndexFile read_index_file(const std::filesystem::path& path, const File::Abstraction::File& file)
 {
+    using At = IndexHeaderAt;
     constexpr std::array<std::uint8_t, 4> MAGIC {'I', 'R', 'V', 'Q'};
     constexpr std::uint16_t VERSION = 2;
-    constexpr std::size_t   HEADER_BYTES = 28;   // MAGIC to CELLS
-    constexpr std::uint16_t CONTRACT_VALUES = 48;   // RGB of a 4 x 4 cell, MODEL_CONTRACT_RGB_CORRECTIONS
+    constexpr std::size_t   HEADER_BYTES = At::END;   // MAGIC to CELLS
+    constexpr std::uint16_t CONTRACT_VALUES = Network::OUTPUTS;   // RGB of a cell, MODEL_CONTRACT_RGB_CORRECTIONS
 
     std::ifstream stream(path, std::ios::binary);
     if (!stream) throw std::invalid_argument(path.string() + " could not be read");
@@ -395,17 +418,19 @@ IndexFile read_index_file(const std::filesystem::path& path, const File::Abstrac
     if (all.size() < HEADER_BYTES)
         refuse_index("header: a file of " + std::to_string(all.size()) + " bytes; " + std::to_string(HEADER_BYTES) + " at least");
     if (!std::equal(MAGIC.begin(), MAGIC.end(), all.begin())) refuse_index("magic; IRVQ");
-    if (const auto version = load_le<std::uint16_t>(all, 4); version != VERSION)
-        refuse_index("version " + std::to_string(version) + "; " + std::to_string(VERSION));
+    const auto version = File::load<std::uint16_t>(all.data() + At::VERSION);
+    if (version != VERSION) refuse_index("version " + std::to_string(version) + "; " + std::to_string(VERSION));
     IndexFile out;
-    out.layer = load_le<std::uint16_t>(all, 6);
-    out.entries = load_le<std::uint32_t>(all, 8);
-    out.values = load_le<std::uint16_t>(all, 12);
-    const auto dtype_stored = load_le<std::uint16_t>(all, 14);
-    out.scale = load_le<float>(all, 16);
-    const std::uint32_t tiles = load_le<std::uint32_t>(all, 20);
-    const std::uint32_t cells = load_le<std::uint32_t>(all, 24);
-    out.dtype = dtype_stored > 0xFFU ? CodebookDtypes::CODEBOOK_DTYPE_UNDEFINED : CodebookDtypes(dtype_stored);
+    out.layer = File::load<std::uint16_t>(all.data() + At::LAYER);
+    out.entries = File::load<std::uint32_t>(all.data() + At::ENTRIES);
+    out.values = File::load<std::uint16_t>(all.data() + At::VALUES);
+    const auto dtype_stored = File::load<std::uint16_t>(all.data() + At::DTYPE);
+    out.multiplier = File::load<float>(all.data() + At::MULTIPLIER);
+    const std::uint32_t tiles = File::load<std::uint32_t>(all.data() + At::TILES);
+    const std::uint32_t cells = File::load<std::uint32_t>(all.data() + At::CELLS);
+    using DtypeValue = std::underlying_type_t<CodebookDtypes>;
+    const bool is_dtype_width = dtype_stored <= std::numeric_limits<DtypeValue>::max();
+    out.dtype = is_dtype_width ? CodebookDtypes(dtype_stored) : CodebookDtypes::CODEBOOK_DTYPE_UNDEFINED;
     const std::size_t width = value_bytes(out.dtype);
     if (width == 0) refuse_index("codebook type " + std::to_string(dtype_stored) + "; 1 (int8) or 2 (fp16)");
 
@@ -414,14 +439,14 @@ IndexFile read_index_file(const std::filesystem::path& path, const File::Abstrac
     const std::uint64_t layer_tiles = std::uint64_t{layers[out.layer].xTiles} * layers[out.layer].yTiles;
     if (tiles != layer_tiles)
         refuse_index("count of " + std::to_string(tiles) + " tiles; layer " + std::to_string(out.layer) + " has " + std::to_string(layer_tiles));
-    const std::uint32_t side = file.tileTable.tileLength / CELL_SIDE;
-    if (cells != side * side)
+    const std::uint32_t tile_cells = Network::cells_of(file.tileTable.tileLength);
+    if (cells != tile_cells)
         refuse_index("count of " + std::to_string(cells) + " cells a tile; a tile of " + std::to_string(file.tileTable.tileLength) +
-                     " pixels has " + std::to_string(side * side));
+                     " pixels has " + std::to_string(tile_cells));
     if (out.entries == 0) refuse_index("codebook of 0 entries");
     if (out.values != CONTRACT_VALUES)
         refuse_index("codebook of " + std::to_string(out.values) + " values an entry; " + std::to_string(CONTRACT_VALUES));
-    if (!std::isfinite(out.scale) || out.scale <= 0.f) refuse_index("scale " + std::to_string(out.scale) + "; finite and above 0");
+    if (!std::isfinite(out.multiplier) || out.multiplier <= 0.f) refuse_index("multiplier " + std::to_string(out.multiplier) + "; finite and above 0");
 
     const std::size_t entry_bytes = std::size_t{out.values} * width;
     const std::size_t codebook_bytes = std::size_t{out.entries} * entry_bytes;
@@ -439,7 +464,7 @@ IndexFile read_index_file(const std::filesystem::path& path, const File::Abstrac
     const std::size_t tile_bytes = std::size_t{cells} * sizeof(std::uint16_t);
     out.tiles.resize(tiles);
     for (std::uint32_t tile = 0; tile < tiles; ++tile) {
-        const auto offset = load_le<std::uint64_t>(all, table_at + std::size_t{tile} * sizeof(std::uint64_t));
+        const auto offset = File::load<std::uint64_t>(all.data() + table_at + std::size_t{tile} * sizeof(std::uint64_t));
         if (offset == 0) continue;
         if (offset < indices_at || offset > all.size() || all.size() - offset < tile_bytes)
             refuse_index("tile " + std::to_string(tile) + " at byte " + std::to_string(offset) + ", outside bytes " +
@@ -448,7 +473,7 @@ IndexFile read_index_file(const std::filesystem::path& path, const File::Abstrac
         auto& indices = out.tiles[tile];
         indices.resize(cells);
         for (std::uint32_t cell = 0; cell < cells; ++cell) {
-            const auto index = load_le<std::uint16_t>(all, std::size_t(offset) + std::size_t{cell} * sizeof(std::uint16_t));
+            const auto index = File::load<std::uint16_t>(all.data() + std::size_t(offset) + std::size_t{cell} * sizeof(std::uint16_t));
             if (index >= out.entries)
                 refuse_index("tile " + std::to_string(tile) + "'s cell " + std::to_string(cell) + ", which holds index " +
                              std::to_string(index) + " of a codebook of " + std::to_string(out.entries));

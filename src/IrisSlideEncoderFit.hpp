@@ -66,13 +66,14 @@ struct CipherCodebook {
 };
 
 /// The codebook of @p entries at @p lambda fitted to the residual @p model leaves on @p train: for each
-/// cell, the source less the network's corrected cell, clamped to 0..255. Throws naming the failure of
-/// the model's inference or the fit.
+/// cell, the source less the network's corrected cell, clamped to 0..255, on @p threads threads (the
+/// encode's concurrency). Throws naming the failure of the model's inference or the fit.
 CipherCodebook fit_cipher_codebook (const NetworkModel& model, std::span<const NetworkSample> train, std::uint32_t tile_length,
-                                    std::uint32_t entries, double lambda);
+                                    std::uint32_t entries, double lambda, std::uint32_t threads);
 
-/// One tile's coded indices: its lanes' runs over `bytes`; no lanes for a tile whose cells all take
-/// entry 0, whose stream is then omitted. `indices` holds each cell's entry, cells row-major, for the
+/// One tile's coded indices: its lanes' runs over `bytes`, which holds them and nothing more, since a
+/// tile is kept until the slide is sealed; no lanes for a tile whose cells all take entry 0, whose
+/// stream is then omitted. `indices` holds each cell's entry, cells row-major, for the
 /// encode's scores (EncoderQualityLog_32.15), and is released once the tile is scored.
 struct CodedTile {
     std::vector<std::uint8_t>                 bytes;
@@ -81,8 +82,9 @@ struct CodedTile {
 };
 
 /// Picks each cell's entry for one finest-layer tile and codes the indices: the tile as decoded
-/// (@p decoded) corrected by @p model, against the source (@p source), each RGB8 @p tile_length a side.
-CodedTile code_tile (const CipherCodebook& codebook, const NetworkModel& model, std::span<const std::uint8_t> decoded,
+/// (@p decoded) corrected by @p corrections (the model's, corrections_of), against the source
+/// (@p source), each RGB8 @p tile_length a side.
+CodedTile code_tile (const CipherCodebook& codebook, std::span<const float> corrections, std::span<const std::uint8_t> decoded,
                      std::span<const std::uint8_t> source, std::uint32_t tile_length, double lambda, std::uint8_t lanes);
 
 /// @p model's corrections of @p decoded (RGB8, @p tile_length a side): one a value, in 0..1. Throws

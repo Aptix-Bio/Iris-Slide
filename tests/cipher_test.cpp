@@ -16,6 +16,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -26,12 +27,14 @@
 #include "IrisSlideIndexFile.hpp"
 #include "IrisSlideCore.hpp"
 #include "IrisSlideTiles.hpp"
+#include "encoder_test_support.hpp"
 
 using Catch::Matchers::ContainsSubstring;
 using Iris::File::constants::CipherStreams;
 using Iris::File::constants::CodebookDtypes;
 using Iris::File::constants::CodebookRoles;
 using Iris::File::constants::ModelContracts;
+using encoder_test::fnv1a;
 
 namespace {
 
@@ -40,24 +43,18 @@ constexpr std::uint32_t ACROSS = 2;
 constexpr std::uint32_t CELLS = (LENGTH / 4) * (LENGTH / 4);
 constexpr std::uint32_t ENTRIES = 3;
 constexpr std::uint16_t VALUES = 48;
-constexpr float SCALE = 0.5F;
+constexpr float MULTIPLIER = 0.5F;
 
 /// A folder of its own, removed with everything in it when the test leaves.
-struct Folder {
-    std::filesystem::path path = std::filesystem::temp_directory_path() /
-                                 ("IrisSlideTest_cipher_" + std::to_string(std::random_device{}()));
-    Folder() { std::filesystem::create_directories(path); }
-    Folder(const Folder&) = delete;
-    Folder& operator=(const Folder&) = delete;
-    ~Folder() { std::error_code ignored; std::filesystem::remove_all(path, ignored); }
-};
+/// Each tile's stored stream: an empty JPEG, its start and end markers alone.
+constexpr std::array<Iris::File::BYTE, 4> TILE_STREAM {0xFF, 0xD8, 0xFF, 0xD9};
 
 /// A slide of one layer, two tiles across, each a few stored bytes: nothing here decodes a tile.
 std::filesystem::path write_slide(const std::filesystem::path& folder)
 {
     using namespace Iris::File::Serialization;
     const std::filesystem::path path = folder / "tiles.iris";
-    const std::array<Iris::File::BYTE, 4> stream{0xFF, 0xD8, 0xFF, 0xD9};
+    const auto& stream = TILE_STREAM;
     auto builder = Iris::File::Builder::create({.filepath = path});
     builder.set_tile_table({.encoding = Iris::TILE_ENCODING_JPEG, .format = Iris::FORMAT_R8G8B8A8,
                             .extent = {.width = ACROSS * LENGTH, .height = LENGTH, .layers = {{.xTiles = ACROSS, .yTiles = 1}}},
@@ -114,7 +111,7 @@ struct Cipher {
                 .model = {.contract = ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS,
                           .serialized = Iris::Wrap_weak_buffer_fom_data(MODEL.data(), MODEL.size())},
                 .codebook = {.role = CodebookRoles::CODEBOOK_ROLE_ADDED_AFTER_MODEL, .entries = ENTRIES, .values = VALUES,
-                             .dtype = CodebookDtypes::CODEBOOK_INT8, .scale = SCALE,
+                             .dtype = CodebookDtypes::CODEBOOK_INT8, .multiplier = MULTIPLIER,
                              .stored = Iris::Wrap_weak_buffer_fom_data(codebook.data(), codebook.size())},
                 .tile_indices = tiles};
     }
@@ -150,26 +147,25 @@ std::span<const std::uint8_t> bytes_of(const Iris::Buffer& buffer)
 }
 
 /// FNV-1a 64 of @p bytes.
-std::uint64_t fnv1a(std::span<const std::uint8_t> bytes)
-{
-    std::uint64_t hash = 0xCBF29CE484222325ULL;
-    for (const std::uint8_t byte : bytes) hash = (hash ^ byte) * 0x100000001B3ULL;
-    return hash;
-}
-
-/// A little-endian writer for the version-2 index file.
+/// A little-endian writer for the version-2 index file, through IFE's store, as the reader loads it;
+/// a signed integer is stored as its unsigned type's bytes.
 struct Bytes {
     std::vector<std::uint8_t> data;
-    template <class T> void put(T value)
+    template <class T>
+        requires std::is_arithmetic_v<T>
+    void put(T value)
     {
-        auto raw = std::bit_cast<std::array<std::uint8_t, sizeof(T)>>(value);
-        if constexpr (std::endian::native == std::endian::big) std::reverse(raw.begin(), raw.end());
-        data.insert(data.end(), raw.begin(), raw.end());
+        data.resize(data.size() + sizeof(T));
+        set(data.size() - sizeof(T), value);
     }
-    template <class T> void set(std::size_t at, T value)
+    template <class T>
+        requires std::is_arithmetic_v<T>
+    void set(std::size_t at, T value)
     {
-        const auto raw = std::bit_cast<std::array<std::uint8_t, sizeof(T)>>(value);
-        std::memcpy(data.data() + at, raw.data(), raw.size());
+        if constexpr (std::is_integral_v<T> && std::is_signed_v<T>)
+            Iris::File::store(data.data() + at, static_cast<std::make_unsigned_t<T>>(value));
+        else
+            Iris::File::store(data.data() + at, value);
     }
 };
 
@@ -187,7 +183,7 @@ Bytes index_file()
     bytes.put<std::uint32_t>(ENTRIES);
     bytes.put<std::uint16_t>(VALUES);
     bytes.put<std::uint16_t>(1);         // DTYPE: int8
-    bytes.put<float>(SCALE);
+    bytes.put<float>(MULTIPLIER);
     bytes.put<std::uint32_t>(ACROSS);    // TILES
     bytes.put<std::uint32_t>(CELLS);
     for (std::uint32_t entry = 0; entry < ENTRIES; ++entry)
@@ -209,7 +205,7 @@ void write_file(const std::filesystem::path& path, std::span<const std::uint8_t>
 
 TEST_CASE("A cipher appended in place reads back through get_cipher and read_tile_indices", "[Api_08][Encode_18]")
 {
-    Folder folder;
+    const encoder_test::ScratchFolder folder("cipher");
     const auto path = write_slide(folder.path);
     const auto before = file_bytes(path);
     const Cipher cipher;
@@ -231,7 +227,7 @@ TEST_CASE("A cipher appended in place reads back through get_cipher and read_til
     CHECK(info.codebook.values == VALUES);
     CHECK(info.codebook.role == CodebookRoles::CODEBOOK_ROLE_ADDED_AFTER_MODEL);
     CHECK(info.codebook.dtype == CodebookDtypes::CODEBOOK_INT8);
-    CHECK(info.codebook.scale == SCALE);
+    CHECK(info.codebook.multiplier == MULTIPLIER);
     CHECK(std::ranges::equal(bytes_of(info.codebook.stored), cipher.codebook));
     CHECK(info.tile_streams == CipherStreams::CIPHER_STREAM_VQ_INDICES);
 
@@ -246,13 +242,72 @@ TEST_CASE("A cipher appended in place reads back through get_cipher and read_til
     CHECK(std::ranges::all_of(indices, [](std::uint16_t index) { return index == 0; }));
 }
 
+TEST_CASE("A slide whose cipher cannot be read opens, refuses its cipher with IFE's failure, and hands out its tiles", "[Api_08]")
+{
+    const encoder_test::ScratchFolder folder("cipher");
+    const auto path = write_slide(folder.path);
+    const Cipher cipher;
+    const IrisSlide::CipherAppendInfo appended = appended_to(cipher.desc(path));
+    {   // CIPHER, the run's first block, names itself as its entries: a block of another kind, which IFE's reader refuses
+        std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
+        std::array<Iris::File::BYTE, sizeof(std::uint64_t)> slot {};
+        Iris::File::store<std::uint64_t>(slot.data(), appended.at);
+        file.seekp(static_cast<std::streamoff>(appended.at + Iris::File::blocks::CIPHER::offset::ENTRIES_OFFSET));
+        file.write(reinterpret_cast<const char*>(slot.data()), static_cast<std::streamsize>(slot.size()));
+        REQUIRE(file.good());
+    }
+    const auto slide = open(path);
+
+    IrisSlide::CipherGetInfo info;
+    const Iris::Result got = IrisSlide::get_cipher({.slide = slide, .layer = 0}, info);
+    CHECK(got.failed());
+    CHECK(got.domain == Iris::Domain::IRIS_FILE_EXTENSION);   // IFE's failure as IFE returned it (D12)
+    std::vector<std::uint16_t> indices(CELLS, 9);
+    IrisSlide::TileIndicesInfo read;
+    const Iris::Result indexed = IrisSlide::read_tile_indices({.slide = slide, .layer = 0, .tile = 0}, indices, read);
+    CHECK(indexed.failed());
+    CHECK(indexed.message == got.message);   // the one refusal the open recorded
+    CHECK(std::ranges::all_of(indices, [](std::uint16_t index) { return index == 9; }));   // written only on success
+
+    IrisSlide::TileGetInfo tile;
+    const Iris::Result stored = IrisSlide::get_tile({.slide = slide, .layer = 0, .tile = 0}, tile);
+    INFO(stored.message);
+    CHECK(stored.succeeded());
+    CHECK(tile.bytes == TILE_STREAM.size());
+}
+
+TEST_CASE("An fp16 codebook with a multiplier other than 1 is refused by IFE's Builder, its failure as IFE returned it, the slide as it was",
+          "[Encode_18]")
+{
+    // The specification's rule of MULTIPLIER against DTYPE is IFE's to check; Iris-Slide passes its refusal
+    // on as IFE returned it (ARCHITECTURE D12), and the append leaves the slide as it found it.
+    const encoder_test::ScratchFolder folder("cipher");
+    const auto path = write_slide(folder.path);
+    const auto before = file_bytes(path);
+    const Cipher cipher;
+    IrisSlide::CipherAppendDesc desc = cipher.desc(path);
+    const std::vector<std::uint8_t> halves(std::size_t{ENTRIES} * VALUES * sizeof(std::uint16_t), 0);   // every entry zero, entry 0 among them
+    constexpr float NOT_ONE = 2.F;
+    desc.codebook.dtype = CodebookDtypes::CODEBOOK_FP16;
+    desc.codebook.multiplier = NOT_ONE;
+    desc.codebook.stored = Iris::Wrap_weak_buffer_fom_data(halves.data(), halves.size());
+    IrisSlide::CipherAppendInfo info {.at = 7};
+    const Iris::Result refused = IrisSlide::append_cipher(desc, info);
+    INFO(refused.message);
+    CHECK(refused.domain == Iris::Domain::IRIS_FILE_EXTENSION);
+    CHECK(refused.code_as<Iris::File::FileError>() == Iris::File::FileError::CONFORMANCE);
+    CHECK_THAT(refused.message, ContainsSubstring("MULTIPLIER"));
+    CHECK(info.at == 7);   // written only on success
+    CHECK(file_bytes(path) == before);
+}
+
 TEST_CASE("The appended run is the same bytes on every platform", "[Encode_18]")
 {
     // The table from the counts, the rANS coder and IFE's framing are integer arithmetic alone, so a
     // Windows, Linux or wasm32 build writes the bytes a macOS build does, and reads them the same way.
     // The length and hash were taken from the first macOS arm64 run (Apple clang 21, 2026-12-02); every
     // other cell has to reproduce them.
-    Folder folder;
+    const encoder_test::ScratchFolder folder("cipher");
     const auto path = write_slide(folder.path);
     const Cipher cipher;
     const IrisSlide::CipherAppendInfo appended = appended_to(cipher.desc(path));
@@ -265,7 +320,7 @@ TEST_CASE("The appended run is the same bytes on every platform", "[Encode_18]")
 
 TEST_CASE("A slide with no cipher is a value: every field empty, and every tile's indices zero", "[Api_08]")
 {
-    Folder folder;
+    const encoder_test::ScratchFolder folder("cipher");
     const auto slide = open(write_slide(folder.path));
     IrisSlide::CipherGetInfo info;
     REQUIRE(IrisSlide::get_cipher({.slide = slide, .layer = 0}, info).succeeded());
@@ -286,7 +341,7 @@ TEST_CASE("A slide with no cipher is a value: every field empty, and every tile'
 
 TEST_CASE("A model appended alone is handed back alone", "[Api_08][Encode_18]")
 {
-    Folder folder;
+    const encoder_test::ScratchFolder folder("cipher");
     const auto path = write_slide(folder.path);
     const Cipher cipher;
     IrisSlide::CipherAppendDesc desc = cipher.desc(path);
@@ -310,11 +365,11 @@ TEST_CASE("A model appended alone is handed back alone", "[Api_08][Encode_18]")
 
 TEST_CASE("An append is refused before anything is written, naming the field, and leaves the slide as it was", "[Encode_18]")
 {
-    Folder folder;
+    const encoder_test::ScratchFolder folder("cipher");
     const auto path = write_slide(folder.path);
     const auto before = file_bytes(path);
     IrisSlide::CipherAppendInfo untouched {.at = 7};
-    const auto refused = [&](const IrisSlide::CipherAppendDesc& desc, const std::string& names) {
+    const auto refused = [&path, &before, &untouched](const IrisSlide::CipherAppendDesc& desc, const std::string& names) {
         const Iris::Result got = IrisSlide::append_cipher(desc, untouched);
         CHECK(got.failed());
         CHECK_THAT(got.message, ContainsSubstring(names));
@@ -360,7 +415,7 @@ TEST_CASE("An append is refused before anything is written, naming the field, an
 
 TEST_CASE("A tile's indices are refused into a span too short, naming both sizes", "[Api_08]")
 {
-    Folder folder;
+    const encoder_test::ScratchFolder folder("cipher");
     const auto path = write_slide(folder.path);
     const Cipher cipher;
     (void)appended_to(cipher.desc(path));
@@ -374,7 +429,7 @@ TEST_CASE("A tile's indices are refused into a span too short, naming both sizes
 
 TEST_CASE("A version-2 index file is read for its slide, and a malformed one refused naming the field", "[Encode_18]")
 {
-    Folder folder;
+    const encoder_test::ScratchFolder folder("cipher");
     const auto path = write_slide(folder.path);
     const auto index_path = folder.path / "tiles.bin";
     Iris::File::Parser parser;
@@ -388,13 +443,13 @@ TEST_CASE("A version-2 index file is read for its slide, and a malformed one ref
     CHECK(read.entries == ENTRIES);
     CHECK(read.values == VALUES);
     CHECK(read.dtype == CodebookDtypes::CODEBOOK_INT8);
-    CHECK(read.scale == SCALE);
+    CHECK(read.multiplier == MULTIPLIER);
     CHECK(read.codebook == codebook_bytes());
     REQUIRE(read.tiles.size() == ACROSS);
     CHECK(read.tiles[0] == tile0_indices());
     CHECK(read.tiles[1].empty());
 
-    const auto refused = [&](const Bytes& bytes, const std::string& names) {
+    const auto refused = [&index_path, &file](const Bytes& bytes, const std::string& names) {
         write_file(index_path, bytes.data);
         try {
             (void)IrisSlide::read_index_file(index_path, *file);

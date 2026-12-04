@@ -145,7 +145,7 @@ class CipherInfo:
         How the codebook's entries are applied
         """
     @property
-    def codebook_scale(self) -> float:
+    def codebook_multiplier(self) -> float:
         """
         A value times this is a correction in 8-bit units
         """
@@ -644,7 +644,7 @@ class TileReadInfo:
         """
         The focal planes the tile carries; 0 for a tile that is not encoded
         """
-def append_cipher(slide: str, layer_start: typing.SupportsInt | typing.SupportsIndex, layer_count: typing.SupportsInt | typing.SupportsIndex, model: bytes, model_contract: ModelContract, codebook_role: CodebookRole = ..., codebook_entries: typing.SupportsInt | typing.SupportsIndex = 0, codebook_values: typing.SupportsInt | typing.SupportsIndex = 0, codebook_dtype: CodebookDtype = ..., codebook_scale: typing.SupportsFloat | typing.SupportsIndex = 0.0, codebook: bytes = b'', tile_indices: collections.abc.Sequence[typing.Annotated[numpy.typing.ArrayLike, numpy.uint16]] = [], lanes: typing.SupportsInt | typing.SupportsIndex = 4) -> CipherAppendInfo:
+def append_cipher(slide: str, layer_start: typing.SupportsInt | typing.SupportsIndex, layer_count: typing.SupportsInt | typing.SupportsIndex, model: bytes, model_contract: ModelContract, codebook_role: CodebookRole = ..., codebook_entries: typing.SupportsInt | typing.SupportsIndex = 0, codebook_values: typing.SupportsInt | typing.SupportsIndex = 0, codebook_dtype: CodebookDtype = ..., codebook_multiplier: typing.SupportsFloat | typing.SupportsIndex = 0.0, codebook: bytes = b'', tile_indices: collections.abc.Sequence[typing.Annotated[numpy.typing.ArrayLike, numpy.uint16]] = [], lanes: typing.SupportsInt | typing.SupportsIndex = 4) -> CipherAppendInfo:
     """
     Append a cipher to the slide at slide, in place: the ONNX model serving layer_count layers from layer_start (layer 0 the lowest resolution), and, with a codebook role, the codebook (codebook_entries entries of codebook_values values of codebook_dtype, as bytes, entry 0 all zero) and each tile of those layers' indices, one uint16 array a tile in tile offsets order, (tile length / 4) squared of them, an empty array omitting the tile's stream; coded in lanes rANS lanes. Copy the slide first to keep it unchanged. Returns where the cipher went (CipherAppendInfo); raises RuntimeError naming what it refuses, the slide left as it was
     """

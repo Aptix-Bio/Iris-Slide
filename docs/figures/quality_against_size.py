@@ -14,6 +14,7 @@ import matplotlib
 
 matplotlib.use("svg")
 import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.axes import Axes  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "quality_against_size.json"
@@ -40,6 +41,13 @@ def themed(svg: str) -> str:
     return svg[:opening] + style + svg[opening:]
 
 
+def name_rungs(axis: Axes, rungs: list[dict[str, float]], bar_psnr: float) -> None:
+    """Each rung's quality and slide size, written beside its point."""
+    for r in rungs:
+        axis.annotate(f"q{r['quality']}, {r['slide_mb']:.1f} MB", (r["slide_mb"], r["psnr_db"] - bar_psnr),
+                      textcoords="offset points", xytext=(7, 6), fontsize=9, color=LIGHT["ink"])
+
+
 def main() -> None:
     data = json.loads(DATA.read_text(encoding="utf-8"))
     bar = data["bar"]
@@ -62,9 +70,7 @@ def main() -> None:
                       linestyle=line, linewidth=2, marker=marker, markersize=8, markerfacecolor=filled, markeredgewidth=1.8,
                       label=f"{name} {suffix}")
             if drawn == "network":   # each rung named once, beside its point with the network
-                for r in rungs:
-                    axis.annotate(f"q{r['quality']}, {r['slide_mb']:.1f} MB", (r["slide_mb"], r["psnr_db"] - bar["psnr_db"]),
-                                  textcoords="offset points", xytext=(7, 6), fontsize=9, color=LIGHT["ink"])
+                name_rungs(axis, rungs, bar["psnr_db"])
     axis.annotate(f"Original: JPEG q90, {reference:.1f} MB", (reference, 0.0), textcoords="offset points", xytext=(8, 6),
                   fontsize=9, fontweight="bold", color=LIGHT["ink"])   # the slide every rung is compared with
     axis.set_xlim(170, 25)   # reversed: smaller slides to the right

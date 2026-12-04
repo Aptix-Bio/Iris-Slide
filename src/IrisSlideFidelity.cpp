@@ -7,6 +7,7 @@
  * The Iris Slide Encoder is licensed under the MIT software license.
  */
 #include "IrisSlideFidelity.hpp"
+#include "IrisSlideGeometry.hpp"   // RGB_BYTES
 
 #include <array>
 #include <cmath>
@@ -17,7 +18,7 @@
 
 namespace IrisSlide::Fidelity {
 namespace {
-constexpr std::size_t CHANNELS = 3;
+constexpr std::size_t CHANNELS = RGB_BYTES;
 /// The five local sums SSIM takes from a window: the means of x and y, of x^2 and y^2, and of xy.
 constexpr std::size_t MOMENTS = 5;
 

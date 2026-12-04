@@ -6,25 +6,30 @@
 #include <array>
 #include "IrisSlidePriv.hpp"
 #include "IrisSlideCipher.hpp"
-#include "IrisSlideNetwork.hpp"
+#include "IrisSlideNetwork.hpp"   // cells_of, the tile's cells
 
 namespace IrisSlide {
 namespace {
 using Cipher::CELL_SIDE;
-static_assert(CELL_SIDE == Network::CELL_SIDE, "the public cell is the network's");
 using Iris::File::constants::CipherStreams;
 
 /// The row of the entropy tables a VQ index stream codes with (IFE spec, Cipher Entropy Tables).
 constexpr std::uint16_t VQ_INDEX_ROW = 0;
 
-/// Row VQ_INDEX_ROW of @p tables, its frequencies read through IFE's lens over the block.
-std::shared_ptr<const RansTable> table_of(const Iris::File::CipherEntryView::EntropyTables& tables)
+/// Row VQ_INDEX_ROW of @p tables into @p table, its frequencies read through IFE's lens over the
+/// block; a row the lens refuses is IFE's failure as IFE returned it (ARCHITECTURE D12).
+Iris::Result table_of(const Iris::File::CipherEntryView::EntropyTables& tables, std::shared_ptr<const RansTable>& table)
 {
-    if (tables.rowCount <= VQ_INDEX_ROW) throw std::runtime_error("entropy tables hold no row 0 for the VQ index streams");
-    std::vector<std::uint16_t> frequencies(tables.symbols(VQ_INDEX_ROW));
-    for (std::uint32_t symbol = 0; symbol < frequencies.size(); ++symbol)
-        frequencies[symbol] = tables.frequency(VQ_INDEX_ROW, symbol);
-    return std::make_shared<const RansTable>(tables.precision, frequencies);
+    std::uint32_t symbols = 0;
+    const Iris::Result counted = tables.symbols(VQ_INDEX_ROW, symbols);
+    if (counted.failed()) return counted;
+    std::vector<std::uint16_t> frequencies(symbols);
+    for (std::uint32_t symbol = 0; symbol < symbols; ++symbol) {
+        const Iris::Result read = tables.frequency(VQ_INDEX_ROW, symbol, frequencies[symbol]);
+        if (read.failed()) return read;
+    }
+    table = std::make_shared<const RansTable>(tables.precision, frequencies);
+    return Iris::Result::success();
 }
 
 /// The cipher of @p slide, through @p cipher; a slide whose cipher could not be read is refused with
@@ -54,9 +59,12 @@ SlideCipher read_slide_cipher(const Iris::File::Parser& parser, const Iris::File
                 throw std::runtime_error("layer " + std::to_string(layer) + "'s VQ index streams have no entropy tables");
             // An entry serving several layers is looked up for each; its table is built once.
             const LayerCipher* below = layer > 0 ? &cipher.layers[layer - 1] : nullptr;
-            here.table = below && below->table && below->entry->firstLayer == here.entry->firstLayer
-                             ? below->table
-                             : table_of(*here.entry->entropyTables);
+            if (below && below->table && below->entry->firstLayer == here.entry->firstLayer) {
+                here.table = below->table;
+                continue;
+            }
+            const Iris::Result built = table_of(*here.entry->entropyTables, here.table);   // IFE's failure as IFE returned it (D12)
+            if (built.failed()) return SlideCipher {.refusal = built};
         }
     } catch (const std::exception& e) {
         cipher = SlideCipher {.refusal = codec_failure(SlideError::SLIDE_INFO_UNREADABLE,
@@ -89,7 +97,7 @@ Result get_cipher(const CipherGetDesc& desc, CipherGetInfo& info) noexcept
                                 .entries = entry.codebook->k,
                                 .values = entry.codebook->d,
                                 .dtype = entry.codebook->dtype,
-                                .scale = entry.codebook->scale,
+                                .multiplier = entry.codebook->multiplier,
                                 .stored = Iris::Wrap_weak_buffer_fom_data(entry.codebook->values.data(),
                                                                           entry.codebook->values.size())};
                 if (entry.streams) got.tile_streams = *entry.streams;
@@ -118,8 +126,7 @@ Result read_tile_indices(const TileReadDesc& desc, std::span<std::uint16_t> indi
             return read;
         if (tile.length % CELL_SIDE != 0)
             return unreadable("a tile length of " + std::to_string(tile.length) + " pixels, which 4 x 4 cells do not divide");
-        const std::uint32_t side = tile.length / CELL_SIDE;
-        const std::uint32_t cells = side * side;
+        const std::uint32_t cells = Network::cells_of(tile.length);
         if (indices.size() < cells)
             return unreadable("a span of " + std::to_string(indices.size()) + " indices; the tile has " + std::to_string(cells) + " cells");
         const std::span<std::uint16_t> out = indices.first(cells);

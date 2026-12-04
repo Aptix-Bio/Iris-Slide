@@ -12,8 +12,6 @@ add_executable(
     ife_read_results_test.cpp
     rans_test.cpp
     cipher_test.cpp
-    network_test.cpp
-    codebook_test.cpp
 )
 set(test_dependencies ${IrisSlideDependencies})
 if (IRIS_BUILD_ENCODER)
@@ -22,7 +20,8 @@ if (IRIS_BUILD_ENCODER)
                    local_slides_test.cpp dicom_series_test.cpp
                    retile_test.cpp reduce_test.cpp encoder_rewrite_test.cpp
                    dicom_frames_test.cpp dicom_source_test.cpp av1_tiles_test.cpp av1_decode_test.cpp tile_read_test.cpp memory_pressure_test.cpp
-                   decode_goldens_test.cpp encoder_cipher_test.cpp fidelity_test.cpp)
+                   decode_goldens_test.cpp encoder_cipher_test.cpp fidelity_test.cpp
+                   network_test.cpp codebook_test.cpp)
     set(test_dependencies ${IrisSlideEncoderDependencies})
 endif()
 iris_slide_compile_settings(IrisSlideTests)

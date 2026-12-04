@@ -112,16 +112,16 @@ struct OnnxModel {
     Iris::Buffer                          serialized = nullptr;
 };
 /// A VQ codebook as the slide stores it: `entries` entries of `values` values each, entry 0 all
-/// zero, every value of type `dtype` and, times `scale`, a correction in 8-bit units, applied as
+/// zero, every value of type `dtype` and, times `multiplier`, a correction in 8-bit units, applied as
 /// `role` says. `stored` holds the entries one after another, weak and read-only, valid while the
 /// slide is open; empty, with the role undefined, for none.
 struct Codebook {
-    Iris::File::constants::CodebookRoles  role    = Iris::File::constants::CodebookRoles::CODEBOOK_ROLE_UNDEFINED;
-    std::uint32_t                         entries = 0;
-    std::uint16_t                         values  = 0;   ///< 48 under MODEL_CONTRACT_RGB_CORRECTIONS
-    Iris::File::constants::CodebookDtypes dtype   = Iris::File::constants::CodebookDtypes::CODEBOOK_DTYPE_UNDEFINED;
-    float                                 scale   = 0.f;
-    Iris::Buffer                          stored  = nullptr;
+    Iris::File::constants::CodebookRoles  role       = Iris::File::constants::CodebookRoles::CODEBOOK_ROLE_UNDEFINED;
+    std::uint32_t                         entries    = 0;
+    std::uint16_t                         values     = 0;   ///< 48 under MODEL_CONTRACT_RGB_CORRECTIONS
+    Iris::File::constants::CodebookDtypes dtype      = Iris::File::constants::CodebookDtypes::CODEBOOK_DTYPE_UNDEFINED;
+    float                                 multiplier = 0.f;
+    Iris::Buffer                          stored     = nullptr;
 };
 } // namespace Cipher
 /// Which layer's cipher to get: the model, codebook and tile streams a slide carries for its tiles

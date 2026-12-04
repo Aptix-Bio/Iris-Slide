@@ -14,8 +14,11 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include "IrisSlideCodebook.hpp"
 #include "IrisSlideNetwork.hpp"
+#include "encoder_test_support.hpp"
 
 namespace C = IrisSlide::Codebook;
+
+using encoder_test::fnv1a;
 
 namespace {
 constexpr std::uint32_t CELLS = 4096;
@@ -36,12 +39,6 @@ std::vector<float> residuals()
     return r;
 }
 
-std::uint64_t fnv1a(std::span<const std::uint8_t> bytes)
-{
-    std::uint64_t hash = 0xCBF29CE484222325ULL;
-    for (const std::uint8_t byte : bytes) hash = (hash ^ byte) * 0x100000001B3ULL;
-    return hash;
-}
 } // namespace
 
 TEST_CASE("The codebook finds the corrections the cells sit around, entry 0 at zero, its table their counts", "[Encode_23]")

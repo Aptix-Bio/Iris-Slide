@@ -5,9 +5,9 @@
  *
  * RTM Encode_18, Api_09
  *
- * The encoder's last step before it seals a slide (ARCHITECTURE D33), public since 2026-12-02 (D43)
- * so a caller outside the encoder adds a cipher to a slide already written: a network trained
- * elsewhere, or a test's cipher on a copy of a slide. The types are get_cipher's
+ * A caller's call for a slide already written, public since 2026-12-02 (D43): a network trained
+ * elsewhere, or a test's cipher on a copy of a slide. The encoder lays its own cipher down with its
+ * Builder before the tile table, and calls none of this (ARCHITECTURE D33, amended 2026-12-03). The types are get_cipher's
  * (IrisSlideTiles.hpp), so what is appended reads back in the same terms. The full reference is
  * docs/slide_network.md.
  */
@@ -76,7 +76,10 @@ struct CipherAppendInfo {
 /// whose entry 0 is not zero; indices without a codebook, for other than the layers' tiles, with other
 /// than a tile's cells or past the codebook; coded tiles beside indices, for other than the layers'
 /// tiles, or with a table that is not one entry's frequency each summing to 2^precision; a slide that
-/// cannot be written or does not read back as written. A failure leaves @p info unchanged. Not safe
+/// cannot be written or does not read back as written. A rule of the specification that IFE's Builder
+/// holds and Iris-Slide does not check first, a MULTIPLIER other than 1.0 under a DTYPE other than
+/// CODEBOOK_INT8 among them, is refused with IFE's own Result (D12), the slide left as it was. A
+/// failure leaves @p info unchanged. Not safe
 /// beside a reader or another writer of the same slide.
 [[nodiscard]] IRIS_EXPORT Iris::Result append_cipher (const CipherAppendDesc& desc, CipherAppendInfo& info) noexcept;
 

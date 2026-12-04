@@ -26,8 +26,11 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include "IrisSlideNetwork.hpp"
+#include "encoder_test_support.hpp"
 
 namespace N = IrisSlide::Network;
+
+using encoder_test::fnv1a;
 
 namespace {
 
@@ -74,12 +77,6 @@ struct Tiles {
 /// A short recipe for the tests: the research's rates and betas, fewer and smaller steps.
 N::Recipe short_recipe() { return {.steps = 200, .batch = 512, .seed = 7}; }
 
-std::uint64_t fnv1a(std::span<const std::uint8_t> bytes)
-{
-    std::uint64_t hash = 0xCBF29CE484222325ULL;
-    for (const std::uint8_t byte : bytes) hash = (hash ^ byte) * 0x100000001B3ULL;
-    return hash;
-}
 std::uint64_t hash_of(const N::Weights& w)
 {
     return fnv1a(std::span(reinterpret_cast<const std::uint8_t*>(&w), sizeof(w)));
@@ -109,31 +106,50 @@ std::vector<double> network_outputs(const N::Weights& w, std::span<const std::ui
     return out;
 }
 
+/// A cell's channels: each of its pixel rows holds CELL_SIDE pixels of CHANNELS values.
+constexpr std::uint32_t CELL_ROW_CHANNELS = N::CELL_SIDE * N::CHANNELS;
+/// The first convolution's offset from its centre cell to its window's first, a cell before it.
+constexpr std::int64_t CONV_REACH = N::CONV_SIDE / 2;
+
+/// Channel @p channel of the cell at (@p row, @p column) of @p decoded, as the graph reads it: the
+/// cell's pixel for that channel / 255, and 0 beyond the tile's @p across cells.
+double cell_input(std::span<const std::uint8_t> decoded, std::uint32_t length, std::int64_t across, std::uint32_t channel,
+                  std::int64_t row, std::int64_t column)
+{
+    if (row < 0 || column < 0 || row >= across || column >= across) return 0.0;
+    const std::uint32_t r = channel / CELL_ROW_CHANNELS, c = (channel / N::CHANNELS) % N::CELL_SIDE, ch = channel % N::CHANNELS;
+    const std::size_t y = static_cast<std::size_t>(row) * N::CELL_SIDE + r, x = static_cast<std::size_t>(column) * N::CELL_SIDE + c;
+    return decoded[(y * length + x) * N::CHANNELS + ch] / double{N::EIGHT_BIT};
+}
+
+/// Hidden unit @p j's first convolution at the cell (@p row, @p column): its bias, then every channel's
+/// CONV_SIDE x CONV_SIDE window, summed in that order.
+double first_layer_sum(const N::ConvGraph& g, std::span<const std::uint8_t> decoded, std::uint32_t length, std::int64_t across,
+                       std::uint32_t j, std::int64_t row, std::int64_t column)
+{
+    constexpr std::int64_t SIDE = N::CONV_SIDE;
+    double sum = g.first_bias[j];
+    for (std::uint32_t channel = 0; channel < N::OUTPUTS; ++channel)
+        for (std::int64_t a = 0; a < SIDE; ++a)
+            for (std::int64_t b = 0; b < SIDE; ++b)
+                sum += double{g.first[((std::size_t{j} * N::OUTPUTS + channel) * N::CONV_SIDE + static_cast<std::size_t>(a)) * N::CONV_SIDE +
+                                      static_cast<std::size_t>(b)]} *
+                       cell_input(decoded, length, across, channel, row + a - CONV_REACH, column + b - CONV_REACH);
+    return sum;
+}
+
 /// The graph's output for each cell of @p decoded: Conv 3 x 3 with zero padding, ReLU, Conv 1 x 1, over
 /// the tile as 48-channel cells of decoded / 255, in double.
 std::vector<double> graph_outputs(const N::ConvGraph& g, std::span<const std::uint8_t> decoded, std::uint32_t length)
 {
     const std::int64_t across = N::cells_across(length);
     const std::uint32_t cells = N::cells_of(length);
-    const auto input = [&](std::uint32_t channel, std::int64_t row, std::int64_t column) -> double {
-        if (row < 0 || column < 0 || row >= across || column >= across) return 0.0;
-        const std::uint32_t r = channel / 12, c = (channel / 3) % 4, ch = channel % 3;
-        const std::size_t y = static_cast<std::size_t>(row) * 4 + r, x = static_cast<std::size_t>(column) * 4 + c;
-        return decoded[(y * length + x) * 3 + ch] / 255.0;
-    };
     std::vector<double> out(std::size_t{cells} * N::OUTPUTS);
     for (std::uint32_t cell = 0; cell < cells; ++cell) {
         const std::int64_t row = cell / across, column = cell % across;
         std::array<double, N::HIDDEN> hidden {};
-        for (std::uint32_t j = 0; j < N::HIDDEN; ++j) {
-            double sum = g.first_bias[j];
-            for (std::uint32_t channel = 0; channel < N::OUTPUTS; ++channel)
-                for (std::int64_t a = 0; a < 3; ++a)
-                    for (std::int64_t b = 0; b < 3; ++b)
-                        sum += double{g.first[((std::size_t{j} * N::OUTPUTS + channel) * 3 + static_cast<std::size_t>(a)) * 3 + static_cast<std::size_t>(b)]} *
-                               input(channel, row + a - 1, column + b - 1);
-            hidden[j] = std::max(sum, 0.0);
-        }
+        for (std::uint32_t j = 0; j < N::HIDDEN; ++j)
+            hidden[j] = std::max(first_layer_sum(g, decoded, length, across, j, row, column), 0.0);
         for (std::uint32_t k = 0; k < N::OUTPUTS; ++k) {
             double sum = g.second_bias[k];
             for (std::uint32_t j = 0; j < N::HIDDEN; ++j) sum += hidden[j] * g.second[std::size_t{k} * N::HIDDEN + j];
@@ -143,6 +159,31 @@ std::vector<double> graph_outputs(const N::ConvGraph& g, std::span<const std::ui
     return out;
 }
 
+/// Channel @p ch of the pixel at (@p y, @p x) of @p tile / 255, and 0 beyond the tile.
+double tile_pixel(std::span<const std::uint8_t> tile, std::int64_t y, std::int64_t x, std::uint32_t ch)
+{
+    if (y < 0 || x < 0 || y >= TILE_SIDE || x >= TILE_SIDE) return 0.0;
+    return tile[(static_cast<std::size_t>(y) * TILE_SIDE + static_cast<std::size_t>(x)) * N::CHANNELS + ch] / double{N::EIGHT_BIT};
+}
+
+/// The features @p f of the cell at (@p row, @p column) of @p tile hold, for channel @p ch, the cell's
+/// mean, and its PATCH_SIDE x PATCH_SIDE patch less that mean, times CELL_FEATURE_SCALE.
+void check_cell_channel(const float* f, std::span<const std::uint8_t> tile, std::int64_t row, std::int64_t column, std::uint32_t ch)
+{
+    constexpr std::int64_t CELL = N::CELL_SIDE, PATCH = N::PATCH_SIDE, MARGIN = N::PATCH_MARGIN;
+    double mean = 0.0;
+    for (std::int64_t r = 0; r < CELL; ++r)
+        for (std::int64_t c = 0; c < CELL; ++c) mean += tile_pixel(tile, row * CELL + r, column * CELL + c, ch);
+    mean /= double{N::CELL_PIXELS};
+    CHECK_THAT(f[N::PATCH_INPUTS + ch], Catch::Matchers::WithinAbs(mean, 1e-6));
+    for (std::int64_t R = 0; R < PATCH; ++R)
+        for (std::int64_t C = 0; C < PATCH; ++C) {
+            const double expected = (tile_pixel(tile, row * CELL - MARGIN + R, column * CELL - MARGIN + C, ch) - mean) *
+                                    double{N::CELL_FEATURE_SCALE};
+            CHECK_THAT(f[(R * PATCH + C) * N::CHANNELS + ch], Catch::Matchers::WithinAbs(expected, 1e-5));
+        }
+}
+
 } // namespace
 
 TEST_CASE("A cell's 203 inputs are its 8 x 8 patch less its mean, times 4, zero beyond the tile; then the mean; then 8 zeros", "[Encode_19]")
@@ -150,26 +191,11 @@ TEST_CASE("A cell's 203 inputs are its 8 x 8 patch less its mean, times 4, zero 
     const auto tile = source_tile(3);
     std::vector<float> features(std::size_t{N::cells_of(TILE_SIDE)} * N::INPUTS);
     N::cell_features(tile, TILE_SIDE, features);
-    const auto pixel = [&](std::int64_t y, std::int64_t x, std::uint32_t ch) -> double {
-        if (y < 0 || x < 0 || y >= TILE_SIDE || x >= TILE_SIDE) return 0.0;
-        return tile[(static_cast<std::size_t>(y) * TILE_SIDE + static_cast<std::size_t>(x)) * 3 + ch] / 255.0;
-    };
     for (const std::uint32_t cell : {0U, 65U, 2080U, N::cells_of(TILE_SIDE) - 1}) {
         const std::int64_t row = cell / N::cells_across(TILE_SIDE), column = cell % N::cells_across(TILE_SIDE);
         const float* f = &features[std::size_t{cell} * N::INPUTS];
-        for (std::uint32_t ch = 0; ch < 3; ++ch) {
-            double mean = 0.0;
-            for (std::int64_t r = 0; r < 4; ++r)
-                for (std::int64_t c = 0; c < 4; ++c) mean += pixel(row * 4 + r, column * 4 + c, ch);
-            mean /= 16.0;
-            CHECK_THAT(f[N::PATCH_INPUTS + ch], Catch::Matchers::WithinAbs(mean, 1e-6));
-            for (std::int64_t R = 0; R < 8; ++R)
-                for (std::int64_t C = 0; C < 8; ++C) {
-                    const double expected = (pixel(row * 4 - 2 + R, column * 4 - 2 + C, ch) - mean) * 4.0;
-                    CHECK_THAT(f[(R * 8 + C) * 3 + ch], Catch::Matchers::WithinAbs(expected, 1e-5));
-                }
-        }
-        for (std::uint32_t at = 0; at < N::POSITION_INPUTS; ++at) CHECK(f[N::PATCH_INPUTS + 3 + at] == 0.0F);
+        for (std::uint32_t ch = 0; ch < N::CHANNELS; ++ch) check_cell_channel(f, tile, row, column, ch);
+        for (std::uint32_t at = 0; at < N::POSITION_INPUTS; ++at) CHECK(f[N::PATCH_INPUTS + N::CHANNELS + at] == 0.0F);
     }
 }
 
@@ -202,7 +228,7 @@ TEST_CASE("The trained network is quantised as it ships: each weight column on t
             float largest = 0.0F;
             for (std::uint32_t row = 0; row < rows; ++row) largest = std::max(largest, std::abs(w[std::size_t{row} * cols + col]));
             if (largest == 0.0F) continue;
-            const float scale = N::from_half(N::to_half(largest / 127.0F));
+            const float scale = Iris::File::half_to_float(Iris::File::float_to_half(largest / 127.0F));
             for (std::uint32_t row = 0; row < rows; ++row) {
                 const float level = w[std::size_t{row} * cols + col] / scale;
                 CHECK(std::abs(level) <= 127.0F + 1e-3F);
@@ -212,8 +238,8 @@ TEST_CASE("The trained network is quantised as it ships: each weight column on t
     };
     check_columns(result.weights.first, N::INPUTS, N::HIDDEN);
     check_columns(result.weights.second, N::HIDDEN, N::OUTPUTS);
-    for (const float b : result.weights.first_bias) CHECK(N::from_half(N::to_half(b)) == b);
-    for (const float b : result.weights.second_bias) CHECK(N::from_half(N::to_half(b)) == b);
+    for (const float b : result.weights.first_bias) CHECK(Iris::File::half_to_float(Iris::File::float_to_half(b)) == b);
+    for (const float b : result.weights.second_bias) CHECK(Iris::File::half_to_float(Iris::File::float_to_half(b)) == b);
 }
 
 TEST_CASE("The folded graph computes the network's corrections on every cell of a tile, at any tile length", "[Encode_20]")
@@ -243,20 +269,6 @@ TEST_CASE("A tile length that 4 x 4 cells do not divide is refused, naming it", 
     CHECK_THROWS_WITH(N::cell_features(tiles.decoded.front(), 0, features), Catch::Matchers::ContainsSubstring("0 pixels"));
 }
 
-TEST_CASE("fp16 rounding is to nearest, ties to even, and the same on every platform", "[Encode_20]")
-{
-    CHECK(N::to_half(1.0F) == 0x3C00);
-    CHECK(N::to_half(-2.0F) == 0xC000);
-    CHECK(N::to_half(65504.0F) == 0x7BFF);
-    CHECK(N::to_half(65520.0F) == 0x7C00);     // past the largest: infinity
-    CHECK(N::to_half(0.1F) == 0x2E66);
-    CHECK(N::to_half(2049.0F) == 0x6800);      // a tie to the even 2048
-    CHECK(N::to_half(2051.0F) == 0x6802);      // a tie to the even 2052
-    CHECK(N::to_half(5.9604645e-8F) == 0x0001);   // the smallest subnormal
-    CHECK(N::to_half(0.0F) == 0x0000);
-    for (std::uint32_t bits = 0; bits < 0x7C00; ++bits) CHECK(N::to_half(N::from_half(static_cast<std::uint16_t>(bits))) == bits);
-}
-
 TEST_CASE("The network is written as ONNX: IR 10, opset 21, Conv, Relu, Conv, fp16 tiles in and corrections out", "[Encode_20]")
 {
     const Tiles tiles(2, 0);
@@ -280,7 +292,7 @@ TEST_CASE("The network is written as ONNX: IR 10, opset 21, Conv, Relu, Conv, fp
 // Opt-in (hidden): the C++ trainer on a real slide's training window against a reference PyTorch
 // run: IRIS_SLIDE_NETWORK_DECODED is the window's decoded RGB (64 tiles in row order, as a viewer
 // draws them before its slot format), IRIS_SLIDE_NETWORK_SOURCE its lossless .npy; the
-// held-out tiles are every fourth, as train_ladder.py holds them out. Writes the ONNX to
+// held-out tiles are every fourth, as the reference run, kept privately, holds them out. Writes the ONNX to
 // IRIS_SLIDE_NETWORK_ONNX_OUT when set.
 TEST_CASE("The C++ trainer on a real slide's training window, against the research's", "[.][Encode_19][network_real]")
 {

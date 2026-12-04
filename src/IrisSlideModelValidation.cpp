@@ -71,7 +71,7 @@ std::vector<Ort::Float16_t> input_of (std::span<const std::uint8_t> decoded, std
 {
     std::vector<Ort::Float16_t> input(decoded.size());
     for (std::size_t at = 0; at < decoded.size(); ++at)
-        input[contract_index(at, length)] = Ort::Float16_t::FromBits(Network::to_half(static_cast<float>(decoded[at]) / 255.0F));
+        input[contract_index(at, length)] = Ort::Float16_t::FromBits(Iris::File::float_to_half(static_cast<float>(decoded[at]) / Network::EIGHT_BIT));
     return input;
 }
 
@@ -81,8 +81,8 @@ std::vector<Ort::Float16_t> input_of (std::span<const std::uint8_t> decoded, std
 float largest_difference (const Ort::Float16_t* corrections, std::span<const float> own, std::uint32_t length)
 {
     float largest = 0.F;
-    for (std::size_t at = 0; at < std::size_t{length} * length * CHANNELS; ++at) {
-        const float value = Network::from_half(corrections[contract_index(at, length)].val);
+    for (std::size_t at = 0; at < Network::tile_bytes(length); ++at) {
+        const float value = Iris::File::half_to_float(corrections[contract_index(at, length)].val);
         if (!std::isfinite(value)) refuse("a correction it gives is not finite");
         if (!own.empty()) largest = std::max(largest, std::abs(value - own[at]));
     }
@@ -94,7 +94,7 @@ ModelValidation validate_model (const NetworkModel& model, std::span<const Netwo
 {
     if (model.onnx.empty()) refuse("it has no bytes");
     if (tile_length == 0 || tile_length % CELL_SIDE != 0) refuse("a tile length of " + std::to_string(tile_length) + ", which 4 x 4 cells do not divide");
-    const auto cells = static_cast<std::int64_t>(tile_length / CELL_SIDE);
+    const auto cells = static_cast<std::int64_t>(Network::cells_across(tile_length));
     std::optional<Ort::Session> session;
     try {
         Ort::SessionOptions options;
@@ -117,7 +117,7 @@ ModelValidation validate_model (const NetworkModel& model, std::span<const Netwo
     const std::array<std::int64_t, 4> shape {1, CONTRACT_CHANNELS, cells, cells};
     const char* inputs[] = {input_name.c_str()};
     const char* outputs[] = {output_name.c_str()};
-    std::vector<float> own(std::size_t{tile_length} * tile_length * CHANNELS);
+    std::vector<float> own(Network::tile_bytes(tile_length));
     for (std::size_t at = 0; at < std::min(samples.size(), SAMPLES_RUN); ++at) {
         std::vector<Ort::Float16_t> input = input_of(samples[at].decoded, tile_length);
         Ort::Value tensor = Ort::Value::CreateTensor<Ort::Float16_t>(memory, input.data(), input.size(), shape.data(), shape.size());

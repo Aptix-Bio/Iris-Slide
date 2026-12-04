@@ -70,7 +70,7 @@ An Iris slide can carry, beside its tiles, a small network and a codebook of cor
 
 **Smaller slides.** The cipher lets a slide be stored at a lower quality and still draw at the quality of JPEG quality 90. Stored as AV1 with its cipher, a slide is about 55 to 70 % smaller than as JPEG quality 90: about 70 % on a slide from NCI's Imaging Data Commons (49.3 MB against 157.9 MB) and 55 % summed over 16 test slides. The figure in [the reference network](docs/slide_network.md#the-reference-network) shows quality against stored size.
 
-**One encode writes all of it, by default.** The encoder chooses tissue tiles, trains the network on them, fits the codebook to what the network leaves, picks and codes each finest-layer tile's corrections as it compresses the tile, and appends the cipher before it seals the slide. On the test slide at AV1 quality 80 this adds about 1 MB to a 49 MB slide and raises two held-out windows from 35.16 and 35.03 dB to 35.76 and 35.57 dB after the GPU's ASTC 4 × 4 encode.
+**One encode writes all of it, by default.** The encoder chooses tissue tiles, trains the network on them, fits the codebook to what the network leaves, picks and codes each finest-layer tile's corrections as it compresses the tile, and lays the cipher down before the tile table that points at it, so the slide is sealed once. On the test slide at AV1 quality 80 this adds about 1 MB to a 49 MB slide and raises two held-out windows from 35.16 and 35.03 dB to 35.76 and 35.57 dB after the GPU's ASTC 4 × 4 encode.
 
 **The reference network** is Iris Slide's default: a small network trained by Iris Slide's own C++, which gives the same network on every CPU platform ([details](docs/slide_network.md#the-reference-network)).
 

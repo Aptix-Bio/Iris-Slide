@@ -28,14 +28,6 @@ namespace {
 
 constexpr std::uint32_t CHUNKS = 64;   ///< the cells' fixed shares among threads
 
-constexpr std::uint64_t mix (std::uint64_t key) noexcept
-{
-    key += 0x9E3779B97F4A7C15ULL;
-    key = (key ^ (key >> 30U)) * 0xBF58476D1CE4E5B9ULL;
-    key = (key ^ (key >> 27U)) * 0x94D049BB133111EBULL;
-    return key ^ (key >> 31U);
-}
-
 /// The squared distance between a cell's residual @p r and an entry's code @p c (VALUES each),
 /// summed in value order, so every caller gets the same bits.
 double squared_distance (const float* r, const double* c) noexcept
@@ -61,23 +53,21 @@ std::uint16_t least_cost (const float* r, std::span<const double> code, std::spa
 }
 
 /// Each cell's least-cost entry under @p code (entries x VALUES, 8-bit units) and @p bits, over the
-/// cells in CHUNKS fixed shares, each by whichever thread claims it. The helpers are joined before
-/// it returns: the fit is the encoder's, before the main encode, where nothing else waits on it.
+/// cells in CHUNKS fixed shares, each by whichever of @p workers claims it, so the indices do not
+/// depend on how many there are. Returns once every share is done: the fit is the encoder's, before
+/// the main encode, where nothing else waits on it.
 void assign (std::span<const float> residuals, std::span<const double> code, std::span<const double> bits, double lambda,
-             std::span<std::uint16_t> indices)
+             std::span<std::uint16_t> indices, const Network::Workers& workers)
 {
     const std::size_t cells = residuals.size() / VALUES;
     std::atomic<std::uint32_t> next {0};
-    const auto work = [&next, cells, residuals, code, bits, lambda, indices] {
+    const auto work = [&next, cells, residuals, code, bits, lambda, indices]() noexcept {
         for (std::uint32_t chunk = next.fetch_add(1); chunk < CHUNKS; chunk = next.fetch_add(1)) {
             const std::size_t first = cells * chunk / CHUNKS, last = cells * (chunk + 1) / CHUNKS;
             for (std::size_t cell = first; cell < last; ++cell) indices[cell] = least_cost(&residuals[cell * VALUES], code, bits, lambda);
         }
     };
-    const std::uint32_t threads = std::clamp<std::uint32_t>(std::thread::hardware_concurrency(), 1, CHUNKS);
-    std::vector<std::jthread> helpers;
-    for (std::uint32_t t = 1; t < threads; ++t) helpers.emplace_back(work);
-    work();
+    workers.run(work);
 }
 
 /// The cell the codebook serves worst under @p indices, the first of them.
@@ -146,10 +136,11 @@ void update_entries (std::span<const float> residuals, std::span<const std::uint
 }
 } // namespace
 
-Fitted fit (std::span<const float> residuals, std::uint32_t entries, double lambda, std::uint64_t seed)
+Fitted fit (std::span<const float> residuals, std::uint32_t entries, double lambda, std::uint64_t seed, std::uint32_t threads)
 {
-    if (entries < RANS_SYMBOLS_MIN || entries > (std::uint32_t{1} << RANS_PRECISION_MAX))
-        throw std::invalid_argument("a codebook of " + std::to_string(entries) + " entries; 2 to 65,536");
+    if (entries < RANS_SYMBOLS_MIN || entries > RANS_SYMBOLS_MAX)
+        throw std::invalid_argument("a codebook of " + std::to_string(entries) + " entries; " + std::to_string(RANS_SYMBOLS_MIN) +
+                                    " to " + std::to_string(RANS_SYMBOLS_MAX));
     if (residuals.empty() || residuals.size() % VALUES != 0)
         throw std::invalid_argument("residuals of " + std::to_string(residuals.size()) + " values, not a positive multiple of " + std::to_string(VALUES));
     if (!std::isfinite(lambda) || lambda < 0.0) throw std::invalid_argument("a lambda of " + std::to_string(lambda) + "; finite and at least 0");
@@ -161,15 +152,11 @@ Fitted fit (std::span<const float> residuals, std::uint32_t entries, double lamb
     // code is added, in cell order.
     std::vector<double> code(std::size_t{entries} * VALUES, 0.0);
     std::vector<double> nearest(cells), cumulative(cells);
-    for (std::size_t cell = 0; cell < cells; ++cell) {
-        double energy = 0.0;
-        for (std::uint32_t v = 0; v < VALUES; ++v) energy += static_cast<double>(residuals[cell * VALUES + v]) * residuals[cell * VALUES + v];
-        nearest[cell] = energy;   // from entry 0
-    }
+    for (std::size_t cell = 0; cell < cells; ++cell) nearest[cell] = squared_distance(&residuals[cell * VALUES], code.data());   // from entry 0, all zero
     for (std::uint32_t e = 1; e < entries; ++e) {
         double total = 0.0;
         for (std::size_t cell = 0; cell < cells; ++cell) cumulative[cell] = total = total + nearest[cell];
-        const double draw = static_cast<double>(mix(mix(seed) ^ e) >> 11U) * (1.0 / 9007199254740992.0) * total;
+        const double draw = Network::uniform_of(Network::mix(Network::mix(seed) ^ e)) * total;
         const auto at = static_cast<std::size_t>(std::upper_bound(cumulative.begin(), cumulative.end(), draw) - cumulative.begin());
         const std::size_t chosen = std::min(at, cells - 1);
         for (std::uint32_t v = 0; v < VALUES; ++v) code[std::size_t{e} * VALUES + v] = residuals[chosen * VALUES + v];
@@ -180,8 +167,9 @@ Fitted fit (std::span<const float> residuals, std::uint32_t entries, double lamb
     std::vector<std::uint16_t> indices(cells, 0);
     std::vector<double> bits(entries, log2_of(static_cast<double>(entries)));
     std::vector<std::uint64_t> counts(entries, 0);
+    const Network::Workers workers(std::clamp<std::uint32_t>(threads, 1, CHUNKS));
     for (std::uint32_t iteration = 0; iteration < ITERATIONS; ++iteration) {
-        assign(residuals, code, bits, lambda, indices);
+        assign(residuals, code, bits, lambda, indices, workers);
         update_entries(residuals, indices, code, counts);
         bits = bits_of(counts, cells);
     }
@@ -190,10 +178,10 @@ Fitted fit (std::span<const float> residuals, std::uint32_t entries, double lamb
     Fitted fitted {.entries = entries};
     fitted.values.resize(code.size());
     for (std::size_t at = 0; at < code.size(); ++at)
-        fitted.values[at] = at < VALUES ? std::uint16_t {0} : Network::to_half(static_cast<float>(code[at]));
+        fitted.values[at] = at < VALUES ? std::uint16_t {0} : Iris::File::float_to_half(static_cast<float>(code[at]));
     fitted.applied.resize(code.size());
-    for (std::size_t at = 0; at < code.size(); ++at) fitted.applied[at] = Network::from_half(fitted.values[at]);
-    assign(residuals, fitted.applied, bits, lambda, indices);
+    for (std::size_t at = 0; at < code.size(); ++at) fitted.applied[at] = Iris::File::half_to_float(fitted.values[at]);
+    assign(residuals, fitted.applied, bits, lambda, indices, workers);
     std::fill(counts.begin(), counts.end(), 0);
     for (const std::uint16_t e : indices) ++counts[e];
     fitted.precision = rans_precision_for(entries);
@@ -209,18 +197,7 @@ std::size_t choose (const Fitted& codebook, std::span<const float> residuals, do
     const std::size_t cells = residuals.size() / VALUES;
     std::size_t corrected = 0;
     for (std::size_t cell = 0; cell < cells; ++cell) {
-        const float* r = &residuals[cell * VALUES];
-        double best = std::numeric_limits<double>::infinity();
-        std::uint16_t pick = 0;
-        for (std::uint32_t e = 0; e < codebook.entries; ++e) {
-            double error = 0.0;
-            for (std::uint32_t v = 0; v < VALUES; ++v) {
-                const double d = static_cast<double>(r[v]) - codebook.applied[std::size_t{e} * VALUES + v];
-                error += d * d;
-            }
-            const double cost = error + lambda * codebook.bits[e];
-            if (cost < best) { best = cost; pick = static_cast<std::uint16_t>(e); }
-        }
+        const std::uint16_t pick = least_cost(&residuals[cell * VALUES], codebook.applied, codebook.bits, lambda);
         indices[cell] = pick;
         if (pick != 0) ++corrected;
     }

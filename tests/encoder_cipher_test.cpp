@@ -3,8 +3,9 @@
 // IndicesInline_32.10): one encode writes the finished slide with its cipher. The encoder chooses
 // tissue tiles, hands them to the slide's trainer (Iris-Slide's reference network, or the caller's,
 // which completes from any thread at any time), fits the codebook to the network's residual, codes
-// each finest-layer tile's indices as it compresses the tile, and appends the cipher before it seals
-// the slide. The slides are made in the test: tissue on the left and glass on the right.
+// each finest-layer tile's indices as it compresses the tile, and lays the cipher down before the
+// tile table that points at it, so the slide is sealed once. The slides are made in the test: tissue
+// on the left and glass on the right.
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -27,6 +28,8 @@
 #include "IrisSlideEncoderCipher.hpp"
 #include "IrisSlideGeometry.hpp"
 #include "IrisSlideTiles.hpp"
+#include "IFE_Parser.hpp"
+#include "IFE_Primitives.hpp"
 #include "encoder_test_support.hpp"
 
 using Catch::Matchers::ContainsSubstring;
@@ -53,7 +56,7 @@ public:
                 const std::uint64_t gx = std::uint64_t{x} * TILE + column, gy = std::uint64_t{y} * TILE + row;
                 auto* px = &rgba[(std::size_t{row} * TILE + column) * 4];
                 const bool tissue = !_glass_only && gx < _size.width / 2 && gy < _size.height;
-                const auto stain = [&](std::uint64_t a, std::uint64_t b, std::uint64_t base) {
+                const auto stain = [gx, gy](std::uint64_t a, std::uint64_t b, std::uint64_t base) {
                     return static_cast<std::uint8_t>(base + ((gx * a + gy * b) % 37) + ((gx / 7 + gy / 5) % 23) * 2);
                 };
                 px[0] = tissue ? stain(3, 5, 120) : 0xF4;
@@ -144,7 +147,11 @@ TEST_CASE("A caller's trainer is handed the tissue samples and completes later f
 {
     ScratchFolder folder;
     auto seen = std::make_shared<Seen>();
-    std::jthread trainer_thread;
+    // Joined at scope exit, as a std::jthread would be; macOS 15's libc++ has no std::jthread.
+    struct JoinedThread {
+        std::thread thread;
+        ~JoinedThread() { if (thread.joinable()) thread.join(); }
+    } trainer_thread;
     const IrisSlide::EncoderCipher cipher {
         .network = EncoderNetwork::NETWORK_CALLER,
         .samples = 8,
@@ -156,7 +163,7 @@ TEST_CASE("A caller's trainer is handed the tissue samples and completes later f
                 seen->sample_sizes = seen->sample_sizes && sample.decoded.size() == std::size_t{TILE} * TILE * 3 && sample.source.size() == sample.decoded.size();
             // As an asynchronous operation completes: later, from another thread, the initiating call
             // long returned.
-            trainer_thread = std::jthread([trained] {
+            trainer_thread.thread = std::thread([trained] {
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
                 trained(Iris::Result::success(), stub_model());
                 trained(Iris::Result::success(), stub_model());   // a second call does nothing
@@ -194,6 +201,40 @@ TEST_CASE("A caller's trainer is handed the tissue samples and completes later f
     CHECK_FALSE(tile.stored);
 }
 
+TEST_CASE("The encoder lets go of a caller's trainer once it has called it and of the model's inference once every tile is drawn",
+          "[Encode_22]")
+{
+    // What each callback holds is gone once the encoder lets go of the callback, while the test still
+    // holds the encoder: a trainer or inference that held its own encoder would otherwise keep it
+    // alive for ever (style guide, Resources: a shared object holds no callback past its use).
+    ScratchFolder folder;
+    auto trainer_token = std::make_shared<int>(0);
+    auto inference_token = std::make_shared<int>(0);
+    const std::weak_ptr<int> trainer_held = trainer_token, inference_held = inference_token;
+    IrisSlide::Encoder encoder;
+    {   // the test's cipher goes, so only the encoder's copy holds the trainer
+        const IrisSlide::EncoderCipher cipher {
+            .network = EncoderNetwork::NETWORK_CALLER,
+            .samples = 8,
+            .trainer = [trainer_token, inference_token](const IrisSlide::NetworkTrainingInfo&, IrisSlide::NetworkTrained trained) {
+                IrisSlide::NetworkModel model = stub_model();
+                model.correct = [inference_token, stub = std::move(model.correct)](std::span<const std::uint8_t> decoded,
+                                                                                std::uint32_t length, std::span<float> corrections) {
+                    return stub(decoded, length, corrections);
+                };
+                trained(Iris::Result::success(), std::move(model));
+            }};
+        trainer_token.reset();
+        inference_token.reset();
+        encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
+    }
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    INFO(progress.error);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    CHECK(trainer_held.expired());
+    CHECK(inference_held.expired());
+}
+
 TEST_CASE("The reference network trains on the slide's tissue and is written with its codebook", "[Encode_22][Encode_23]")
 {
     ScratchFolder folder;
@@ -212,6 +253,27 @@ TEST_CASE("The reference network trains on the slide's tissue and is written wit
     CHECK(model[0] == 0x08);   // an ONNX ModelProto: ir_version first
     CHECK(model[1] == 10);
     CHECK(got.codebook.entries == IrisSlide::CODEBOOK_ENTRIES_DEFAULT);
+}
+
+TEST_CASE("A slide encoded with its cipher is written once: FILE_REVISION 0, the cipher laid down before the slide is sealed",
+          "[Encode_22]")
+{
+    // IFE's FILE_REVISION counts the modifications made after a slide is written; the encoder's cipher
+    // is part of the encode, so a fresh slide carries none.
+    ScratchFolder folder;
+    const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, {.samples = 8});
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    INFO(progress.error);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    Iris::File::Parser parser;
+    REQUIRE(Iris::File::create_parser({.filepath = (folder.path / "tissue.av1.iris").string()}, parser).succeeded());
+    REQUIRE(parser.validate_file_structure().succeeded());
+    CHECK(Iris::File::versioned_root(parser.data(), parser.size()).file_revision() == 0);
+    const IrisSlide::Slide slide = open_written(folder.path);
+    IrisSlide::SlideInfo info;
+    REQUIRE(IrisSlide::get_slide_info(slide, info).succeeded());
+    IrisSlide::CipherGetInfo got;
+    CHECK(IrisSlide::get_cipher({.slide = slide, .layer = static_cast<std::uint32_t>(info.extent.layers.size() - 1)}, got).succeeded());
 }
 
 namespace {
@@ -347,7 +409,7 @@ TEST_CASE("A trainer that fails fails the encode with its message, and no slide 
 TEST_CASE("An encoder cipher the encoder cannot honour is refused by name before the source is read", "[Encode_22]")
 {
     ScratchFolder folder;
-    const auto refused = [&](const IrisSlide::EncoderCipher& cipher, const std::string& names) {
+    const auto refused = [&folder](const IrisSlide::EncoderCipher& cipher, const std::string& names) {
         IrisSlide::Encoder encoder;
         const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path};
         const Iris::Result created = IrisSlide::create_encoder(desc, cipher, std::make_unique<TissueSource>(SLIDE), encoder);
@@ -391,7 +453,7 @@ TEST_CASE("A trainer that completes after its encode was interrupted and dropped
     const IrisSlide::EncoderCipher cipher {
         .network = EncoderNetwork::NETWORK_CALLER,
         .samples = 4,
-        .trainer = [&](const IrisSlide::NetworkTrainingInfo&, IrisSlide::NetworkTrained trained) {
+        .trainer = [&kept, &handed](const IrisSlide::NetworkTrainingInfo&, IrisSlide::NetworkTrained trained) {
             kept = trained;   // completed later, below
             handed.store(true);
         }};

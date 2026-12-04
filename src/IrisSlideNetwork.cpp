@@ -11,6 +11,7 @@
  * The Iris Slide Encoder is licensed under the MIT software license.
  */
 #include "IrisSlideNetwork.hpp"
+#include "IrisSlideFidelity.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -24,44 +25,34 @@
 namespace IrisSlide::Network {
 namespace {
 
-constexpr float         EIGHT_BIT = 255.0F;
 
 // MARK: - Arithmetic of Iris-Slide's own, the same on every platform
 
-/// SplitMix64 of @p key: a counter-based generator, value n of stream s being mix(seed, s, n).
-constexpr std::uint64_t mix (std::uint64_t key) noexcept
-{
-    key += 0x9E3779B97F4A7C15ULL;
-    key = (key ^ (key >> 30U)) * 0xBF58476D1CE4E5B9ULL;
-    key = (key ^ (key >> 27U)) * 0x94D049BB133111EBULL;
-    return key ^ (key >> 31U);
-}
+/// Value @p counter of stream @p stream from @p seed.
 constexpr std::uint64_t random_of (std::uint64_t seed, std::uint64_t stream, std::uint64_t counter) noexcept
 {
     return mix(mix(seed ^ mix(stream)) ^ counter);
 }
-/// A double uniform in [0, 1) from the top 53 bits.
-constexpr double uniform_of (std::uint64_t bits) noexcept
-{
-    return static_cast<double>(bits >> 11U) * (1.0 / 9007199254740992.0);
-}
-/// A standard normal draw by Irwin-Hall: twelve uniforms summed, less six. Close enough for an
-/// initialisation, and plain arithmetic, so the same everywhere.
+/// A standard normal draw by Irwin-Hall: IRWIN_HALL_TERMS uniforms summed, less their mean, whose
+/// variance is then 1. Close enough for an initialisation, and plain arithmetic, so the same everywhere.
 double normal_of (std::uint64_t seed, std::uint64_t stream, std::uint64_t counter) noexcept
 {
+    constexpr std::uint64_t IRWIN_HALL_TERMS = 12;   // twelve uniforms of variance 1/12 each
     double sum = 0.0;
-    for (std::uint64_t at = 0; at < 12; ++at) sum += uniform_of(random_of(seed, stream, counter * 12 + at));
-    return sum - 6.0;
+    for (std::uint64_t at = 0; at < IRWIN_HALL_TERMS; ++at)
+        sum += uniform_of(random_of(seed, stream, counter * IRWIN_HALL_TERMS + at));
+    return sum - static_cast<double>(IRWIN_HALL_TERMS) / 2.0;
 }
 /// cos(pi * t) for t in [0, 1], as 1 - 2 sin^2(pi t / 2) with sin's Taylor series to x^17 (error
 /// below 1e-12 on [0, pi / 2]): plain double arithmetic, so the same everywhere.
 double cos_pi (double t) noexcept
 {
     constexpr double PI = 3.14159265358979323846;
+    constexpr int SINE_TERMS = 8;   // the terms after x, to x^(2 x 8 + 1)
     const double x = PI * t / 2.0;
     const double x2 = x * x;
     double term = x, sine = x;
-    for (int n = 1; n <= 8; ++n) {
+    for (int n = 1; n <= SINE_TERMS; ++n) {
         term = -term * x2 / static_cast<double>((2 * n) * (2 * n + 1));
         sine = sine + term;
     }
@@ -81,12 +72,12 @@ void features_of (std::span<const std::uint8_t> decoded, std::uint32_t length, s
         for (std::uint32_t r = 0; r < CELL_SIDE; ++r)
             for (std::uint32_t c = 0; c < CELL_SIDE; ++c)
                 sum += static_cast<float>(decoded[(std::size_t{row * CELL_SIDE + r} * length + column * CELL_SIDE + c) * CHANNELS + ch]) / EIGHT_BIT;
-        mean[ch] = sum / 16.0F;
+        mean[ch] = sum / static_cast<float>(CELL_PIXELS);
     }
     for (std::uint32_t R = 0; R < PATCH_SIDE; ++R) {
-        const std::int64_t y = std::int64_t{row} * CELL_SIDE - 2 + R;
+        const std::int64_t y = std::int64_t{row} * CELL_SIDE - PATCH_MARGIN + R;
         for (std::uint32_t C = 0; C < PATCH_SIDE; ++C) {
-            const std::int64_t x = std::int64_t{column} * CELL_SIDE - 2 + C;
+            const std::int64_t x = std::int64_t{column} * CELL_SIDE - PATCH_MARGIN + C;
             const bool inside = y >= 0 && y < length && x >= 0 && x < length;
             for (std::uint32_t ch = 0; ch < CHANNELS; ++ch) {
                 const float value = inside ? static_cast<float>(decoded[(static_cast<std::size_t>(y) * length + static_cast<std::size_t>(x)) * CHANNELS + ch]) / EIGHT_BIT : 0.0F;
@@ -117,7 +108,8 @@ void forward (const Weights& w, const float* input, float* hidden, float* output
 }
 
 /// Each array of @p a beside the same array of @p b.
-template <class Each> void each_pair (Weights& a, const Weights& b, Each&& each)
+template <std::invocable<std::span<float>, std::span<const float>> Each>
+void each_pair (Weights& a, const Weights& b, Each&& each)
 {
     each(std::span<float>(a.first), std::span<const float>(b.first));
     each(std::span<float>(a.first_bias), std::span<const float>(b.first_bias));
@@ -239,20 +231,16 @@ void chunk_gradient (const TrainDesc& desc, const Weights& w, std::uint32_t step
     }
 }
 
-/// The squared error of @p corrected (8-bit units) against @p source, summed in order.
-double squared_error (std::span<const float> corrected, std::span<const std::uint8_t> source) noexcept
+/// The error terms of @p corrected (8-bit units, rounded as a viewer rounds) against @p source,
+/// summed in order, for the encode's one PSNR routine, Fidelity::psnr.
+Fidelity::Score error_of (std::span<const float> corrected, std::span<const std::uint8_t> source) noexcept
 {
-    double sum = 0.0;
+    Fidelity::Score score {.values = source.size()};
     for (std::size_t at = 0; at < source.size(); ++at) {
         const double d = std::nearbyint(static_cast<double>(corrected[at])) - static_cast<double>(source[at]);
-        sum += d * d;
+        score.squared_error += d * d;
     }
-    return sum;
-}
-double psnr_of (double squared, std::size_t values) noexcept
-{
-    const double mse = squared / static_cast<double>(values);
-    return mse > 0.0 ? 10.0 * std::log10(255.0 * 255.0 / mse) : 99.0;
+    return score;
 }
 
 // MARK: - ONNX's protobuf (https://protobuf.dev/programming-guides/encoding/; field numbers from
@@ -318,13 +306,9 @@ Proto initializer (std::string_view name, std::span<const std::int64_t> dims, st
     Proto tensor;
     for (const std::int64_t dim : dims) tensor.varint(1, static_cast<std::uint64_t>(dim));
     tensor.varint(2, ONNX_FLOAT16).text(8, name);
-    std::vector<std::uint8_t> halves;
-    halves.reserve(values.size() * 2);
-    for (const float value : values) {
-        const std::uint16_t half = to_half(value);
-        halves.push_back(static_cast<std::uint8_t>(half & 0xFFU));   // raw_data is little-endian
-        halves.push_back(static_cast<std::uint8_t>(half >> 8U));
-    }
+    // raw_data is little-endian binary16, as IFE stores it
+    std::vector<std::uint8_t> halves(values.size() * sizeof(std::uint16_t));
+    for (std::size_t at = 0; at < values.size(); ++at) Iris::File::store_f16(&halves[at * sizeof(std::uint16_t)], values[at]);
     tensor.bytes(9, halves);
     return tensor;
 }
@@ -353,46 +337,6 @@ Proto conv (std::string_view input, std::string_view weight, std::string_view bi
 
 // MARK: - The public calls
 
-std::uint16_t to_half (float value) noexcept
-{
-    const auto bits = std::bit_cast<std::uint32_t>(value);
-    const auto sign = static_cast<std::uint16_t>((bits >> 16U) & 0x8000U);
-    const std::uint32_t exponent = (bits >> 23U) & 0xFFU;
-    std::uint32_t mantissa = bits & 0x7FFFFFU;
-    if (exponent == 0xFFU) return static_cast<std::uint16_t>(sign | 0x7C00U | (mantissa != 0 ? 0x200U : 0U));   // infinity or NaN
-    const int biased = static_cast<int>(exponent) - 127 + 15;
-    if (biased >= 31) return static_cast<std::uint16_t>(sign | 0x7C00U);                                          // past fp16: infinity
-    if (biased <= 0) {                                                                                           // subnormal or zero
-        if (biased < -10) return sign;
-        mantissa |= 0x800000U;
-        const auto shift = static_cast<std::uint32_t>(14 - biased);
-        std::uint32_t half = mantissa >> shift;
-        const std::uint32_t rest = mantissa & ((1U << shift) - 1U), halfway = 1U << (shift - 1U);
-        if (rest > halfway || (rest == halfway && (half & 1U) != 0)) ++half;
-        return static_cast<std::uint16_t>(sign | half);
-    }
-    std::uint32_t half = (static_cast<std::uint32_t>(biased) << 10U) | (mantissa >> 13U);
-    const std::uint32_t rest = mantissa & 0x1FFFU;
-    if (rest > 0x1000U || (rest == 0x1000U && (half & 1U) != 0)) ++half;   // a carry into the exponent rounds up correctly
-    return static_cast<std::uint16_t>(sign | half);
-}
-
-float from_half (std::uint16_t bits) noexcept
-{
-    const std::uint32_t sign = (std::uint32_t{bits} & 0x8000U) << 16U;
-    const std::uint32_t exponent = (bits >> 10U) & 0x1FU;
-    std::uint32_t mantissa = bits & 0x3FFU;
-    if (exponent == 0x1FU) return std::bit_cast<float>(sign | 0x7F800000U | (mantissa << 13U));
-    if (exponent == 0) {
-        if (mantissa == 0) return std::bit_cast<float>(sign);
-        int shift = 0;   // normalise the subnormal
-        while ((mantissa & 0x400U) == 0) { mantissa <<= 1U; ++shift; }
-        mantissa &= 0x3FFU;
-        return std::bit_cast<float>(sign | (static_cast<std::uint32_t>(127 - 15 + 1 - shift) << 23U) | (mantissa << 13U));
-    }
-    return std::bit_cast<float>(sign | ((exponent - 15U + 127U) << 23U) | (mantissa << 13U));
-}
-
 void cell_features (std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> features)
 {
     check_length(tile_length);
@@ -410,7 +354,7 @@ void quantise (Weights& weights) noexcept
         for (std::uint32_t col = 0; col < cols; ++col) {
             float largest = 0.0F;
             for (std::uint32_t row = 0; row < rows; ++row) largest = std::max(largest, std::abs(w[std::size_t{row} * cols + col]));
-            const float scale = from_half(to_half(std::max(largest, 1e-12F) / 127.0F));
+            const float scale = Iris::File::half_to_float(Iris::File::float_to_half(std::max(largest, 1e-12F) / 127.0F));
             for (std::uint32_t row = 0; row < rows; ++row) {
                 float& value = w[std::size_t{row} * cols + col];
                 value = scale > 0.0F ? std::clamp(std::nearbyint(value / scale), -127.0F, 127.0F) * scale : 0.0F;
@@ -419,8 +363,8 @@ void quantise (Weights& weights) noexcept
     };
     columns(weights.first, INPUTS, HIDDEN);
     columns(weights.second, HIDDEN, OUTPUTS);
-    for (float& b : weights.first_bias) b = from_half(to_half(b));
-    for (float& b : weights.second_bias) b = from_half(to_half(b));
+    for (float& b : weights.first_bias) b = Iris::File::half_to_float(Iris::File::float_to_half(b));
+    for (float& b : weights.second_bias) b = Iris::File::half_to_float(Iris::File::float_to_half(b));
 }
 
 TrainResult train (const TrainDesc& desc)
@@ -431,23 +375,19 @@ TrainResult train (const TrainDesc& desc)
 
     Weights mean {}, variance {}, total {};
     std::vector<Weights> chunks(BATCH_CHUNKS);
-    const std::uint32_t workers = std::clamp<std::uint32_t>(desc.threads, 1, BATCH_CHUNKS);
+    const Workers workers(std::clamp<std::uint32_t>(desc.threads, 1, BATCH_CHUNKS));
     AdamPowers powers;
     for (std::uint32_t step = 0; step < recipe.steps; ++step) {
         // The chunks' gradients, each by whichever worker claims it; the sums do not depend on which.
         std::atomic<std::uint32_t> next {0};
-        const auto work = [&next, &recipe, &desc, &w, &chunks, step] {
+        const auto work = [&next, &recipe, &desc, &w, &chunks, step]() noexcept {
             for (std::uint32_t chunk = next.fetch_add(1); chunk < BATCH_CHUNKS; chunk = next.fetch_add(1)) {
                 const auto first = static_cast<std::uint32_t>(std::uint64_t{recipe.batch} * chunk / BATCH_CHUNKS);
                 const auto last  = static_cast<std::uint32_t>(std::uint64_t{recipe.batch} * (chunk + 1) / BATCH_CHUNKS);
                 chunk_gradient(desc, w, step, first, last, chunks[chunk]);
             }
         };
-        {
-            std::vector<std::jthread> helpers;
-            for (std::uint32_t t = 1; t < workers; ++t) helpers.emplace_back(work);
-            work();
-        }
+        workers.run(work);
         total = chunks.front();
         for (std::uint32_t chunk = 1; chunk < BATCH_CHUNKS; ++chunk)
             each_pair(total, chunks[chunk], [](std::span<float> sum, std::span<const float> part) {
@@ -480,16 +420,15 @@ TrainResult scored (const TrainDesc& desc, const Weights& w)
     if (!desc.held_out.empty()) {
         const std::size_t bytes = tile_bytes(desc.tile_length);
         std::vector<float> corrected(bytes), plain(bytes);
-        double decoded_error = 0.0, network_error = 0.0;
+        Fidelity::Score decoded_error, network_error;
         for (const TrainingTile& tile : desc.held_out) {
             for (std::size_t at = 0; at < bytes; ++at) plain[at] = static_cast<float>(tile.decoded[at]);
-            decoded_error += squared_error(plain, tile.source);
+            Fidelity::add(decoded_error, error_of(plain, tile.source));
             correct_tile(w, tile.decoded, desc.tile_length, corrected);
-            network_error += squared_error(corrected, tile.source);
+            Fidelity::add(network_error, error_of(corrected, tile.source));
         }
-        const std::size_t values = desc.held_out.size() * bytes;
-        result.decoded_psnr = psnr_of(decoded_error, values);
-        result.network_psnr = psnr_of(network_error, values);
+        result.decoded_psnr = Fidelity::psnr(decoded_error);
+        result.network_psnr = Fidelity::psnr(network_error);
     }
     return result;
 }

@@ -9,6 +9,7 @@
 //  keeps it there, so each step reads at most one word and the stream is the same for any decoder.
 //
 #include "IrisSlideRans.hpp"
+#include "IFE_Bytes.hpp"   // Iris::File::load and store: the one place byte order is written
 
 #include <algorithm>
 #include <array>
@@ -17,22 +18,18 @@
 
 namespace IrisSlide {
 namespace {
-constexpr unsigned BYTE_BITS = 8;
-constexpr unsigned REFILL_BITS = RANS_REFILL_BYTES * BYTE_BITS;
+constexpr unsigned REFILL_BITS = Iris::File::constants::RANS_REFILL_BITS;
 /// The counts' sum stays below 2^48, so a count times a share of at most 2^16 still fits 64 bits.
 constexpr std::uint64_t COUNTS_LIMIT = std::uint64_t{1} << (64 - RANS_PRECISION_MAX);
 
-/// The state at the front of a lane's run, and written there, little-endian, as IFE's integers are.
-std::uint32_t load_state (const std::uint8_t* at) noexcept
-{
-    std::uint32_t state = 0;
-    for (std::size_t b = 0; b < RANS_STATE_BYTES; ++b) state |= std::uint32_t{at[b]} << (BYTE_BITS * b);
-    return state;
-}
-void store_state (std::uint8_t* at, std::uint32_t state) noexcept
-{
-    for (std::size_t b = 0; b < RANS_STATE_BYTES; ++b) at[b] = static_cast<std::uint8_t>(state >> (BYTE_BITS * b));
-}
+// The coder's state and refill are stored as these integer types, little-endian through IFE's load
+// and store, and its arithmetic relies on the couplings IFE's specification states between its
+// parameters: the floor is 2^(STATE - REFILL), and the precision fits STATE - REFILL.
+using RansState  = std::uint32_t;
+using RansRefill = std::uint16_t;
+static_assert(RANS_STATE_BYTES == sizeof(RansState) && RANS_REFILL_BYTES == sizeof(RansRefill));
+static_assert(RANS_STATE_FLOOR == RansState{1} << (RANS_STATE_BITS - REFILL_BITS));
+static_assert(RANS_PRECISION_MAX <= RANS_STATE_BITS - REFILL_BITS);
 /// The rule IFE states for a row's shape, checked where a row is built and where one is computed.
 void check_shape (std::uint8_t precision, std::size_t symbols)
 {
@@ -134,20 +131,20 @@ void encode_rans_lanes (const RansTable& table, std::span<const RansSymbol> symb
         std::uint8_t* at = end;
         std::uint32_t x = RANS_STATE_FLOOR;
         const std::size_t mine = symbols.size() > lane ? rans_lane_symbols(symbols.size() - lane, count) : 0;
-        for (std::size_t k = mine; k-- > 0;) {
+        for (std::size_t written = 0; written < mine; ++written) {
+            const std::size_t k = mine - 1 - written;   // the lane's symbols, last first
             const RansSymbol s = symbols[lane + k * count];
             const std::uint32_t f = frequency[s];
             // Refilled down below 2^(32 - P) * f first, so the encoded state stays below 2^32.
             if (std::uint64_t{x} >= (std::uint64_t{1} << (RANS_STATE_BITS - precision)) * f) {
                 at -= RANS_REFILL_BYTES;
-                at[0] = static_cast<std::uint8_t>(x);
-                at[1] = static_cast<std::uint8_t>(x >> BYTE_BITS);
+                Iris::File::store<RansRefill>(at, static_cast<RansRefill>(x));
                 x >>= REFILL_BITS;
             }
             x = ((x / f) << precision) + x % f + cumulative[s];
         }
         at -= RANS_STATE_BYTES;
-        store_state(at, x);
+        Iris::File::store<RansState>(at, x);
         lanes[lane] = std::span<const std::uint8_t>(at, static_cast<std::size_t>(end - at));
     }
 }
@@ -168,7 +165,7 @@ void decode_rans_lanes (const RansTable& table, std::span<const std::span<const 
         if (run.size() < RANS_STATE_BYTES)
             throw std::runtime_error("rANS: lane " + std::to_string(lane) + " is " + std::to_string(run.size()) +
                                      " bytes, shorter than its " + std::to_string(RANS_STATE_BYTES) + "-byte state");
-        x[lane] = load_state(run.data());
+        x[lane] = Iris::File::load<RansState>(run.data());
         if (x[lane] < RANS_STATE_FLOOR)
             throw std::runtime_error("rANS: lane " + std::to_string(lane) + " starts at state " + std::to_string(x[lane]) +
                                      ", below " + std::to_string(RANS_STATE_FLOOR));
@@ -190,7 +187,7 @@ void decode_rans_lanes (const RansTable& table, std::span<const std::span<const 
             if (end[lane] - at[lane] < static_cast<std::ptrdiff_t>(RANS_REFILL_BYTES))
                 throw std::runtime_error("rANS: lane " + std::to_string(lane) + " ends before block " + std::to_string(i) +
                                          "'s refill");
-            x[lane] = x[lane] << REFILL_BITS | std::uint32_t{at[lane][0]} | std::uint32_t{at[lane][1]} << BYTE_BITS;
+            x[lane] = x[lane] << REFILL_BITS | Iris::File::load<RansRefill>(at[lane]);
             at[lane] += RANS_REFILL_BYTES;
         }
         lane = lane + 1 == lanes.size() ? 0 : lane + 1;

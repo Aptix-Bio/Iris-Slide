@@ -95,7 +95,7 @@ flowchart TD
     V -- "no" --> D
     R --> D["5 · Codebook: fitted to the network's residual on the training samples"]
     D --> E["6 · Main encode: every tile compressed as before; each finest-layer tile<br/>also decoded, corrected, its cells' entries chosen and rANS-coded"]
-    E --> F["7 · Seal: the slide's structure written, the CIPHER run appended,<br/>the file renamed into place"]
+    E --> F["7 · Seal: the CIPHER run laid down, the slide's structure written and sealed,<br/>the file renamed into place"]
 ```
 
 1. **Candidates.** The finest layer is divided into a grid of at most 16 × 16 evenly spaced tiles. Each is read from the source on its own task and scored: the mean luminance step between neighbouring pixels over the pixels that are not glass (glass: luminance at least 220 and its channels within 20 of each other), divided by the tile's pixel count. A tile of glass scores 0.
@@ -104,7 +104,7 @@ flowchart TD
 4. **Validation** (when asked for): see [Validation in ONNX Runtime](#validation-in-onnx-runtime).
 5. **Codebook.** Fitted to what the network leaves on the training samples (see [The codebook](#the-codebook)). Skipped when `codebook_entries` is 0, when the slide is a Z-stack, or when the model came without its inference.
 6. **Main encode.** Every layer is compressed as before. Each finest-layer tile is then decoded again, corrected by the network, and given its cells' entries, which are coded on the spot. Only the coded streams are kept, so the indexing costs little memory.
-7. **Seal.** The slide's structure is written and the cipher appended to the hidden `.partial` file, which is then renamed into place, so no reader finds the slide without its cipher.
+7. **Seal.** The cipher is laid down after the tiles, then the slide's structure, its tile table pointing at the cipher, is written and the hidden `.partial` file sealed once and renamed into place, so no reader finds the slide without it, and a fresh slide records no modification (FILE_REVISION 0).
 
 On the test slide (12,862 finest-layer tiles, AV1 at quality 80, 8 threads) the whole encode takes 80 s, of which about 14 s is the fit stages (choosing, preparing and training on the samples), and the cipher adds 1.04 MB to the 49.25 MB slide. Two encodes of the same DICOM give the same file, byte for byte.
 
@@ -167,7 +167,7 @@ By default the encoder trains Iris Slide's reference network, a deliberately sma
 
 ## The codebook
 
-The codebook holds `codebook_entries` (16) corrections of a 4 × 4 cell, 48 values each in 8-bit units, stored as fp16 at scale 1. **Entry 0 is the zero correction**, a cell left as the network made it.
+The codebook holds `codebook_entries` (16) corrections of a 4 × 4 cell, 48 values each in 8-bit units, stored as fp16 at multiplier 1. **Entry 0 is the zero correction**, a cell left as the network made it.
 
 - **Fitting.** The residual of a training cell is the source less the network's corrected cell (clamped to 0..255). Entry 0 is fixed; the others are seeded by k-means++ (each next seed a cell drawn in proportion to its squared distance from the seeds so far) and moved by 30 Lloyd iterations to the mean of the cells they serve. Each cell takes the entry least in squared error plus λ times the entry's bits, recounted from the cells' choices each iteration. The fit gives the same bits on every platform.
 - **The table.** The final choices' counts become the slide's rANS table (ENTROPY_TABLES row 0, 12-bit precision up to 256 entries).
@@ -197,7 +197,7 @@ sequenceDiagram
     W->>E: trained(Result::success(), model)
     E->>E: validate (if asked), fit the codebook, main encode
     E->>W: model.correct(tile, ...) on its workers, many at once
-    E->>E: append the cipher block, seal the file
+    E->>E: lay down the cipher block, write the structure, seal the file
 ```
 
 ### The types (`IrisSlideEncoderCipher.hpp`)
@@ -210,7 +210,51 @@ sequenceDiagram
 | `NetworkModel` | `onnx`: the serialised ModelProto the slide carries; `correct`: its `NetworkInference`, optional |
 | `NetworkTrained` | `void(Result result, NetworkModel model)`: the completion |
 | `NetworkTrainer` | `void(const NetworkTrainingInfo& info, NetworkTrained trained)`: your trainer |
-| `EncoderCipher` | `network = NETWORK_CALLER` and `trainer = <your trainer>` s elect it |
+| `EncoderCipher` | `network = NETWORK_CALLER` and `trainer = <your trainer>` select it |
+
+```mermaid
+classDiagram
+    class EncoderCipher {
+        +EncoderNetwork network
+        +uint32_t codebook_entries
+        +float codebook_lambda
+        +uint32_t samples
+        +NetworkTrainer trainer
+        +bool validate
+    }
+    class NetworkTrainer {
+        <<std::function>>
+        +operator()(NetworkTrainingInfo info, NetworkTrained trained) void
+    }
+    class NetworkTrainingInfo {
+        +uint32_t tile_length
+        +span~NetworkSample~ train
+        +span~NetworkSample~ held_out
+        +uint32_t concurrency
+    }
+    class NetworkSample {
+        +span~uint8_t~ decoded
+        +span~uint8_t~ source
+    }
+    class NetworkTrained {
+        <<std::function>>
+        +operator()(Result result, NetworkModel model) void
+    }
+    class NetworkModel {
+        +vector~uint8_t~ onnx
+        +NetworkInference correct
+    }
+    class NetworkInference {
+        <<std::function>>
+        +operator()(decoded, tile_length, corrections) Result
+    }
+    EncoderCipher *-- NetworkTrainer : trainer
+    NetworkTrainer ..> NetworkTrainingInfo : is handed
+    NetworkTrainer ..> NetworkTrained : completes through
+    NetworkTrainingInfo *-- NetworkSample : train, held_out
+    NetworkTrained ..> NetworkModel : hands back
+    NetworkModel *-- NetworkInference : correct
+```
 
 ### The rules
 
@@ -261,7 +305,7 @@ IrisSlide::Result result = IrisSlide::create_encoder(desc, cipher, encoder);
 
 ## Validation in ONNX Runtime
 
-A model that loads in your trainer may still fail in a viewer. With `EncoderCipher::validate` (`--validate on`), the encoder runs the trained model through **ONNX Runtime 1.32.0**, the runtime and version Iris's viewers run a slide's network with, **before** it fits the codebook to it or embeds it:
+A model that loads in your trainer may still fail in a viewer. With `EncoderCipher::validate` (`--validate on`), the encoder runs the trained model through **ONNX Runtime 1.32.0**, a widely deployed runtime pinned so the check is the same on every build, **before** it fits the codebook to it or embeds it:
 
 1. The model must **load**.
 2. It must have **one input `tiles` and one output `corrections`**, each **fp16, rank 4, 48 channels**, its other dimensions named or equal to the slide's cells across.
@@ -302,7 +346,7 @@ Iris::Result result = IrisSlide::append_cipher({
                  .serialized = Iris::Wrap_weak_buffer_fom_data(onnx.data(), onnx.size())},
     .codebook = {.role = Iris::File::constants::CodebookRoles::CODEBOOK_ROLE_ADDED_AFTER_MODEL,
                  .entries = 16, .values = 48, .dtype = Iris::File::constants::CodebookDtypes::CODEBOOK_FP16,
-                 .scale = 1.F, .stored = Iris::Wrap_weak_buffer_fom_data(fp16.data(), fp16.size())},
+                 .multiplier = 1.F, .stored = Iris::Wrap_weak_buffer_fom_data(fp16.data(), fp16.size())},
     .tile_indices = tiles}, appended);
 ```
 
@@ -313,7 +357,7 @@ from Iris import Slide
 info = Slide.append_cipher('copy.iris', layer_start=3, layer_count=1, model=onnx_bytes,
                            model_contract=Slide.ModelContract.MODEL_CONTRACT_RGB_CORRECTIONS,
                            codebook_role=Slide.CodebookRole.CODEBOOK_ROLE_ADDED_AFTER_MODEL, codebook_entries=16,
-                           codebook_values=48, codebook_dtype=Slide.CodebookDtype.CODEBOOK_FP16, codebook_scale=1.0,
+                           codebook_values=48, codebook_dtype=Slide.CodebookDtype.CODEBOOK_FP16, codebook_multiplier=1.0,
                            codebook=fp16_bytes,
                            tile_indices=[numpy.zeros(0, numpy.uint16)] * 64)
 ```
@@ -324,12 +368,12 @@ The C++ call also takes tiles already coded (`tile_lanes`, `frequencies`, `preci
 
 `IrisSlideTiles.hpp`:
 
-- `get_cipher({.slide, .layer}, info)` hands back the entry serving a layer: the layers it serves, the model (contract and serialised bytes), the codebook (role, entries, values a cell, type, scale, stored values) and the tile streams' format. A slide or layer without one is a success with every field empty.
+- `get_cipher({.slide, .layer}, info)` hands back the entry serving a layer: the layers it serves, the model (contract and serialised bytes), the codebook (role, entries, values a cell, type, multiplier, stored values) and the tile streams' format. A slide or layer without one is a success with every field empty.
 - `read_tile_indices({.slide, .layer, .tile}, indices, info)` decodes a tile's indices, one a cell, row-major; a tile that stores none writes entry 0 throughout.
 
 Both read the slide's CIPHER block through the Iris File Extension's parser. A tile of length L has (L / `Cipher::CELL_SIDE`) squared cells, `CELL_SIDE` being 4.
 
-In Python, `slide.get_cipher(layer)` gives a `CipherInfo` whose fields carry `append_cipher`'s argument names (`layer_start`, `layer_count`, `model`, `model_contract`, `codebook_role`, `codebook_entries`, `codebook_values`, `codebook_dtype`, `codebook_scale`, `codebook`, `tile_streams`), the model and codebook as bytes copied from the slide; `slide.read_tile_indices(layer, tile)` gives the indices as a `[L / 4, L / 4]` uint16 array and a `TileIndicesInfo` (`cells`, and `stored`, false for a tile that stores none).
+In Python, `slide.get_cipher(layer)` gives a `CipherInfo` whose fields carry `append_cipher`'s argument names (`layer_start`, `layer_count`, `model`, `model_contract`, `codebook_role`, `codebook_entries`, `codebook_values`, `codebook_dtype`, `codebook_multiplier`, `codebook`, `tile_streams`), the model and codebook as bytes copied from the slide; `slide.read_tile_indices(layer, tile)` gives the indices as a `[L / 4, L / 4]` uint16 array and a `TileIndicesInfo` (`cells`, and `stored`, false for a tile that stores none).
 
 ## Limits and notes
 

@@ -7,8 +7,8 @@
  *
  * ARCHITECTURE D33 to D38 (decided 2026-12-02): one encode writes the finished slide with its CIPHER block. The encoder trains a network on the slide's
  * own tiles (Iris-Slide's reference network by default), fits a codebook of corrections to what the
- * network leaves, picks each finest-layer tile's corrections as it compresses the tile, and appends
- * the cipher before it seals the slide. A caller may bring any network instead, trained by any
+ * network leaves, picks each finest-layer tile's corrections as it compresses the tile, and lays the
+ * cipher down before the tile table that points at it, so the slide is sealed once. A caller may bring any network instead, trained by any
  * library, through a NetworkTrainer: it is handed the samples and a completion, and calls the
  * completion once, Result first, from any thread, whenever training ends, as an Asio asynchronous
  * operation hands its result to a completion handler. The full reference is docs/slide_network.md.
@@ -47,7 +47,11 @@ struct NetworkTrainingInfo {
 /// A network's corrections for one decoded tile: for each value of @p decoded (RGB8 in row order,
 /// @p tile_length a side), the amount in 0..1 a viewer adds to the value / 255 before it clamps, into
 /// @p corrections, in the same order. The encoder calls it on its worker threads, several at once, so
-/// it must be safe to call concurrently; a failed Result fails the encode with its message.
+/// it must be safe to call concurrently; a failed Result fails the encode with its message. The
+/// encoder holds it until every tile is drawn, or, for an encode that fails or is interrupted, until
+/// the encoder is destroyed, since a tile task may still be calling it then; so it must not hold the
+/// Encoder that calls it, which would keep that encoder alive and, released on one of the encoder's
+/// own threads, could end it there.
 using NetworkInference = std::function<Result(std::span<const std::uint8_t> decoded, std::uint32_t tile_length,
                                               std::span<float> corrections)>;
 
@@ -70,7 +74,9 @@ using NetworkTrained = std::function<void(Result result, NetworkModel model)>;
 /// A slide's network trainer: given the samples, it trains a network by any means and any library
 /// (libtorch, ONNX Runtime training, a remote service) and calls @p trained when done. It may return
 /// before training ends, as an asynchronous operation's initiating function does, so no encoder
-/// thread waits on it; the encoder goes on from @p trained.
+/// thread waits on it; the encoder goes on from @p trained. The encoder lets go of it once it has
+/// called it; it must not hold the Encoder that calls it, which would keep that encoder alive for
+/// the call and could end it on one of its own threads.
 using NetworkTrainer = std::function<void(const NetworkTrainingInfo& info, NetworkTrained trained)>;
 
 /// Which network an encode trains for the slide's cipher.
@@ -87,7 +93,7 @@ constexpr std::uint32_t CODEBOOK_ENTRIES_DEFAULT = 16;
 constexpr float         CODEBOOK_LAMBDA_DEFAULT  = 30.F;
 constexpr std::uint32_t NETWORK_SAMPLES_DEFAULT  = 64;
 
-/// The cipher an encode writes into the slide before it seals it.
+/// The cipher an encode lays down in the slide before the tile table that points at it.
 struct EncoderCipher {
     EncoderNetwork   network          = EncoderNetwork::NETWORK_REFERENCE;
     /// Codebook entries, entry 0 the zero correction; 0 writes the network alone.

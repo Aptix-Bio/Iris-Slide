@@ -24,6 +24,7 @@
 #include "IrisCore.hpp"
 #include "IrisSlideCipherAppend.hpp"
 #include "IrisSlideIndexFile.hpp"
+#include "IrisSlideRans.hpp"
 #include "IrisSlideCore.hpp"
 #include "IrisSlideTiles.hpp"
 
@@ -48,8 +49,8 @@ std::uint8_t lanes_of(std::string_view value)
 {
     unsigned lanes = 0;
     const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), lanes);
-    if (error != std::errc{} || end != value.data() + value.size() || lanes == 0 || lanes > 255)
-        throw std::invalid_argument("lanes \"" + std::string(value) + "\" is not 1 to 255");
+    if (error != std::errc{} || end != value.data() + value.size() || lanes == 0 || lanes > IrisSlide::RANS_LANES_MAX)
+        throw std::invalid_argument("lanes \"" + std::string(value) + "\" is not 1 to " + std::to_string(IrisSlide::RANS_LANES_MAX));
     return static_cast<std::uint8_t>(lanes);
 }
 
@@ -104,7 +105,7 @@ int append(const Arguments& args)
         .lanes = args.lanes};
     if (!args.indices.empty())
         desc.codebook = {.role = CodebookRoles::CODEBOOK_ROLE_ADDED_AFTER_MODEL, .entries = index.entries, .values = index.values,
-                         .dtype = index.dtype, .scale = index.scale,
+                         .dtype = index.dtype, .multiplier = index.multiplier,
                          .stored = Iris::Wrap_weak_buffer_fom_data(index.codebook.data(), index.codebook.size())};
     IrisSlide::CipherAppendInfo info;
     if (const Iris::Result appended = IrisSlide::append_cipher(desc, info); appended.failed()) throw std::runtime_error(appended.message);

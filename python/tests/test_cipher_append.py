@@ -47,33 +47,39 @@ class CipherAppendTest(unittest.TestCase):
                                        model_contract=Slide.ModelContract.MODEL_CONTRACT_RGB_CORRECTIONS,
                                        codebook_role=Slide.CodebookRole.CODEBOOK_ROLE_ADDED_AFTER_MODEL,
                                        codebook_entries=ENTRIES, codebook_values=VALUES,
-                                       codebook_dtype=Slide.CodebookDtype.CODEBOOK_INT8, codebook_scale=1.0,
+                                       codebook_dtype=Slide.CodebookDtype.CODEBOOK_INT8, codebook_multiplier=1.0,
                                        codebook=codebook, tile_indices=indices)
             self.assertEqual(info.at, before)
             self.assertEqual(info.stored_tiles, 1)
             self.assertEqual(slide.stat().st_size, info.at + info.total)
-            # The slide still opens and reads its tiles.
-            opened = Slide.open_slide(str(slide))
-            pixels, read = opened.read_tile(TOP_LAYER, INDEXED)
-            self.assertEqual(read.length, 256)
-            # And reads its cipher back as written: the entry, its model and codebook as bytes, and each
-            # tile's indices, a tile with none read as entry 0.
-            cipher = opened.get_cipher(TOP_LAYER)
-            self.assertEqual((cipher.layer_start, cipher.layer_count), (TOP_LAYER, 1))
-            self.assertEqual(cipher.model, MODEL)
-            self.assertEqual(cipher.model_contract, Slide.ModelContract.MODEL_CONTRACT_RGB_CORRECTIONS)
-            self.assertEqual((cipher.codebook_entries, cipher.codebook_values), (ENTRIES, VALUES))
-            self.assertEqual(cipher.codebook_dtype, Slide.CodebookDtype.CODEBOOK_INT8)
-            self.assertEqual(cipher.codebook, codebook)
-            self.assertEqual(cipher.tile_streams, Slide.CipherStream.CIPHER_STREAM_VQ_INDICES)
-            written, stored = opened.read_tile_indices(TOP_LAYER, INDEXED)
-            self.assertTrue(stored.stored)
-            self.assertEqual(written.shape, (256 // 4, 256 // 4))
-            numpy.testing.assert_array_equal(written.reshape(-1), indices[INDEXED])
-            empty, none = opened.read_tile_indices(TOP_LAYER, 0)
-            self.assertFalse(none.stored)
-            self.assertFalse(empty.any())
-            self.assertEqual(opened.get_cipher(0).layer_count, 0)
+            # Read back in a call of its own, so every object holding the slide's mapping is released
+            # before the folder is removed: Windows refuses to delete a file a process has mapped.
+            self.read_back(slide, codebook, indices)
+
+    def read_back(self, slide: Path, codebook: bytes, indices: list[numpy.ndarray]) -> None:
+        """The appended slide opened, its tiles read and its cipher read back as written."""
+        # The slide still opens and reads its tiles.
+        opened = Slide.open_slide(str(slide))
+        pixels, read = opened.read_tile(TOP_LAYER, INDEXED)
+        self.assertEqual(read.length, 256)
+        # And reads its cipher back as written: the entry, its model and codebook as bytes, and each
+        # tile's indices, a tile with none read as entry 0.
+        cipher = opened.get_cipher(TOP_LAYER)
+        self.assertEqual((cipher.layer_start, cipher.layer_count), (TOP_LAYER, 1))
+        self.assertEqual(cipher.model, MODEL)
+        self.assertEqual(cipher.model_contract, Slide.ModelContract.MODEL_CONTRACT_RGB_CORRECTIONS)
+        self.assertEqual((cipher.codebook_entries, cipher.codebook_values), (ENTRIES, VALUES))
+        self.assertEqual(cipher.codebook_dtype, Slide.CodebookDtype.CODEBOOK_INT8)
+        self.assertEqual(cipher.codebook, codebook)
+        self.assertEqual(cipher.tile_streams, Slide.CipherStream.CIPHER_STREAM_VQ_INDICES)
+        written, stored = opened.read_tile_indices(TOP_LAYER, INDEXED)
+        self.assertTrue(stored.stored)
+        self.assertEqual(written.shape, (256 // 4, 256 // 4))
+        numpy.testing.assert_array_equal(written.reshape(-1), indices[INDEXED])
+        empty, none = opened.read_tile_indices(TOP_LAYER, 0)
+        self.assertFalse(none.stored)
+        self.assertFalse(empty.any())
+        self.assertEqual(opened.get_cipher(0).layer_count, 0)
 
     def test_a_model_alone_is_appended(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

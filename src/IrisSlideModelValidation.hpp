@@ -8,8 +8,9 @@
  * asks (EncoderCipher::validate) in a build configured with IRIS_SLIDE_VALIDATION=ON, the model a
  * trainer hands back, the reference network's or the caller's, is loaded by ONNX Runtime and run on
  * the held-out samples before the encoder fits the codebook to it and embeds it, so a slide never
- * carries a model a viewer cannot run. ONNX Runtime is the runtime Iris's viewers run a slide's
- * network with, at the version they pin (ports/onnxruntime). Compiled only into such a build.
+ * carries a model a reader cannot run. ONNX Runtime, a widely deployed runtime, is the check's
+ * reference, at the version ports/onnxruntime pins, so the check is the same on every build.
+ * Compiled only into such a build.
  *
  * The Iris Slide Encoder is licensed under the MIT software license.
  */

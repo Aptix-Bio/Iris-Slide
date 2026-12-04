@@ -25,16 +25,19 @@
 #include <span>
 #include <vector>
 
+#include "IrisSlideNetwork.hpp"   // Network::OUTPUTS, the contract's cell
+
 namespace IrisSlide::Codebook {
 
-constexpr std::uint32_t VALUES     = 48;   ///< a cell's values: 16 pixels' RGB, pixels in row order
+constexpr std::uint32_t VALUES     = Network::OUTPUTS;   ///< a cell's values: 16 pixels' RGB, pixels in row order
 constexpr std::uint32_t ITERATIONS = 30;   ///< Lloyd iterations
+constexpr std::uint64_t SEED       = 0;    ///< the k-means++ seed an encode fits from
 
 /// A fitted codebook: `entries` entries of VALUES corrections in 8-bit units as stored (fp16, entry
 /// 0 all zero), the rANS table it is coded with, and each entry's bits under that table.
 struct Fitted {
     std::uint32_t              entries = 0;
-    std::vector<std::uint16_t> values;        ///< entries x VALUES fp16 bits, the CODEBOOK block's values at SCALE 1
+    std::vector<std::uint16_t> values;        ///< entries x VALUES fp16 bits, the CODEBOOK block's values at MULTIPLIER 1
     std::vector<double>        applied;       ///< the values as a viewer reads them: `values` decoded
     std::uint8_t               precision = 0; ///< the table's probability bits
     std::vector<std::uint16_t> frequencies;   ///< the table's row 0, summing to 2^precision
@@ -42,9 +45,11 @@ struct Fitted {
 };
 
 /// Fits @p entries entries at @p lambda to @p residuals (cells x VALUES, 8-bit units, cells in any
-/// fixed order), from @p seed. Throws std::invalid_argument for fewer than 2 entries or more than
-/// 65,536, no cells, a residual count not a multiple of VALUES, or a lambda not finite and at least 0.
-Fitted fit (std::span<const float> residuals, std::uint32_t entries, double lambda, std::uint64_t seed = 0);
+/// fixed order), from @p seed, on @p threads threads, which the codebook does not depend on. Throws
+/// std::invalid_argument for fewer than 2 entries or more than 65,536, no cells, a residual count not
+/// a multiple of VALUES, or a lambda not finite and at least 0.
+Fitted fit (std::span<const float> residuals, std::uint32_t entries, double lambda, std::uint64_t seed = SEED,
+            std::uint32_t threads = 1);
 
 /// Each cell's entry in @p codebook for @p residuals (cells x VALUES, 8-bit units): the least squared
 /// error to the entry's stored value plus @p lambda times its bits, ties to the lower entry, into

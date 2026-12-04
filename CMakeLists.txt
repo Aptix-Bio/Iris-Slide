@@ -171,8 +171,6 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideRans.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideCipher.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideCipherAppend.cpp
-    ${SLIDE_SOURCE_DIR}/IrisSlideNetwork.cpp
-    ${SLIDE_SOURCE_DIR}/IrisSlideCodebook.cpp
 )
 # The Highway kernels and the reduction are optimised in every build type: at -O0 each vector
 # intrinsic is an out-of-line call, which makes a debug encode tens of times slower without making
@@ -208,6 +206,12 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideClinical.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideEncoderFit.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideFidelity.cpp
+    # The slide's network and codebook are fitted by the encoder alone, their passes on Iris-Headers'
+    # thread pool (IrisAsync.cpp, above) and their held-out scores by the encode's one PSNR routine
+    # (IrisSlideFidelity.cpp); a reader compiles neither and takes the cell edge, cells_of and the
+    # contract's outputs from IrisSlideNetwork.hpp (NetworkTraining_32).
+    ${SLIDE_SOURCE_DIR}/IrisSlideNetwork.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideCodebook.cpp
 )
 if (IRIS_SLIDE_VALIDATION)
     list(APPEND IrisSlideEncoderSources ${SLIDE_SOURCE_DIR}/IrisSlideModelValidation.cpp)
@@ -285,8 +289,8 @@ if (IRIS_BUILD_STATIC)
     # A parent project that builds this directory (ParentBuild_34.4) links the static library and
     # includes its public headers from the source tree: include/ and the Iris-Headers they name
     # (IrisSlideCore.hpp), and the Iris File Extension's, whose generated IFE_Blocks.hpp declares the
-    # cipher enumerations IrisSlideTiles.hpp names. An installed package gives the same through its
-    # config, so none reaches the exported target.
+    # cipher enumerations IrisSlideTiles.hpp names. An install through vcpkg has IFE's headers from its
+    # port, beside Iris-Slide's; none reaches the exported target, so an install of its own adds them.
     target_include_directories(IrisSlideStatic INTERFACE $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
         $<BUILD_INTERFACE:$<TARGET_PROPERTY:IrisFileExtensionStatic,INTERFACE_INCLUDE_DIRECTORIES>>)
     target_link_libraries(IrisSlideStatic INTERFACE $<BUILD_INTERFACE:Iris::IrisHeaders>)

@@ -19,6 +19,7 @@
 #include "IrisSlideCipherAppend.hpp"
 #include "IrisSlideCore.hpp"
 #include "IrisSlideTiles.hpp"
+#include "encoder_test_support.hpp"
 
 using Catch::Matchers::ContainsSubstring;
 using Iris::File::constants::CodebookDtypes;
@@ -36,15 +37,6 @@ constexpr std::int8_t   ENTRY_1   = -3;
 const std::vector<std::uint8_t> MODEL {0x08, 0x09, 0x12, 0x00};
 
 /// A folder of its own, removed with everything in it when the test leaves.
-struct Folder {
-    std::filesystem::path path = std::filesystem::temp_directory_path() /
-                                 ("IrisSlideTest_public_" + std::to_string(std::random_device{}()));
-    Folder() { std::filesystem::create_directories(path); }
-    Folder(const Folder&) = delete;
-    Folder& operator=(const Folder&) = delete;
-    ~Folder() { std::error_code ignored; std::filesystem::remove_all(path, ignored); }
-};
-
 IrisSlide::Cipher::OnnxModel model_desc ()
 {
     return {.contract = ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS,
@@ -54,7 +46,7 @@ IrisSlide::Cipher::OnnxModel model_desc ()
 
 TEST_CASE("append_cipher is reached through Iris-Slide's public headers alone", "[Api_09]")
 {
-    Folder folder;
+    const encoder_test::ScratchFolder folder("public");
     const auto path = folder.path / "grid_8x8.jpeg.iris";
     std::filesystem::copy_file(std::filesystem::path(IRIS_SLIDE_GOLDENS) / "iris" / "grid_8x8.jpeg.iris", path);
     std::vector<std::int8_t> codebook(std::size_t{ENTRIES} * VALUES, 0);
@@ -70,7 +62,7 @@ TEST_CASE("append_cipher is reached through Iris-Slide's public headers alone", 
          .layers = {.start = TOP_LAYER, .number = 1},
          .model = model_desc(),
          .codebook = {.role = CodebookRoles::CODEBOOK_ROLE_ADDED_AFTER_MODEL, .entries = ENTRIES, .values = VALUES,
-                      .dtype = CodebookDtypes::CODEBOOK_INT8, .scale = 1.F,
+                      .dtype = CodebookDtypes::CODEBOOK_INT8, .multiplier = 1.F,
                       .stored = Iris::Wrap_weak_buffer_fom_data(codebook.data(), codebook.size())},
          .tile_indices = tiles,
          .lanes = IrisSlide::CIPHER_LANES_DEFAULT},
@@ -98,7 +90,7 @@ TEST_CASE("A slide the Iris File Extension cannot read is refused with IFE's own
 {
     // ARCHITECTURE D12: IFE's failure reaches the caller as IFE returned it, so its exact code is
     // kept, where a SlideError would replace it.
-    Folder folder;
+    const encoder_test::ScratchFolder folder("public");
     IrisSlide::CipherAppendInfo info {.at = 7};
     const Iris::Result refused = IrisSlide::append_cipher(
         {.slide = folder.path / "absent.iris", .layers = {.start = 0, .number = 1}, .model = model_desc()}, info);

@@ -14,11 +14,13 @@
 #include <stdexcept>
 #include <string>
 
+#include "IrisSlideFidelity.hpp"
 #include "IrisSlideNetwork.hpp"
 
 namespace IrisSlide {
 namespace {
 using Network::CELL_SIDE;
+using Network::EIGHT_BIT;
 constexpr std::uint32_t GLASS_LUMINANCE = 220;   ///< a pixel this bright and this grey is bare glass, which a tissue score skips
 constexpr std::uint32_t GLASS_SPREAD    = 20;
 
@@ -27,11 +29,11 @@ constexpr std::uint32_t GLASS_SPREAD    = 20;
 void cell_residuals (std::span<const std::uint8_t> decoded, std::span<const std::uint8_t> source, std::span<const float> corrections,
                      std::uint32_t length, float* out) noexcept
 {
-    const std::size_t across = length / CELL_SIDE;
+    const std::size_t across = Network::cells_across(length);
     for (std::size_t at = 0; at < std::size_t{length} * length * Network::CHANNELS; ++at) {
         const std::size_t pixel = at / Network::CHANNELS, x = pixel % length, y = pixel / length;
         const std::size_t cell = (y / CELL_SIDE) * across + x / CELL_SIDE, value = ((y % CELL_SIDE) * CELL_SIDE + x % CELL_SIDE) * Network::CHANNELS + at % Network::CHANNELS;
-        const float corrected = std::clamp(static_cast<float>(decoded[at]) + 255.0F * corrections[at], 0.0F, 255.0F);
+        const float corrected = std::clamp(static_cast<float>(decoded[at]) + EIGHT_BIT * corrections[at], 0.0F, EIGHT_BIT);
         out[cell * Codebook::VALUES + value] = static_cast<float>(source[at]) - corrected;
     }
 }
@@ -66,20 +68,20 @@ std::vector<std::uint8_t> drawn_tile (std::span<const std::uint8_t> decoded, std
                                       const Codebook::Fitted* codebook, std::span<const std::uint16_t> indices,
                                       std::uint32_t tile_length)
 {
-    const std::size_t across = tile_length / CELL_SIDE, bytes = std::size_t{tile_length} * tile_length * Network::CHANNELS;
-    if (decoded.size() != bytes || corrections.size() != bytes || (codebook && indices.size() != across * across))
+    const std::size_t across = Network::cells_across(tile_length), bytes = Network::tile_bytes(tile_length);
+    if (decoded.size() != bytes || corrections.size() != bytes || (codebook && indices.size() != Network::cells_of(tile_length)))
         throw std::invalid_argument("a drawn tile of length " + std::to_string(tile_length) + " from " + std::to_string(decoded.size()) +
                                     " values, " + std::to_string(corrections.size()) + " corrections and " +
                                     std::to_string(indices.size()) + " indices");
     std::vector<std::uint8_t> drawn(bytes);
     for (std::size_t at = 0; at < bytes; ++at) {
         const std::size_t pixel = at / Network::CHANNELS, x = pixel % tile_length, y = pixel / tile_length;
-        double value = static_cast<double>(decoded[at]) + 255.0 * static_cast<double>(corrections[at]);
+        double value = static_cast<double>(decoded[at]) + Fidelity::PEAK * static_cast<double>(corrections[at]);
         if (codebook) {
             const std::size_t cell = (y / CELL_SIDE) * across + x / CELL_SIDE, place = ((y % CELL_SIDE) * CELL_SIDE + x % CELL_SIDE) * Network::CHANNELS + at % Network::CHANNELS;
             value += codebook->applied[std::size_t{indices[cell]} * Codebook::VALUES + place];
         }
-        drawn[at] = static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0, 255.0)));
+        drawn[at] = static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0, Fidelity::PEAK)));
     }
     return drawn;
 }
@@ -98,8 +100,9 @@ void check_cipher (const EncoderCipher& cipher)
             break;
     }
     if (cipher.network == EncoderNetwork::NETWORK_NONE) return;
-    if (cipher.codebook_entries == 1 || cipher.codebook_entries > (std::uint32_t{1} << RANS_PRECISION_MAX))
-        throw std::runtime_error("a codebook of " + std::to_string(cipher.codebook_entries) + " entries; 0 for none, or 2 to 65,536");
+    if (cipher.codebook_entries == 1 || cipher.codebook_entries > RANS_SYMBOLS_MAX)
+        throw std::runtime_error("a codebook of " + std::to_string(cipher.codebook_entries) + " entries; 0 for none, or " +
+                                 std::to_string(RANS_SYMBOLS_MIN) + " to " + std::to_string(RANS_SYMBOLS_MAX));
     if (!std::isfinite(cipher.codebook_lambda) || cipher.codebook_lambda < 0.F)
         throw std::runtime_error("a codebook lambda of " + std::to_string(cipher.codebook_lambda) + "; finite and at least 0");
     if (cipher.samples == 0) throw std::runtime_error("0 samples to train the slide's network on");
@@ -120,7 +123,9 @@ double tissue_score (std::span<const std::uint8_t> rgba, std::uint32_t length) n
 {
     const auto luminance = [rgba](std::size_t pixel) {
         const std::uint8_t* p = &rgba[pixel * RGBA_BYTES];
-        return (299U * p[0] + 587U * p[1] + 114U * p[2]) / 1000U;
+        // ITU-R BT.601's luma weights, in thousandths, so the sum stays in integers
+        constexpr std::uint32_t RED = 299U, GREEN = 587U, BLUE = 114U, THOUSANDTHS = 1000U;
+        return (RED * p[0] + GREEN * p[1] + BLUE * p[2]) / THOUSANDTHS;
     };
     const auto is_glass = [rgba, luminance](std::size_t pixel) {
         const std::uint8_t* p = &rgba[pixel * RGBA_BYTES];
@@ -171,32 +176,41 @@ NetworkTrainer reference_trainer ()
 
 
 CipherCodebook fit_cipher_codebook (const NetworkModel& model, std::span<const NetworkSample> train, std::uint32_t tile_length,
-                                    std::uint32_t entries, double lambda)
+                                    std::uint32_t entries, double lambda, std::uint32_t threads)
 {
-    const std::size_t cells = std::size_t{tile_length / CELL_SIDE} * (tile_length / CELL_SIDE);
+    const std::size_t cells = Network::cells_of(tile_length);
     std::vector<float> residuals(train.size() * cells * Codebook::VALUES);
     for (std::size_t t = 0; t < train.size(); ++t) {
         const auto corrections = corrections_of(model, train[t].decoded, tile_length);
         cell_residuals(train[t].decoded, train[t].source, corrections, tile_length, &residuals[t * cells * Codebook::VALUES]);
     }
-    Codebook::Fitted fitted = Codebook::fit(residuals, entries, lambda);
+    Codebook::Fitted fitted = Codebook::fit(residuals, entries, lambda, Codebook::SEED, threads);
     RansTable table(fitted.precision, fitted.frequencies);
     return {.fitted = std::move(fitted), .table = std::move(table)};
 }
 
-CodedTile code_tile (const CipherCodebook& codebook, const NetworkModel& model, std::span<const std::uint8_t> decoded,
+CodedTile code_tile (const CipherCodebook& codebook, std::span<const float> corrections, std::span<const std::uint8_t> decoded,
                      std::span<const std::uint8_t> source, std::uint32_t tile_length, double lambda, std::uint8_t lanes)
 {
-    const std::size_t cells = std::size_t{tile_length / CELL_SIDE} * (tile_length / CELL_SIDE);
-    const auto corrections = corrections_of(model, decoded, tile_length);
+    const std::size_t cells = Network::cells_of(tile_length);
     std::vector<float> residuals(cells * Codebook::VALUES);
     cell_residuals(decoded, source, corrections, tile_length, residuals.data());
     CodedTile coded;
     coded.indices.resize(cells);
     if (Codebook::choose(codebook.fitted, residuals, lambda, coded.indices) == 0) return coded;   // every cell entry 0: no stream
-    coded.bytes.resize(rans_scratch_bytes(cells, lanes));
+    std::vector<std::uint8_t> scratch(rans_scratch_bytes(cells, lanes));   // the worst case, a refill a cell
     coded.lanes.resize(lanes);
-    encode_rans_lanes(codebook.table, coded.indices, coded.bytes, coded.lanes);
+    encode_rans_lanes(codebook.table, coded.indices, scratch, coded.lanes);
+    // The lanes copied into a buffer of their own size, the scratch released with this call.
+    std::size_t total = 0;
+    for (const auto lane : coded.lanes) total += lane.size();
+    coded.bytes.resize(total);
+    std::size_t at = 0;
+    for (auto& lane : coded.lanes) {
+        std::ranges::copy(lane, coded.bytes.begin() + static_cast<std::ptrdiff_t>(at));
+        lane = std::span<const std::uint8_t>(coded.bytes.data() + at, lane.size());
+        at += lane.size();
+    }
     return coded;
 }
 

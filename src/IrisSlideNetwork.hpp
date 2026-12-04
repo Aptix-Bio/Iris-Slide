@@ -25,17 +25,30 @@
  */
 #ifndef IrisSlideNetwork_hpp
 #define IrisSlideNetwork_hpp
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <memory>
 #include <span>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
 #include <vector>
+
+#include "IrisSlideTiles.hpp"      // Cipher::CELL_SIDE, the public cell edge
+#include "IrisSlideGeometry.hpp"   // RGB_BYTES
+#include "IrisSlideFidelity.hpp"   // Fidelity::PEAK, an 8-bit value's range
+#include "IFE_Bytes.hpp"   // Iris::File::float_to_half and half_to_float: binary16, ties to even, plain integer arithmetic
+#include "IrisAsync.hpp"
 
 namespace IrisSlide::Network {
 
-constexpr std::uint32_t CELL_SIDE          = 4;                         ///< a cell's edge in pixels
+constexpr std::uint32_t CELL_SIDE          = Cipher::CELL_SIDE;         ///< a cell's edge in pixels, the public one
 constexpr std::uint32_t CELL_PIXELS        = CELL_SIDE * CELL_SIDE;     ///< 16 pixels a cell
-constexpr std::uint32_t CHANNELS           = 3;                         ///< red, green and blue a pixel
+constexpr std::uint32_t CHANNELS           = RGB_BYTES;                 ///< red, green and blue a pixel
+constexpr float         EIGHT_BIT          = static_cast<float>(Fidelity::PEAK);   ///< an 8-bit value's range, as a correction scales
 constexpr std::uint32_t PATCH_SIDE         = 8;                         ///< the patch a cell reads, from 2 pixels before it
 constexpr std::uint32_t PATCH_MARGIN       = (PATCH_SIDE - CELL_SIDE) / 2;   ///< 2 pixels of the patch on each side of its cell
 constexpr std::uint32_t CONV_SIDE          = 3;                         ///< the folded first convolution's kernel, 3 x 3 cells
@@ -62,7 +75,7 @@ struct Weights {
 /// any multiple of CELL_SIDE in IFE 1.1; 256 by the encoder's default).
 constexpr std::uint32_t cells_across (std::uint32_t tile_length) noexcept { return tile_length / CELL_SIDE; }
 constexpr std::uint32_t cells_of (std::uint32_t tile_length) noexcept { return cells_across(tile_length) * cells_across(tile_length); }
-constexpr std::size_t   tile_bytes (std::uint32_t tile_length) noexcept { return std::size_t{tile_length} * tile_length * 3; }
+constexpr std::size_t   tile_bytes (std::uint32_t tile_length) noexcept { return std::size_t{tile_length} * tile_length * CHANNELS; }
 
 /// A tile the network is trained or scored on: its decoded RGB8, as a viewer decodes it, and the
 /// source's, each tile_bytes(tile length) in row order.
@@ -173,11 +186,82 @@ ConvGraph fold (const Weights& weights) noexcept;
 /// weights fp16; the model contract RGB_CORRECTIONS.
 std::vector<std::uint8_t> onnx_model (const ConvGraph& graph);
 
-/// @p value rounded to IEEE 754 binary16, to nearest, ties to even, as bits; this file's own, so
-/// every platform rounds alike.
-std::uint16_t to_half (float value) noexcept;
-/// The value of binary16 @p bits.
-float from_half (std::uint16_t bits) noexcept;
+/// SplitMix64 of @p key: a counter-based generator, the network's initialisation and the codebook's
+/// seeding drawing from it, so both are plain integer arithmetic and the same on every platform.
+constexpr std::uint64_t mix (std::uint64_t key) noexcept
+{
+    key += 0x9E3779B97F4A7C15ULL;   // SplitMix64's increment and multipliers (Steele, Lea and Flood 2014)
+    key = (key ^ (key >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+    key = (key ^ (key >> 27U)) * 0x94D049BB133111EBULL;
+    return key ^ (key >> 31U);
+}
+
+/// A double uniform in [0, 1) from the top bits of @p bits, as many as a double's significand holds.
+constexpr double uniform_of (std::uint64_t bits) noexcept
+{
+    constexpr int SIGNIFICAND = std::numeric_limits<double>::digits;   // 53
+    constexpr int UNUSED = std::numeric_limits<std::uint64_t>::digits - SIGNIFICAND;
+    return static_cast<double>(bits >> UNUSED) / static_cast<double>(std::uint64_t{1} << SIGNIFICAND);
+}
+
+/// A fit's workers: the calling thread and a pool of helpers, started once for a training run or a
+/// codebook fit and reused by each of its passes, whose workers claim chunks of one job between them.
+/// The pool is Iris-Headers' Iris::Async::Pool, the fit's own: the fit itself runs as a task of the
+/// encoder's pool, and a task may not wait on the pool that runs it, while each pass waits for its
+/// chunks.
+class Workers {
+public:
+    /// @p threads in all, the calling thread among them; at least one.
+    explicit Workers (std::uint32_t threads) :
+    _helpers (std::max(threads, 1U) - 1),
+    _pool    (_helpers == 0 ? nullptr : std::make_unique<Iris::Async::Pool>(_helpers))
+    {}
+
+    /// Runs @p work on the calling thread and on every helper, and returns once each has finished.
+    /// Throws std::runtime_error naming the outcome for a helper's share the pool did not run, after
+    /// every share has finished.
+    template <class Work>
+        requires std::is_nothrow_invocable_v<const Work&>
+    void run (const Work& work) const
+    {
+        // Each share issued refers to `work`, which lives in the caller's frame, so `joined` waits on
+        // every one before run returns or unwinds, an issue that throws included.
+        Joined joined;
+        joined.fences.reserve(_helpers);
+        for (std::uint32_t helper = 0; helper < _helpers; ++helper)
+            joined.fences.push_back(_pool->issue_task_with_fence([&work]() noexcept { work(); }));
+        work();
+        const Iris::Async::Fence::Outcome outcome = joined.wait();
+        if (outcome != Iris::Async::Fence::Outcome::COMPLETE)
+            throw std::runtime_error("a fit helper's share ended with outcome " + std::to_string(static_cast<int>(outcome)) +
+                                     "; it was not run");
+    }
+
+private:
+    /// The fences of the shares one run issued, each waited on when it ends (RAII join).
+    struct Joined {
+        std::vector<Iris::Async::Fence> fences;
+
+        Joined () = default;
+        Joined (const Joined&) = delete;
+        Joined& operator= (const Joined&) = delete;
+        ~Joined () { (void)wait(); }
+
+        /// Waits on every fence; the first outcome other than COMPLETE, or COMPLETE.
+        Iris::Async::Fence::Outcome wait () const noexcept
+        {
+            Iris::Async::Fence::Outcome first = Iris::Async::Fence::Outcome::COMPLETE;
+            for (const Iris::Async::Fence& fence : fences) {
+                const Iris::Async::Fence::Outcome outcome = fence.wait();
+                if (first == Iris::Async::Fence::Outcome::COMPLETE) first = outcome;
+            }
+            return first;
+        }
+    };
+
+    std::uint32_t                      _helpers;
+    std::unique_ptr<Iris::Async::Pool> _pool;   // none for one thread
+};
 
 } // namespace IrisSlide::Network
 #endif /* IrisSlideNetwork_hpp */

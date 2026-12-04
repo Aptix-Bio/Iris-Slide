@@ -127,7 +127,8 @@ if (IRIS_SLIDE_BUILD_TESTS)
     target_include_directories(IrisSlideWasmTests PRIVATE ../src)
     target_compile_options(IrisSlideWasmTests PRIVATE -fexceptions)
     target_link_options(IrisSlideWasmTests PRIVATE -fexceptions -sALLOW_MEMORY_GROWTH=1 -sEXIT_RUNTIME=1)
-    target_link_libraries(IrisSlideWasmTests PRIVATE Catch2::Catch2WithMain)
+    # IFE's generated header names the coder's parameters (IrisSlideRans.hpp).
+    target_link_libraries(IrisSlideWasmTests PRIVATE Catch2::Catch2WithMain IrisFileExtensionStatic)
     # Run through CMAKE_CROSSCOMPILING_EMULATOR, the SDK's Node, which Emscripten's toolchain sets.
     add_test(NAME rans_wasm COMMAND IrisSlideWasmTests
              "[Entropy_01],[Entropy_02],[Entropy_03],[Entropy_04],[Entropy_05]~[threads]")

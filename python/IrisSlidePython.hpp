@@ -104,7 +104,7 @@ inline CipherAppendInfo _append_cipher (const std::string& slide, std::uint32_t 
                                         const py::bytes& model, Iris::File::constants::ModelContracts model_contract,
                                         Iris::File::constants::CodebookRoles codebook_role, std::uint32_t codebook_entries,
                                         std::uint16_t codebook_values, Iris::File::constants::CodebookDtypes codebook_dtype,
-                                        float codebook_scale, const py::bytes& codebook,
+                                        float codebook_multiplier, const py::bytes& codebook,
                                         const std::vector<TileIndicesArray>& tile_indices, std::uint8_t lanes)
 {
     const std::string_view model_bytes = model, codebook_bytes = codebook;
@@ -117,7 +117,7 @@ inline CipherAppendInfo _append_cipher (const std::string& slide, std::uint32_t 
         .model    = {.contract = model_contract,
                      .serialized = Iris::Wrap_weak_buffer_fom_data(model_bytes.data(), model_bytes.size())},
         .codebook = {.role = codebook_role, .entries = codebook_entries, .values = codebook_values, .dtype = codebook_dtype,
-                     .scale = codebook_scale,
+                     .multiplier = codebook_multiplier,
                      .stored = codebook_bytes.empty() ? nullptr
                                                       : Iris::Wrap_weak_buffer_fom_data(codebook_bytes.data(), codebook_bytes.size())},
         .tile_indices = tiles,
@@ -137,15 +137,15 @@ inline CipherAppendInfo _append_cipher (const std::string& slide, std::uint32_t 
 struct CipherReadInfo {
     std::uint32_t                         layer_start      = 0;
     std::uint32_t                         layer_count      = 0;   ///< 0 when no entry serves the layer
-    Iris::File::constants::ModelContracts model_contract   = Iris::File::constants::ModelContracts::MODEL_CONTRACT_UNDEFINED;
+    Iris::File::constants::ModelContracts model_contract      = Iris::File::constants::ModelContracts::MODEL_CONTRACT_UNDEFINED;
     py::bytes                             model;
-    Iris::File::constants::CodebookRoles  codebook_role    = Iris::File::constants::CodebookRoles::CODEBOOK_ROLE_UNDEFINED;
-    std::uint32_t                         codebook_entries = 0;
-    std::uint16_t                         codebook_values  = 0;
-    Iris::File::constants::CodebookDtypes codebook_dtype   = Iris::File::constants::CodebookDtypes::CODEBOOK_DTYPE_UNDEFINED;
-    float                                 codebook_scale   = 0.f;
+    Iris::File::constants::CodebookRoles  codebook_role       = Iris::File::constants::CodebookRoles::CODEBOOK_ROLE_UNDEFINED;
+    std::uint32_t                         codebook_entries    = 0;
+    std::uint16_t                         codebook_values     = 0;
+    Iris::File::constants::CodebookDtypes codebook_dtype      = Iris::File::constants::CodebookDtypes::CODEBOOK_DTYPE_UNDEFINED;
+    float                                 codebook_multiplier = 0.f;
     py::bytes                             codebook;
-    Iris::File::constants::CipherStreams  tile_streams     = Iris::File::constants::CipherStreams::CIPHER_STREAM_UNDEFINED;
+    Iris::File::constants::CipherStreams  tile_streams        = Iris::File::constants::CipherStreams::CIPHER_STREAM_UNDEFINED;
 };
 /// The bytes of @p buffer, copied; empty bytes for none.
 inline py::bytes copied (const Iris::Buffer& buffer)
@@ -161,7 +161,7 @@ inline CipherReadInfo _get_cipher (const Slide& slide, std::uint32_t layer)
             .model_contract = got.model.contract, .model = copied(got.model.serialized),
             .codebook_role = got.codebook.role, .codebook_entries = got.codebook.entries,
             .codebook_values = got.codebook.values, .codebook_dtype = got.codebook.dtype,
-            .codebook_scale = got.codebook.scale, .codebook = copied(got.codebook.stored),
+            .codebook_multiplier = got.codebook.multiplier, .codebook = copied(got.codebook.stored),
             .tile_streams = got.tile_streams};
 }
 // RTM Api_08
@@ -481,7 +481,7 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .def_readonly("codebook_entries",   &CipherReadInfo::codebook_entries, "The codebook's entries, entry 0 included")
         .def_readonly("codebook_values",    &CipherReadInfo::codebook_values,  "The values in each entry")
         .def_readonly("codebook_dtype",     &CipherReadInfo::codebook_dtype,   "Each value's type")
-        .def_readonly("codebook_scale",     &CipherReadInfo::codebook_scale,   "A value times this is a correction in 8-bit units")
+        .def_readonly("codebook_multiplier", &CipherReadInfo::codebook_multiplier, "A value times this is a correction in 8-bit units")
         .def_readonly("codebook",           &CipherReadInfo::codebook,         "The entries one after another, copied; empty for none")
         .def_readonly("tile_streams",       &CipherReadInfo::tile_streams,     "What read_tile_indices reads; undefined for none")
         .doc() = "The cipher entry serving a layer, as get_cipher reads it";
@@ -558,7 +558,7 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
           py::arg("codebook_entries") = CIPHER_APPEND_DEFAULTS.codebook.entries,
           py::arg("codebook_values")  = CIPHER_APPEND_DEFAULTS.codebook.values,
           py::arg("codebook_dtype")   = CIPHER_APPEND_DEFAULTS.codebook.dtype,
-          py::arg("codebook_scale")   = CIPHER_APPEND_DEFAULTS.codebook.scale,
+          py::arg("codebook_multiplier") = CIPHER_APPEND_DEFAULTS.codebook.multiplier,
           py::arg("codebook")         = py::bytes(),
           py::arg("tile_indices")     = std::vector<TileIndicesArray>(),
           py::arg("lanes")            = CIPHER_APPEND_DEFAULTS.lanes);
