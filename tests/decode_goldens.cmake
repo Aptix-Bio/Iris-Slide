@@ -24,6 +24,8 @@
 # decode_goldens_pins.cmake (DECODE_GOLDEN_CIPHER_SCORES). The earlier files are unchanged.
 # The two cipher goldens regenerated 2026-12-03 for the Iris File Extension's flattened CIPHER, the
 # entries' array with no header block before it: each is 18 bytes shorter and scores as before.
+# Made again 2026-12-03 with the I2S pairs sorted by key (D40, amended), so the encode is the same
+# bytes on every standard library: the same sizes and scores, the pairs' order alone changed.
 set(DECODE_GOLDENS_URL "https://examples.iris.aptix.bio/decode-goldens")
 
 # <path under the prefix>|<bytes>|<SHA-256>
@@ -37,6 +39,6 @@ set(DECODE_GOLDENS
     "iris/step4/grid_8x8.jpeg.iris|1613089|1377d931767cad2a82e832887c943fda55731ae310f705871b29625f404d934f"
     "iris/step4/grid_8x8.av1.iris|1700181|91d2d06f368e1e1ead84be3f1ca971773e5ee494e37ef838abc19b4a831d55d6"
     "iris/step4/grid_8x8_z5.av1.iris|3518549|9d46d7ea83ec873f83d554d9a42c37f8f8b1e72276163126ec797cde9d22f363"
-    "cipher/grid_8x8.jpeg.cpu.iris|2133267|7340e2e4f94a55650c3bd0f63aa9fb8294b44859da760e1d4f2d6e0d948f9337"
-    "cipher/grid_8x8.av1.cpu.iris|2235145|1071735a31d9dd3c24bd8397b969812cc86c78f9851978cf9b76ffff373db0eb"
+    "cipher/grid_8x8.jpeg.cpu.iris|2133267|f7e1db242cc35b3fae73d97cb91117085bc1494864f878781e18a287c36e6116"
+    "cipher/grid_8x8.av1.cpu.iris|2235145|c3b5cc1f6f587617ddedb177ac9ab0d730452e991f13d89532169102b16b8b75"
 )

@@ -27,6 +27,8 @@
 #include "encoder_test_support.hpp"
 #include "IrisSlideClinical.hpp"
 #include "IrisSlideEncoderCipher.hpp"
+#include "IFE_Parser.hpp"
+#include "IFE_Primitives.hpp"
 
 /// EncoderTakesNetwork_32.5: an encode trains the slide's model by default; the cases here are not
 /// about it.
@@ -512,6 +514,50 @@ TEST_CASE("Attributes IFE cannot hold, or an I2S claim with no version, are refu
     bad_value.version = 1;
     bad_value["Stain"] = std::u8string(1, char8_t(0xC0));
     CHECK_THAT(refusal(bad_value), ContainsSubstring("UTF-8"));
+}
+
+namespace {
+/// The keys of a slide's attributes block in the order its file holds them: each ATTRIBUTE_SIZES
+/// entry slices its key and value from the ATTRIBUTE_BYTES run, read through IFE's generated
+/// readers, since get_slide_info hands the pairs back in a hash map that keeps no order.
+std::vector<std::string> written_keys(const std::filesystem::path& file)
+{
+    Iris::File::Parser parser;
+    REQUIRE(Iris::File::create_parser({.filepath = file.string()}, parser).succeeded());
+    const auto attributes = Iris::File::versioned_root(parser.data(), parser.size()).metadata_offset().attributes_offset();
+    const auto sizes = attributes.sizes_offset();
+    const Iris::File::ByteSpan run = attributes.bytes_offset().bytes();
+    std::vector<std::string> keys;
+    std::size_t at = 0;
+    for (std::uint32_t i = 0; i < sizes.count(); ++i) {
+        const auto entry = sizes.entry(i);
+        keys.emplace_back(reinterpret_cast<const char*>(run.data + at), entry.key_size());
+        at += std::size_t{entry.key_size()} + entry.value_size();
+    }
+    return keys;
+}
+}   // namespace
+
+TEST_CASE("The caller's I2S pairs are written in key order, the same bytes on every standard library", "[Identity_07]")
+{
+    // D40 (amended 2026-12-03): Attributes is a hash map, whose iteration order each standard
+    // library sets its own way (libc++, libstdc++ and the MSVC STL), so the encoder writes the
+    // pairs sorted by key. They go in out of key order, as the decode goldens' recipe passes them.
+    const ScratchFolder folder;
+    IrisSlide::Encoder encoder;
+    IrisSlide::EncoderDesc desc {.source = folder.path / "s.dcm", .destination = folder.path};
+    desc.attributes.type = IrisSlide::METADATA_I2S;
+    desc.attributes.version = 1;   // I2S 0.1, packed major << 8 | minor (Q12)
+    for (const char* key : {"DigitalImageIdentifier", "DigitalImageIdentifierIsPHI", "Manufacturer",
+                            "ManufacturerModelName", "DeviceSerialNumber", "SoftwareVersions", "AcquisitionDateTime"})
+        desc.attributes[key] = u8"TEST";
+    REQUIRE(IrisSlide::create_encoder(desc, NO_CIPHER, std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 600, .height = 600}), encoder).succeeded());
+    REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
+    const auto done = wait_for(encoder);
+    REQUIRE(done.state == IrisSlide::EncoderState::DONE);
+    CHECK(written_keys(done.file) == std::vector<std::string>{"AcquisitionDateTime", "DeviceSerialNumber", "DigitalImageIdentifier",
+                                                              "DigitalImageIdentifierIsPHI", "Manufacturer", "ManufacturerModelName",
+                                                              "SoftwareVersions"});
 }
 
 // RTM Identity_04

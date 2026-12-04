@@ -237,8 +237,7 @@ TEST_CASE("The encoder lets go of a caller's trainer once it has called it and o
 
 /// Whether @p held expires within RELEASE_WAIT: what a task lets go of goes once that task returns.
 constexpr std::chrono::seconds RELEASE_WAIT {10};
-template <class T>
-bool expires_within(const std::weak_ptr<T>& held)
+bool expires_within(const std::weak_ptr<const void>& held)
 {
     const auto deadline = std::chrono::steady_clock::now() + RELEASE_WAIT;
     while (!held.expired() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(encoder_test::POLL);
@@ -563,6 +562,44 @@ TEST_CASE("A trainer that completes after its encode was interrupted and dropped
     }   // the encoder dropped
     kept(Iris::Result::success(), stub_model());   // reaches nothing, and does not crash
     CHECK_FALSE(std::filesystem::exists(folder.path / "tissue.av1.iris"));
+}
+
+TEST_CASE("A late completion whose model's inference holds the encoder's last handle returns, and the encoder is freed", "[Encode_22]")
+{
+    // The completion of an encode that has stopped leaves the model it was handed; the model ends
+    // with the call, after the completion's lock is released, since its inference here holds the
+    // encoder's last handle, whose destruction takes that lock. A run that deadlocks fails by the
+    // deadline, its thread left behind.
+    ScratchFolder folder;
+    std::atomic<bool> handed {false};
+    IrisSlide::ModelTrained kept;
+    const IrisSlide::EncoderCipher cipher {
+        .model = EncoderModel::MODEL_CALLER,
+        .samples = 4,
+        .trainer = [&kept, &handed](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
+            kept = trained;   // completed later, below
+            handed.store(true);
+        }};
+    IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
+    const auto handed_by = std::chrono::steady_clock::now() + RELEASE_WAIT;
+    while (!handed.load() && std::chrono::steady_clock::now() < handed_by) std::this_thread::sleep_for(encoder_test::POLL);
+    REQUIRE(handed.load());
+    REQUIRE(IrisSlide::interrupt_encoder(encoder).succeeded());
+    const std::weak_ptr<const void> held = encoder;
+    IrisSlide::TrainedModel model = stub_model();
+    model.correct = [encoder = std::move(encoder), stub = std::move(model.correct)](std::span<const std::uint8_t> decoded,
+                                                                                  std::uint32_t length, std::span<float> corrections) {
+        return stub(decoded, length, corrections);
+    };   // the test holds no handle: the model's inference holds the last
+    const auto returned = std::make_shared<std::atomic<bool>>(false);
+    std::thread([kept, model = std::move(model), returned]() mutable noexcept {
+        kept(Iris::Result::success(), std::move(model));
+        returned->store(true);
+    }).detach();
+    const auto deadline = std::chrono::steady_clock::now() + RELEASE_WAIT;
+    while (!returned->load() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(encoder_test::POLL);
+    CHECK(returned->load());
+    CHECK(held.expired());
 }
 
 #if IRIS_SLIDE_VALIDATION

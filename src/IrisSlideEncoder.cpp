@@ -361,7 +361,7 @@ private:
     void choose_samples () noexcept;
     void prepare_sample (std::size_t at) noexcept;
     void train_model () noexcept;
-    void model_trained (Result result, TrainedModel model) noexcept;
+    void model_trained (const Result& result, TrainedModel& model) noexcept;   // takes `model` when the encode is active
     void fit_codebook () noexcept;
     void score_tile (std::uint32_t x, std::uint32_t r, std::span<const std::uint8_t> pixels, const Buffer& stream);
     // RTM Encode_22: a task's claim on the caller's inference (_model.correct) for as long as it calls
@@ -742,8 +742,11 @@ void Encoder_t::train_model () noexcept
     const ModelTrained trained = [guard = _guard](Result result, TrainedModel model) {
         const bool was_called = guard->called.test_and_set();
         if (was_called) return;   // the completion is called once; a second call does nothing
+        // RTM Encode_22: an encode still active takes `model`; otherwise it ends with this call's
+        // parameters, after the lock below is released, since its inference may hold the encoder's
+        // last handle, whose destruction takes the same lock.
         const std::lock_guard lock(guard->mutex);
-        if (guard->encoder) guard->encoder->model_trained(std::move(result), std::move(model));
+        if (guard->encoder) guard->encoder->model_trained(result, model);
     };
     try {
         // RTM Encode_22: an encode that stopped first has let the trainer go, and trains nothing.
@@ -760,7 +763,7 @@ void Encoder_t::train_model () noexcept
     }
 }
 
-void Encoder_t::model_trained (Result result, TrainedModel model) noexcept
+void Encoder_t::model_trained (const Result& result, TrainedModel& model) noexcept
 {
     if (_phase.load() != Phase::ACTIVE) return;
     if (result.failed()) { fail("the slide's model trainer failed: " + result.message); return; }
@@ -1104,6 +1107,10 @@ void Encoder_t::finish ()
         pairs.reserve(_desc.attributes.size());
         for (const auto& [key, value] : _desc.attributes)
             pairs.push_back({.key = key, .value = std::string(reinterpret_cast<const char*>(value.data()), value.size())});
+        // Sorted by key so a slide hashes the same on every platform (D40): Attributes is a hash map,
+        // whose iteration order each standard library sets its own way. The order means nothing to a
+        // reader, which looks pairs up by key.
+        std::ranges::sort(pairs, {}, &AttributeSizeEntry::key);
         const Offset sizes_at = _builder->append(AttributeSizesCreateInfo{.entries = pairs});
         const Offset bytes_at = _builder->append(AttributeBytesCreateInfo{.entries = pairs});
         attributes_at = _builder->append(AttributesCreateInfo{
@@ -1336,7 +1343,10 @@ Encoder make_encoder (const EncoderDesc& desc, const EncoderCipher& cipher, std:
     // worker that dropped it among them, before any member goes, and the pool's destructor must not
     // run on one of its own workers. The thread's callable owns the encoder and is destroyed on that
     // thread; a thread that cannot start terminates the process (noexcept), since the encoder can be
-    // destroyed nowhere else.
+    // destroyed nowhere else. The thread is detached because nothing outlives the encoder to join it:
+    // a process that exits while it runs ends the destruction there, the operating system releasing
+    // the pool's threads and the scratch file's mapping, and the encode's hidden `.partial` file stays
+    // in the destination, as after a crash, until the next encode of that source removes it first.
     const auto end = [](Encoder_t* encoder) noexcept {
         std::unique_ptr<Encoder_t> owned(encoder);
         if (t_task_of != encoder) return;   // owned ends the encoder here

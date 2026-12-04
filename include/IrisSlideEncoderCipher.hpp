@@ -79,6 +79,9 @@ using ModelTrained = std::function<void(Result result, TrainedModel model)>;
 /// thread waits on it; the encoder goes on from @p trained. The encoder lets go of it as it calls it,
 /// or, when it never calls it (no tissue to train on, or an encode that ended first), when the encode
 /// ends, so a trainer that holds the Encoder that calls it keeps that encoder alive for its call alone.
+/// An encoder never started holds its trainer, since it may yet be started; a trainer that holds such
+/// an encoder keeps both alive until the encoder is started and its encode ends, so a caller that may
+/// drop an encoder unstarted gives its trainer no handle to it.
 using ModelTrainer = std::function<void(const ModelTrainingInfo& info, ModelTrained trained)>;
 
 /// Which model an encode trains for the slide's cipher.
