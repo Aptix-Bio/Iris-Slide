@@ -1,5 +1,5 @@
 // RTM Encode_19, Encode_20
-// NetworkDeterministic_32.2 and NetworkBlob_32.3: the slide's network trained by the encoder, in C++, to
+// NetworkDeterministic_32.2 and NetworkBlob_32.3: the slide's model trained by the encoder, in C++, to
 // the research's recipe; its weights the same bits for any thread count and on every platform; folded
 // into the viewer's Conv graph and written as ONNX. Tiles are made in the test: a smooth field with
 // texture as the source, and the source darkened and shifted as the decoded tile, a degradation a
@@ -25,10 +25,10 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
-#include "IrisSlideNetwork.hpp"
+#include "IrisSlideModel.hpp"
 #include "encoder_test_support.hpp"
 
-namespace N = IrisSlide::Network;
+namespace N = IrisSlide::Model;
 
 using encoder_test::fnv1a;
 
@@ -82,9 +82,9 @@ std::uint64_t hash_of(const N::Weights& w)
     return fnv1a(std::span(reinterpret_cast<const std::uint8_t*>(&w), sizeof(w)));
 }
 
-/// The network's 48 raw outputs for each cell of @p decoded, as the network computes them, independently
+/// The model's 48 raw outputs for each cell of @p decoded, as the model computes them, independently
 /// of Iris-Slide's forward pass: from cell_features and the weights, in double.
-std::vector<double> network_outputs(const N::Weights& w, std::span<const std::uint8_t> decoded, std::uint32_t length)
+std::vector<double> model_outputs(const N::Weights& w, std::span<const std::uint8_t> decoded, std::uint32_t length)
 {
     const std::uint32_t cells = N::cells_of(length);
     std::vector<float> features(std::size_t{cells} * N::INPUTS);
@@ -199,12 +199,12 @@ TEST_CASE("A cell's 203 inputs are its 8 x 8 patch less its mean, times 4, zero 
     }
 }
 
-TEST_CASE("The network the encoder trains corrects held-out tiles toward their source", "[Encode_19]")
+TEST_CASE("The model the encoder trains corrects held-out tiles toward their source", "[Encode_19]")
 {
     const Tiles tiles(3, 1);
     const N::TrainResult result = N::train({.train = tiles.train, .held_out = tiles.held_out, .recipe = short_recipe(), .threads = 4});
-    INFO("held out: decoded " << result.decoded_psnr << " dB, network " << result.network_psnr << " dB");
-    CHECK(result.network_psnr > result.decoded_psnr + 3.0);
+    INFO("held out: decoded " << result.decoded_psnr << " dB, model " << result.model_psnr << " dB");
+    CHECK(result.model_psnr > result.decoded_psnr + 3.0);
 }
 
 TEST_CASE("The trained weights are the same bits for any thread count, and on every platform", "[Encode_19]")
@@ -219,7 +219,7 @@ TEST_CASE("The trained weights are the same bits for any thread count, and on ev
     CHECK(hash_of(one.weights) == 0xF83955F06215E4F5ULL);
 }
 
-TEST_CASE("The trained network is quantised as it ships: each weight column on the int8 levels of an fp16 scale, each bias fp16", "[Encode_20]")
+TEST_CASE("The trained model is quantised as it ships: each weight column on the int8 levels of an fp16 scale, each bias fp16", "[Encode_20]")
 {
     const Tiles tiles(2, 0);
     const N::TrainResult result = N::train({.train = tiles.train, .recipe = {.steps = 40, .batch = 256}, .threads = 4});
@@ -242,21 +242,21 @@ TEST_CASE("The trained network is quantised as it ships: each weight column on t
     for (const float b : result.weights.second_bias) CHECK(Iris::File::half_to_float(Iris::File::float_to_half(b)) == b);
 }
 
-TEST_CASE("The folded graph computes the network's corrections on every cell of a tile, at any tile length", "[Encode_20]")
+TEST_CASE("The folded graph computes the model's corrections on every cell of a tile, at any tile length", "[Encode_20]")
 {
-    // IFE 1.1's TILE_LENGTH is any multiple of 4: the network reads a cell and its patch, zero beyond
+    // IFE 1.1's TILE_LENGTH is any multiple of 4: the model reads a cell and its patch, zero beyond
     // the tile's edge, whatever the edge, and one graph serves every length.
     const std::uint32_t length = GENERATE(TILE_SIDE, 128U, 36U);
     const Tiles tiles(2, 1, length);
     const N::TrainResult result = N::train({.train = tiles.train, .held_out = tiles.held_out, .tile_length = length, .recipe = short_recipe(), .threads = 4});
-    INFO("tile length " << length << ": held out decoded " << result.decoded_psnr << " dB, network " << result.network_psnr << " dB");
-    CHECK(result.network_psnr > result.decoded_psnr + 1.0);   // two 36-pixel tiles train on 162 cells alone
+    INFO("tile length " << length << ": held out decoded " << result.decoded_psnr << " dB, model " << result.model_psnr << " dB");
+    CHECK(result.model_psnr > result.decoded_psnr + 1.0);   // two 36-pixel tiles train on 162 cells alone
     const N::ConvGraph graph = N::fold(result.weights);
     const auto& tile = tiles.decoded.back();
-    const std::vector<double> network = network_outputs(result.weights, tile, length);
+    const std::vector<double> model = model_outputs(result.weights, tile, length);
     const std::vector<double> folded = graph_outputs(graph, tile, length);
     double worst = 0.0;
-    for (std::size_t at = 0; at < network.size(); ++at) worst = std::max(worst, std::abs(network[at] / N::CELL_FEATURE_SCALE - folded[at]));
+    for (std::size_t at = 0; at < model.size(); ++at) worst = std::max(worst, std::abs(model[at] / N::CELL_FEATURE_SCALE - folded[at]));
     INFO("largest difference, in 0..1: " << worst);
     CHECK(worst < 1e-5);
 }
@@ -269,7 +269,43 @@ TEST_CASE("A tile length that 4 x 4 cells do not divide is refused, naming it", 
     CHECK_THROWS_WITH(N::cell_features(tiles.decoded.front(), 0, features), Catch::Matchers::ContainsSubstring("0 pixels"));
 }
 
-TEST_CASE("The network is written as ONNX: IR 10, opset 21, Conv, Relu, Conv, fp16 tiles in and corrections out", "[Encode_20]")
+TEST_CASE("A fit's join waits on every share and answers the first that did not complete", "[Encode_19]")
+{
+    // Fences from a pool terminated before their tasks ran are settled DISCARDED, the outcome a fit's
+    // helper share has when its pool did not run it; Workers::run throws naming it.
+    using Outcome = Iris::Async::Fence::Outcome;
+    Iris::Async::Pool pool(1);
+    const Iris::Async::Fence done = pool.issue_task_with_fence([]() noexcept {});
+    pool.wait_until_complete();
+    pool.terminate();
+    const Iris::Async::Fence discarded = pool.issue_task_with_fence([]() noexcept {});
+    const std::vector<Iris::Async::Fence> all_done {done, done};
+    const std::vector<Iris::Async::Fence> one_discarded {done, discarded, done};
+    CHECK(N::first_unfinished(all_done) == Outcome::COMPLETE);
+    CHECK(N::first_unfinished(one_discarded) == Outcome::DISCARDED);
+    CHECK(N::first_unfinished({}) == Outcome::COMPLETE);
+}
+
+TEST_CASE("fp16 rounding is to nearest, ties to even, and the same on every platform", "[Encode_20]")
+{
+    // The quantised weights round through IFE's float_to_half, so the pinned weights' hash holds on
+    // every platform only while it rounds as below: Iris-Slide pins the rounding it depends on.
+    using Iris::File::float_to_half;
+    using Iris::File::half_to_float;
+    CHECK(float_to_half(1.0F) == 0x3C00);
+    CHECK(float_to_half(-2.0F) == 0xC000);
+    CHECK(float_to_half(65504.0F) == 0x7BFF);
+    CHECK(float_to_half(65520.0F) == 0x7C00);        // past the largest: infinity
+    CHECK(float_to_half(0.1F) == 0x2E66);
+    CHECK(float_to_half(2049.0F) == 0x6800);         // a tie to the even 2048
+    CHECK(float_to_half(2051.0F) == 0x6802);         // a tie to the even 2052
+    CHECK(float_to_half(5.9604645e-8F) == 0x0001);   // the smallest subnormal
+    CHECK(float_to_half(0.0F) == 0x0000);
+    for (std::uint32_t bits = 0; bits < 0x7C00; ++bits)
+        CHECK(float_to_half(half_to_float(static_cast<std::uint16_t>(bits))) == bits);
+}
+
+TEST_CASE("The model is written as ONNX: IR 10, opset 21, Conv, Relu, Conv, fp16 tiles in and corrections out", "[Encode_20]")
 {
     const Tiles tiles(2, 0);
     const N::TrainResult result = N::train({.train = tiles.train, .recipe = {.steps = 20, .batch = 256}, .threads = 2});
@@ -284,20 +320,20 @@ TEST_CASE("The network is written as ONNX: IR 10, opset 21, Conv, Relu, Conv, fp
     const std::size_t values = std::size_t{N::HIDDEN} * N::OUTPUTS * 9 + N::HIDDEN + std::size_t{N::OUTPUTS} * N::HIDDEN + N::OUTPUTS;
     CHECK(model.size() > values * 2);
     CHECK(model.size() < values * 2 + 1024);
-    if (const char* out = std::getenv("IRIS_SLIDE_NETWORK_ONNX_OUT")) {   // NOLINT(concurrency-mt-unsafe): read before any thread
+    if (const char* out = std::getenv("IRIS_SLIDE_MODEL_ONNX_OUT")) {   // NOLINT(concurrency-mt-unsafe): read before any thread
         std::ofstream(out, std::ios::binary).write(reinterpret_cast<const char*>(model.data()), static_cast<std::streamsize>(model.size()));
     }
 }
 
 // Opt-in (hidden): the C++ trainer on a real slide's training window against a reference PyTorch
-// run: IRIS_SLIDE_NETWORK_DECODED is the window's decoded RGB (64 tiles in row order, as a viewer
-// draws them before its slot format), IRIS_SLIDE_NETWORK_SOURCE its lossless .npy; the
+// run: IRIS_SLIDE_MODEL_DECODED is the window's decoded RGB (64 tiles in row order, as a viewer
+// draws them before its slot format), IRIS_SLIDE_MODEL_SOURCE its lossless .npy; the
 // held-out tiles are every fourth, as the reference run, kept privately, holds them out. Writes the ONNX to
-// IRIS_SLIDE_NETWORK_ONNX_OUT when set.
-TEST_CASE("The C++ trainer on a real slide's training window, against the research's", "[.][Encode_19][network_real]")
+// IRIS_SLIDE_MODEL_ONNX_OUT when set.
+TEST_CASE("The C++ trainer on a real slide's training window, against the research's", "[.][Encode_19][model_real]")
 {
-    const char* decoded_path = std::getenv("IRIS_SLIDE_NETWORK_DECODED");   // NOLINT(concurrency-mt-unsafe)
-    const char* source_path = std::getenv("IRIS_SLIDE_NETWORK_SOURCE");     // NOLINT(concurrency-mt-unsafe)
+    const char* decoded_path = std::getenv("IRIS_SLIDE_MODEL_DECODED");   // NOLINT(concurrency-mt-unsafe)
+    const char* source_path = std::getenv("IRIS_SLIDE_MODEL_SOURCE");     // NOLINT(concurrency-mt-unsafe)
     REQUIRE(decoded_path != nullptr);
     REQUIRE(source_path != nullptr);
     const auto read = [](const char* path) {
@@ -322,11 +358,11 @@ TEST_CASE("The C++ trainer on a real slide's training window, against the resear
     const auto started = std::chrono::steady_clock::now();
     const N::TrainResult result = N::train({.train = train, .held_out = held, .threads = threads});
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-    std::printf("C++ trainer: held-out decoded %.3f dB, network %.3f dB (%zu train, %zu held out, %u threads, %.1f s)\n",
-                result.decoded_psnr, result.network_psnr, train.size(), held.size(), threads, seconds);
-    if (const char* out = std::getenv("IRIS_SLIDE_NETWORK_ONNX_OUT")) {   // NOLINT(concurrency-mt-unsafe)
+    std::printf("C++ trainer: held-out decoded %.3f dB, model %.3f dB (%zu train, %zu held out, %u threads, %.1f s)\n",
+                result.decoded_psnr, result.model_psnr, train.size(), held.size(), threads, seconds);
+    if (const char* out = std::getenv("IRIS_SLIDE_MODEL_ONNX_OUT")) {   // NOLINT(concurrency-mt-unsafe)
         const auto model = N::onnx_model(N::fold(result.weights));
         std::ofstream(out, std::ios::binary).write(reinterpret_cast<const char*>(model.data()), static_cast<std::streamsize>(model.size()));
     }
-    CHECK(result.network_psnr > result.decoded_psnr);
+    CHECK(result.model_psnr > result.decoded_psnr);
 }

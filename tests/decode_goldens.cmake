@@ -18,10 +18,12 @@
 # Extended 2026-12-03 (CipherGoldens_32.17): the single plane's exact pixels, src/grid_8x8.rgb (64 tiles
 # of 256 x 256 RGB in the encoder's tile order), so a viewer's test scores a drawn golden against its
 # source; and the two cipher goldens, cipher/grid_8x8.<encoding>.cpu.iris, the single plane encoded with
-# its slide network trained on the CPU (the same bytes on every platform, D40), its codebook and index
+# its slide model trained on the CPU (the same bytes on every platform, D40), its codebook and index
 # streams, the scanner's I2S 0.1 pairs and a synthetic patient's FHIR clinical stream, every value of
 # both test data (tools/decode_goldens/cipher_goldens.py). Their scores are pinned in
 # decode_goldens_pins.cmake (DECODE_GOLDEN_CIPHER_SCORES). The earlier files are unchanged.
+# The two cipher goldens regenerated 2026-12-03 for the Iris File Extension's flattened CIPHER, the
+# entries' array with no header block before it: each is 18 bytes shorter and scores as before.
 set(DECODE_GOLDENS_URL "https://examples.iris.aptix.bio/decode-goldens")
 
 # <path under the prefix>|<bytes>|<SHA-256>
@@ -35,6 +37,6 @@ set(DECODE_GOLDENS
     "iris/step4/grid_8x8.jpeg.iris|1613089|1377d931767cad2a82e832887c943fda55731ae310f705871b29625f404d934f"
     "iris/step4/grid_8x8.av1.iris|1700181|91d2d06f368e1e1ead84be3f1ca971773e5ee494e37ef838abc19b4a831d55d6"
     "iris/step4/grid_8x8_z5.av1.iris|3518549|9d46d7ea83ec873f83d554d9a42c37f8f8b1e72276163126ec797cde9d22f363"
-    "cipher/grid_8x8.jpeg.cpu.iris|2133285|1f1394b8d8291c766f71911430b3383712c46876c38f5335551810361cb0da95"
-    "cipher/grid_8x8.av1.cpu.iris|2235163|b5d11a8bbb57aac411f91f23b37ffa5ab36f2be81e118f349e427a762cfaa0ff"
+    "cipher/grid_8x8.jpeg.cpu.iris|2133267|7340e2e4f94a55650c3bd0f63aa9fb8294b44859da760e1d4f2d6e0d948f9337"
+    "cipher/grid_8x8.av1.cpu.iris|2235145|1071735a31d9dd3c24bd8397b969812cc86c78f9851978cf9b76ffff373db0eb"
 )

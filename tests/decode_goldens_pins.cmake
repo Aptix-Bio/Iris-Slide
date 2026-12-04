@@ -103,8 +103,8 @@ set(DECODE_GOLDEN_PIXELS
 
 # RTM Testing_05 (CipherGoldens_32.17): each cipher golden's scores against its source, as the encoder's
 # log gave them when the golden was made (tools/decode_goldens/recipe.py scores): <golden>|<final PSNR,
-# dB>|<final SSIM>|<PSNR with the network alone, dB>|<PSNR as decoded, dB>, over all 64 finest-layer
-# tiles. The final scores are what a viewer draws with the network and the codebook before its slot
+# dB>|<final SSIM>|<PSNR with the model alone, dB>|<PSNR as decoded, dB>, over all 64 finest-layer
+# tiles. The final scores are what a viewer draws with the model and the codebook before its slot
 # format, the target a viewer's test holds its own drawing to.
 set(DECODE_GOLDEN_CIPHER_SCORES
     "cipher/grid_8x8.jpeg.cpu.iris|37.5298|0.964540|37.4772|35.7714"

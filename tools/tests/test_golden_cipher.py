@@ -41,11 +41,11 @@ class CipherLayout(unittest.TestCase):
 
 
 class CommandLines(unittest.TestCase):
-    def test_a_cipher_golden_is_the_encoders_reference_network_with_the_i2s_pairs(self) -> None:
+    def test_a_cipher_golden_is_the_encoders_reference_model_with_the_i2s_pairs(self) -> None:
         golden = next(g for g in CIPHER_GOLDENS if g.encoding is Encoding.AV1)
         arguments = cipher_arguments(Path("bin") / "IrisSlideEncoder", Path("set"), golden, Path("work"))
         expected = [str(Path("bin") / "IrisSlideEncoder"), "-s", str(Path("set") / "src" / "grid_8x8" / "grid_8x8.dcm"),
-                    "-o", "work", "-e", "av1", "--network", "reference"]
+                    "-o", "work", "-e", "av1", "--model", "reference"]
         for key, value in I2S_PAIRS:
             expected += ["--i2s", f"{key}={value}"]
         expected += ["--i2s-version", I2S_VERSION]
@@ -130,7 +130,7 @@ class Scores(unittest.TestCase):
     LOG = ("slide = grid_8x8.av1.iris\ntrainer = cpu\ndecoded_psnr_db = 36.8818\nnetwork_psnr_db = 38.5692\n"
            "final_psnr_db = 38.5730\nfinal_ssim = 0.971538\n")
 
-    def test_a_score_pin_is_the_golden_and_its_logs_final_network_and_decoded_scores(self) -> None:
+    def test_a_score_pin_is_the_golden_and_its_logs_final_model_and_decoded_scores(self) -> None:
         self.assertEqual(score_line(PurePosixPath("cipher/grid_8x8.av1.cpu.iris"), self.LOG),
                          '    "cipher/grid_8x8.av1.cpu.iris|38.5730|0.971538|38.5692|36.8818"')
 

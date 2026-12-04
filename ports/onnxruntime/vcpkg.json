@@ -1,7 +1,7 @@
 {
   "name": "onnxruntime",
   "version-semver": "1.32.0",
-  "description": "ONNX Runtime 1.32.0's prebuilt libraries from Microsoft's NuGet package Microsoft.ML.OnnxRuntime, for the encoder's opt-in check of a trained network (IRIS_SLIDE_VALIDATION): its C and C++ API headers and its shared library, with the CPU provider.",
+  "description": "ONNX Runtime 1.32.0's prebuilt libraries from Microsoft's NuGet package Microsoft.ML.OnnxRuntime, for the encoder's opt-in check of a trained model (IRIS_SLIDE_VALIDATION): its C and C++ API headers and its shared library, with the CPU provider.",
   "homepage": "https://onnxruntime.ai",
   "license": "MIT",
   "supports": "(osx & arm64) | (linux & x64) | (windows & x64)"

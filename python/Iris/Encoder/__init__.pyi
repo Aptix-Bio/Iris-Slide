@@ -11,5 +11,5 @@ def encode_slide_file(source: str, outdir: str = ..., quality: int | None = ...,
                       layer_step: int | None = ..., memory_budget: int | None = ..., concurrency: int | None = ...,
                       i2s_attributes: dict[str, str] | None = ..., i2s_version: int = ...,
                       show_progress: bool = ..., encoding: str | None = ..., effort: int | None = ...,
-                      network: str | None = ..., codebook_entries: int | None = ..., codebook_lambda: float | None = ...,
+                      model: str | None = ..., codebook_entries: int | None = ..., codebook_lambda: float | None = ...,
                       samples: int | None = ..., validate: bool | None = ...) -> str: ...

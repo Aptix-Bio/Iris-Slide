@@ -71,7 +71,7 @@ class EncoderArguments(unittest.TestCase):
             "-o", str(folder / "iris" / "step4"),
             "-e", "av1",
             "--layer-step", "4",
-            "--network", "none",
+            "--model", "none",
         ])
 
 

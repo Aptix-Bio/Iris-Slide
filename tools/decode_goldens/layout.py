@@ -90,7 +90,7 @@ class Encode:
 
 @dataclass(frozen=True)
 class CipherGolden:
-    """One cipher golden (CipherGoldens_32.17): the single plane encoded with the reference network
+    """One cipher golden (CipherGoldens_32.17): the single plane encoded with the reference model
     trained on the CPU, its codebook and its index streams, the I2S pairs and a synthetic patient's
     clinical stream; named for the trainer, since only the CPU trainer gives the same bytes on every
     platform (decided 2026-12-03)."""

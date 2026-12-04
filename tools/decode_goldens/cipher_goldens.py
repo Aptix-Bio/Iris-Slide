@@ -1,10 +1,10 @@
 # RTM Testing_05
-"""The cipher goldens (CipherGoldens_32.17): the single-plane source encoded with its slide network,
+"""The cipher goldens (CipherGoldens_32.17): the single-plane source encoded with its slide model,
 as an encode of this repository's encoder writes it by default, with the scanner's I2S pairs and a
-synthetic patient's clinical stream, so a reader of the set meets the network, the codebook, the
+synthetic patient's clinical stream, so a reader of the set meets the model, the codebook, the
 index streams, the attributes and the clinical record in one small file.
 
-Each is the encoder's command line (the reference network trained on the CPU, the same bytes on every
+Each is the encoder's command line (the reference model trained on the CPU, the same bytes on every
 platform, ARCHITECTURE D40), then IrisSlideClinical appending the patient as FHIR JSON. The patient
 and the slide's identifiers are test data and say so: TEST- values, and HL7's HTEST security label on
 every resource. The encoder writes its log beside each, whose final PSNR and SSIM against the source
@@ -19,7 +19,7 @@ from pathlib import Path, PurePosixPath
 from decode_goldens import RecipeError
 from decode_goldens.layout import CIPHER_GOLDENS, CipherGolden
 
-# The longest one encode may take, in seconds: an encode with its network takes about 13 s.
+# The longest one encode may take, in seconds: an encode with its model takes about 13 s.
 CIPHER_TIMEOUT_S = 600
 
 # The I2S version the pairs follow, and the pairs: I2S 0.1's keys (the Iris Interoperability
@@ -100,7 +100,7 @@ def bundle_bytes() -> bytes:
 def cipher_arguments(executable: Path, folder: Path, golden: CipherGolden, work: Path) -> list[str]:
     """The encoder's command line that writes `golden` into `work` from the set's source in `folder`."""
     arguments = [str(executable), "-s", str(folder / golden.source), "-o", str(work), "-e", str(golden.encoding),
-                 "--network", "reference"]
+                 "--model", "reference"]
     for key, value in I2S_PAIRS:
         arguments += ["--i2s", f"{key}={value}"]
     return arguments + ["--i2s-version", I2S_VERSION]
@@ -153,7 +153,7 @@ _INDENT = "    "
 
 def score_line(golden: PurePosixPath, log: str) -> str:
     """The golden's entry of DECODE_GOLDEN_CIPHER_SCORES, read from its log's `key = value` lines:
-    <golden>|<final PSNR>|<final SSIM>|<network PSNR>|<decoded PSNR>. Fails naming a score the log lacks."""
+    <golden>|<final PSNR>|<final SSIM>|<model PSNR>|<decoded PSNR>. Fails naming a score the log lacks."""
     values = dict(line.split(" = ", 1) for line in log.splitlines() if " = " in line)
     missing = [key for key in _SCORES if key not in values]
     if missing:

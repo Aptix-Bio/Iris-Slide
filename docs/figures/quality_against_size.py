@@ -1,4 +1,4 @@
-# The slide network's figure in docs/slide_network.md: quality against the stored slide's size, drawn from
+# The slide model's figure in docs/slide_model.md: quality against the stored slide's size, drawn from
 # quality_against_size.json (the measured numbers) into quality_against_size.svg. Run by hand when the
 # numbers change, with matplotlib 3.x:
 #   python3 docs/figures/quality_against_size.py
@@ -27,7 +27,7 @@ COLOURS = {"surface": ("#fcfcfb", "#0d1117"), "ink": ("#0b0b0b", "#e6edf3"), "mu
            "grid": ("#e4e3df", "#30363d"), "av1": ("#2a78d6", "#3987e5"), "jpeg": ("#eb6834", "#d95926")}
 LIGHT = {name: light for name, (light, _) in COLOURS.items()}
 CODECS = {"av1": ("AV1", "o"), "jpeg": ("JPEG", "s")}
-DRAWN = {"network": ("+ network", "-"), "decoded": ("decoded", ":")}
+DRAWN = {"model": ("+ model", "-"), "decoded": ("decoded", ":")}
 
 
 def themed(svg: str) -> str:
@@ -52,7 +52,7 @@ def main() -> None:
     data = json.loads(DATA.read_text(encoding="utf-8"))
     bar = data["bar"]
     reference = next(r["slide_mb"] for r in data["rungs"] if r["codec"] == "jpeg" and r["quality"] == 90 and r["drawn"] == "decoded")
-    plt.rcParams.update({"svg.fonttype": "none", "svg.hashsalt": "slide-network", "font.size": 10,
+    plt.rcParams.update({"svg.fonttype": "none", "svg.hashsalt": "slide-model", "font.size": 10,
                          "axes.edgecolor": LIGHT["muted"], "axes.labelcolor": LIGHT["ink"],
                          "xtick.color": LIGHT["muted"], "ytick.color": LIGHT["muted"]})
     figure, axis = plt.subplots(figsize=(9, 5.4), facecolor=LIGHT["surface"])
@@ -65,11 +65,11 @@ def main() -> None:
     for codec, (name, marker) in CODECS.items():
         for drawn, (suffix, line) in DRAWN.items():
             rungs = sorted((r for r in data["rungs"] if r["codec"] == codec and r["drawn"] == drawn), key=lambda r: -r["slide_mb"])
-            filled = LIGHT[codec] if drawn == "network" else LIGHT["surface"]
+            filled = LIGHT[codec] if drawn == "model" else LIGHT["surface"]
             axis.plot([r["slide_mb"] for r in rungs], [r["psnr_db"] - bar["psnr_db"] for r in rungs], color=LIGHT[codec],
                       linestyle=line, linewidth=2, marker=marker, markersize=8, markerfacecolor=filled, markeredgewidth=1.8,
                       label=f"{name} {suffix}")
-            if drawn == "network":   # each rung named once, beside its point with the network
+            if drawn == "model":   # each rung named once, beside its point with the model
                 name_rungs(axis, rungs, bar["psnr_db"])
     axis.annotate(f"Original: JPEG q90, {reference:.1f} MB", (reference, 0.0), textcoords="offset points", xytext=(8, 6),
                   fontsize=9, fontweight="bold", color=LIGHT["ink"])   # the slide every rung is compared with

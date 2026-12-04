@@ -4,7 +4,7 @@
  *
  * RTM Encode_23
  *
- * Compiled without fused multiply-add (CMakeLists.txt), as the network's training is: every sum keeps
+ * Compiled without fused multiply-add (CMakeLists.txt), as the model's training is: every sum keeps
  * its order, so the fit is the same bits everywhere. A cell's choice depends on that cell alone, so
  * the cells are shared among threads in fixed chunks without changing a result.
  *
@@ -20,7 +20,7 @@
 #include <string>
 #include <thread>
 
-#include "IrisSlideNetwork.hpp"
+#include "IrisSlideModel.hpp"
 #include "IrisSlideRans.hpp"
 
 namespace IrisSlide::Codebook {
@@ -57,7 +57,7 @@ std::uint16_t least_cost (const float* r, std::span<const double> code, std::spa
 /// depend on how many there are. Returns once every share is done: the fit is the encoder's, before
 /// the main encode, where nothing else waits on it.
 void assign (std::span<const float> residuals, std::span<const double> code, std::span<const double> bits, double lambda,
-             std::span<std::uint16_t> indices, const Network::Workers& workers)
+             std::span<std::uint16_t> indices, const Model::Workers& workers)
 {
     const std::size_t cells = residuals.size() / VALUES;
     std::atomic<std::uint32_t> next {0};
@@ -101,9 +101,10 @@ double log2_of (double value) noexcept
     int exponent = 0;
     const double m = std::frexp(value, &exponent) * 2.0;
     --exponent;
+    constexpr int LAST_POWER = 41;   // with t below 1/3, the next term, t^43 / 43, is below 1e-22
     const double t = (m - 1.0) / (m + 1.0), t2 = t * t;
     double power = t, sum = 0.0;
-    for (int n = 1; n <= 41; n += 2) {
+    for (int n = 1; n <= LAST_POWER; n += 2) {
         sum = sum + power / static_cast<double>(n);
         power = power * t2;
     }
@@ -156,7 +157,7 @@ Fitted fit (std::span<const float> residuals, std::uint32_t entries, double lamb
     for (std::uint32_t e = 1; e < entries; ++e) {
         double total = 0.0;
         for (std::size_t cell = 0; cell < cells; ++cell) cumulative[cell] = total = total + nearest[cell];
-        const double draw = Network::uniform_of(Network::mix(Network::mix(seed) ^ e)) * total;
+        const double draw = Model::uniform_of(Model::mix(Model::mix(seed) ^ e)) * total;
         const auto at = static_cast<std::size_t>(std::upper_bound(cumulative.begin(), cumulative.end(), draw) - cumulative.begin());
         const std::size_t chosen = std::min(at, cells - 1);
         for (std::uint32_t v = 0; v < VALUES; ++v) code[std::size_t{e} * VALUES + v] = residuals[chosen * VALUES + v];
@@ -167,7 +168,7 @@ Fitted fit (std::span<const float> residuals, std::uint32_t entries, double lamb
     std::vector<std::uint16_t> indices(cells, 0);
     std::vector<double> bits(entries, log2_of(static_cast<double>(entries)));
     std::vector<std::uint64_t> counts(entries, 0);
-    const Network::Workers workers(std::clamp<std::uint32_t>(threads, 1, CHUNKS));
+    const Model::Workers workers(std::clamp<std::uint32_t>(threads, 1, CHUNKS));
     for (std::uint32_t iteration = 0; iteration < ITERATIONS; ++iteration) {
         assign(residuals, code, bits, lambda, indices, workers);
         update_entries(residuals, indices, code, counts);

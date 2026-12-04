@@ -1,5 +1,5 @@
 {
- "description": "Quality against slide file size on the test slide (RMS2485 of NCI Imaging Data Commons' RMS-Mutation-Prediction collection, CC BY 4.0: a 27,887 x 30,165-pixel whole-slide image stored losslessly as HTJ2K), each rung decoded and with its slide network (32 hidden units), drawn through ASTC 4x4, the mean of window 1 (rows 23 to 38, columns 43 to 58 of the finest layer) and window 2 (rows 19 to 34, columns 61 to 76) against the lossless source. slide_mb counts the stored slide with its network. Measured 2026-12-01.",
+ "description": "Quality against slide file size on the test slide (RMS2485 of NCI Imaging Data Commons' RMS-Mutation-Prediction collection, CC BY 4.0: a 27,887 x 30,165-pixel whole-slide image stored losslessly as HTJ2K), each rung decoded and with its slide model (32 hidden units), drawn through ASTC 4x4, the mean of window 1 (rows 23 to 38, columns 43 to 58 of the finest layer) and window 2 (rows 19 to 34, columns 61 to 76) against the lossless source. slide_mb counts the stored slide with its model. Measured 2026-12-01.",
  "bar": {
   "label": "the original slide (JPEG q90) as drawn",
   "psnr_db": 35.34,
@@ -37,7 +37,7 @@
   {
    "codec": "av1",
    "quality": 80,
-   "drawn": "network",
+   "drawn": "model",
    "slide_mb": 49.26,
    "psnr_db": 35.618,
    "ssim": 0.98213,
@@ -46,7 +46,7 @@
   {
    "codec": "av1",
    "quality": 75,
-   "drawn": "network",
+   "drawn": "model",
    "slide_mb": 41.3,
    "psnr_db": 35.334,
    "ssim": 0.97927,
@@ -55,7 +55,7 @@
   {
    "codec": "av1",
    "quality": 70,
-   "drawn": "network",
+   "drawn": "model",
    "slide_mb": 34.43,
    "psnr_db": 34.978,
    "ssim": 0.97554,
@@ -100,7 +100,7 @@
   {
    "codec": "jpeg",
    "quality": 90,
-   "drawn": "network",
+   "drawn": "model",
    "slide_mb": 157.91,
    "psnr_db": 35.974,
    "ssim": 0.985,
@@ -109,7 +109,7 @@
   {
    "codec": "jpeg",
    "quality": 85,
-   "drawn": "network",
+   "drawn": "model",
    "slide_mb": 114.9,
    "psnr_db": 35.678,
    "ssim": 0.98233,
@@ -118,7 +118,7 @@
   {
    "codec": "jpeg",
    "quality": 80,
-   "drawn": "network",
+   "drawn": "model",
    "slide_mb": 92.77,
    "psnr_db": 35.43,
    "ssim": 0.97987,
@@ -127,7 +127,7 @@
   {
    "codec": "jpeg",
    "quality": 75,
-   "drawn": "network",
+   "drawn": "model",
    "slide_mb": 79.92,
    "psnr_db": 35.203,
    "ssim": 0.97749,

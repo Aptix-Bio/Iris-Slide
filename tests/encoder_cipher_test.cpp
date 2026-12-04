@@ -1,8 +1,8 @@
 // RTM Encode_21, Encode_22, Encode_23
-// NetworkTraining_32 (EncoderTakesNetwork_32.5, NetworkWritten_32.6, CodebookFit_32.9,
-// IndicesInline_32.10): one encode writes the finished slide with its cipher. The encoder chooses
-// tissue tiles, hands them to the slide's trainer (Iris-Slide's reference network, or the caller's,
-// which completes from any thread at any time), fits the codebook to the network's residual, codes
+// EncoderTakesNetwork_32.5, NetworkWritten_32.6, CodebookFit_32.9,
+// IndicesInline_32.10: one encode writes the finished slide with its cipher. The encoder chooses
+// tissue tiles, hands them to the slide's trainer (Iris-Slide's reference model, or the caller's,
+// which completes from any thread at any time), fits the codebook to the model's residual, codes
 // each finest-layer tile's indices as it compresses the tile, and lays the cipher down before the
 // tile table that points at it, so the slide is sealed once. The slides are made in the test: tissue
 // on the left and glass on the right.
@@ -35,7 +35,7 @@
 using Catch::Matchers::ContainsSubstring;
 using encoder_test::ScratchFolder;
 using encoder_test::wait_for;
-using IrisSlide::EncoderNetwork;
+using IrisSlide::EncoderModel;
 
 namespace {
 constexpr std::uint32_t TILE = IrisSlide::RECUT_TILE;
@@ -125,7 +125,7 @@ struct Seen {
     bool          sample_sizes = true;
 };
 const std::vector<std::uint8_t> STUB_ONNX {0x08, 0x0A, 0x12, 0x04, 'm', 'o', 'c', 'k'};
-IrisSlide::NetworkModel stub_model()
+IrisSlide::TrainedModel stub_model()
 {
     return {.onnx = STUB_ONNX,
             .correct = [](std::span<const std::uint8_t>, std::uint32_t, std::span<float> corrections) {
@@ -153,9 +153,9 @@ TEST_CASE("A caller's trainer is handed the tissue samples and completes later f
         ~JoinedThread() { if (thread.joinable()) thread.join(); }
     } trainer_thread;
     const IrisSlide::EncoderCipher cipher {
-        .network = EncoderNetwork::NETWORK_CALLER,
+        .model = EncoderModel::MODEL_CALLER,
         .samples = 8,
-        .trainer = [seen, &trainer_thread](const IrisSlide::NetworkTrainingInfo& info, IrisSlide::NetworkTrained trained) {
+        .trainer = [seen, &trainer_thread](const IrisSlide::ModelTrainingInfo& info, IrisSlide::ModelTrained trained) {
             seen->tile_length = info.tile_length;
             seen->train = info.train.size();
             seen->held_out = info.held_out.size();
@@ -214,10 +214,10 @@ TEST_CASE("The encoder lets go of a caller's trainer once it has called it and o
     IrisSlide::Encoder encoder;
     {   // the test's cipher goes, so only the encoder's copy holds the trainer
         const IrisSlide::EncoderCipher cipher {
-            .network = EncoderNetwork::NETWORK_CALLER,
+            .model = EncoderModel::MODEL_CALLER,
             .samples = 8,
-            .trainer = [trainer_token, inference_token](const IrisSlide::NetworkTrainingInfo&, IrisSlide::NetworkTrained trained) {
-                IrisSlide::NetworkModel model = stub_model();
+            .trainer = [trainer_token, inference_token](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
+                IrisSlide::TrainedModel model = stub_model();
                 model.correct = [inference_token, stub = std::move(model.correct)](std::span<const std::uint8_t> decoded,
                                                                                 std::uint32_t length, std::span<float> corrections) {
                     return stub(decoded, length, corrections);
@@ -235,7 +235,82 @@ TEST_CASE("The encoder lets go of a caller's trainer once it has called it and o
     CHECK(inference_held.expired());
 }
 
-TEST_CASE("The reference network trains on the slide's tissue and is written with its codebook", "[Encode_22][Encode_23]")
+/// Whether @p held expires within RELEASE_WAIT: what a task lets go of goes once that task returns.
+constexpr std::chrono::seconds RELEASE_WAIT {10};
+template <class T>
+bool expires_within(const std::weak_ptr<T>& held)
+{
+    const auto deadline = std::chrono::steady_clock::now() + RELEASE_WAIT;
+    while (!held.expired() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(encoder_test::POLL);
+    return held.expired();
+}
+
+/// A model whose inference holds @p token and fails the encode, once @p go is set.
+IrisSlide::TrainedModel failing_model(std::shared_ptr<int> token, std::shared_ptr<std::atomic<bool>> go)
+{
+    return {.onnx = STUB_ONNX,
+            .correct = [token = std::move(token), go = std::move(go)](std::span<const std::uint8_t>, std::uint32_t, std::span<float>) {
+                while (!go->load()) std::this_thread::sleep_for(encoder_test::POLL);
+                return Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "the inference failed");
+            }};
+}
+
+TEST_CASE("A failed encode lets go of the caller's inference once its last task calling it returns", "[Encode_22]")
+{
+    // The encoder lets go of the inference once no task is calling it, while the test still holds the
+    // encoder: an inference that held its own encoder would otherwise keep it alive for ever.
+    ScratchFolder folder;
+    auto token = std::make_shared<int>(0);
+    const std::weak_ptr<int> held = token;
+    const auto go = std::make_shared<std::atomic<bool>>(true);
+    IrisSlide::Encoder encoder;
+    {
+        const IrisSlide::EncoderCipher cipher {
+            .model = EncoderModel::MODEL_CALLER,
+            .samples = 8,
+            .trainer = [token, go](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
+                trained(Iris::Result::success(), failing_model(token, go));
+            }};
+        token.reset();
+        encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
+    }
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    REQUIRE(progress.state == IrisSlide::EncoderState::FAILED);
+    CHECK_THAT(progress.error, ContainsSubstring("the inference failed"));
+    CHECK(expires_within(held));
+}
+
+TEST_CASE("An inference that holds its own encoder is let go after a failed encode, and the encoder freed with it", "[Encode_22]")
+{
+    // The inference holds the test's handle to its encoder, so once the test drops its own, the
+    // inference holds the last one; letting the inference go then ends the encoder from one of the
+    // encoder's own tasks, which hands the end to a thread outside its pool.
+    ScratchFolder folder;
+    const auto go = std::make_shared<std::atomic<bool>>(false);
+    std::weak_ptr<IrisSlide::Encoder::element_type> encoder_held;
+    {   // the slot, the token and the test's handle go with this scope: only the encoder holds them after it
+        const auto slot = std::make_shared<IrisSlide::Encoder>();
+        auto token = std::make_shared<int>(0);
+        const IrisSlide::EncoderCipher cipher {
+            .model = EncoderModel::MODEL_CALLER,
+            .samples = 8,
+            .trainer = [token, go, slot](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
+                IrisSlide::TrainedModel model = failing_model(token, go);
+                model.correct = [slot, failing = std::move(model.correct)](std::span<const std::uint8_t> decoded, std::uint32_t length,
+                                                                          std::span<float> corrections) {
+                    return failing(decoded, length, corrections);
+                };
+                trained(Iris::Result::success(), std::move(model));
+            }};
+        IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
+        encoder_held = encoder;
+        *slot = encoder;   // the inference's handle: the cycle the release breaks
+    }
+    go->store(true);   // the inference fails the encode now that its handle is set
+    CHECK(expires_within(encoder_held));
+}
+
+TEST_CASE("The reference model trains on the slide's tissue and is written with its codebook", "[Encode_22][Encode_23]")
 {
     ScratchFolder folder;
     const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, {.samples = 8});
@@ -330,12 +405,12 @@ TEST_CASE("Every encode writes a log beside the slide with its finest layer's fi
         CHECK(value_of(lines, "trainer") == "cpu");
         CHECK(value_of(lines, "finest_tiles") == "24");
         const double decoded = std::stod(value_of(lines, "decoded_psnr_db"));
-        const double network = std::stod(value_of(lines, "network_psnr_db"));
+        const double model = std::stod(value_of(lines, "network_psnr_db"));
         const double final_psnr = std::stod(value_of(lines, "final_psnr_db"));
         const double final_ssim = std::stod(value_of(lines, "final_ssim"));
         CHECK(std::isfinite(decoded));
-        CHECK(network > 0.0);
-        CHECK(final_psnr >= network - 0.01);   // the codebook's entry 0 leaves a cell as the network made it
+        CHECK(model > 0.0);
+        CHECK(final_psnr >= model - 0.01);   // the codebook's entry 0 leaves a cell as the model made it
         CHECK(final_ssim > 0.0);
         CHECK(final_ssim <= 1.0);
         CHECK(std::stod(value_of(lines, "codebook_bits_per_cell")) < 5.0);   // 16 entries take 4 bits a cell uncoded, with room for the lanes
@@ -354,7 +429,7 @@ TEST_CASE("A Z-stack's log scores its in-focus plane, the one Iris-Slide shows",
     const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path,
                                        .encoding = IrisSlide::TILE_ENCODING_AV1, .quality = 80,
                                        .subsampling = IrisSlide::SUBSAMPLE_420, .concurrency = 4};
-    REQUIRE(IrisSlide::create_encoder(desc, {.network = EncoderNetwork::NETWORK_NONE}, std::make_unique<FocusedStackSource>(SLIDE), encoder).succeeded());
+    REQUIRE(IrisSlide::create_encoder(desc, {.model = EncoderModel::MODEL_NONE}, std::make_unique<FocusedStackSource>(SLIDE), encoder).succeeded());
     REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
     const IrisSlide::EncoderProgress progress = wait_for(encoder);
     INFO(progress.error);
@@ -366,12 +441,12 @@ TEST_CASE("A Z-stack's log scores its in-focus plane, the one Iris-Slide shows",
     CHECK(decoded < FLAT_PLANE_PSNR_DB);   // the tissue's error, where a flat plane's is all but none
 }
 
-TEST_CASE("A Z-stack's network is trained on its in-focus plane, the one Iris-Slide shows", "[Encode_21][Encode_25]")
+TEST_CASE("A Z-stack's model is trained on its in-focus plane, the one Iris-Slide shows", "[Encode_21][Encode_25]")
 {
     // Decided 2026-12-03: the samples are chosen, decoded and scored on the plane a viewer opens on,
-    // where they were taken from the first plane, in an emulated stack the most blurred, and a network
+    // where they were taken from the first plane, in an emulated stack the most blurred, and a model
     // trained there made the in-focus plane worse. Here only the middle plane holds tissue, so a
-    // network trained on the first finds nothing to train on.
+    // model trained on the first finds nothing to train on.
     ScratchFolder folder;
     IrisSlide::Encoder encoder;
     const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path,
@@ -394,9 +469,9 @@ TEST_CASE("A trainer that fails fails the encode with its message, and no slide 
 {
     ScratchFolder folder;
     const IrisSlide::EncoderCipher cipher {
-        .network = EncoderNetwork::NETWORK_CALLER,
+        .model = EncoderModel::MODEL_CALLER,
         .samples = 4,
-        .trainer = [](const IrisSlide::NetworkTrainingInfo&, IrisSlide::NetworkTrained trained) {
+        .trainer = [](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
             trained(Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "the GPU went away"), {});
         }};
     const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
@@ -416,8 +491,8 @@ TEST_CASE("An encoder cipher the encoder cannot honour is refused by name before
         CHECK(created.failed());
         CHECK_THAT(created.message, ContainsSubstring(names));
     };
-    refused({.network = EncoderNetwork::NETWORK_CALLER}, "NETWORK_CALLER was asked for with no trainer");
-    refused({.trainer = [](const IrisSlide::NetworkTrainingInfo&, IrisSlide::NetworkTrained) {}}, "a trainer was given with a network other than NETWORK_CALLER");
+    refused({.model = EncoderModel::MODEL_CALLER}, "MODEL_CALLER was asked for with no trainer");
+    refused({.trainer = [](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained) {}}, "a trainer was given with a model other than MODEL_CALLER");
     refused({.codebook_entries = 1}, "a codebook of 1 entries");
     refused({.codebook_lambda = -1.F}, "a codebook lambda of -1");
     refused({.samples = 0}, "0 samples");
@@ -430,8 +505,8 @@ TEST_CASE("A slide of glass alone has no tissue to train on and is written witho
     ScratchFolder folder;
     bool called = false;
     const IrisSlide::EncoderCipher cipher {
-        .network = EncoderNetwork::NETWORK_CALLER,
-        .trainer = [&called](const IrisSlide::NetworkTrainingInfo&, IrisSlide::NetworkTrained trained) {
+        .model = EncoderModel::MODEL_CALLER,
+        .trainer = [&called](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
             called = true;
             trained(Iris::Result::success(), stub_model());
         }};
@@ -445,15 +520,39 @@ TEST_CASE("A slide of glass alone has no tissue to train on and is written witho
     CHECK_FALSE(got.model.serialized);
 }
 
+TEST_CASE("A caller's trainer the encoder never calls, on a slide of glass alone, is let go once the encode is done",
+          "[Encode_22]")
+{
+    // The encoder holds a caller's trainer only until it calls it or the encode ends, so one that is
+    // never called is not kept for the encoder's lifetime (style guide, Resources).
+    ScratchFolder folder;
+    auto token = std::make_shared<int>(0);
+    const std::weak_ptr<int> held = token;
+    IrisSlide::Encoder encoder;
+    {   // the test's cipher goes, so only the encoder's copy holds the trainer
+        const IrisSlide::EncoderCipher cipher {
+            .model = EncoderModel::MODEL_CALLER,
+            .trainer = [token](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
+                trained(Iris::Result::success(), stub_model());
+            }};
+        token.reset();
+        encoder = start(std::make_unique<TissueSource>(SLIDE, true), folder.path, cipher);
+    }
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    INFO(progress.error);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    CHECK(held.expired());
+}
+
 TEST_CASE("A trainer that completes after its encode was interrupted and dropped reaches nothing", "[Encode_22]")
 {
     ScratchFolder folder;
     std::atomic<bool> handed {false};
-    IrisSlide::NetworkTrained kept;
+    IrisSlide::ModelTrained kept;
     const IrisSlide::EncoderCipher cipher {
-        .network = EncoderNetwork::NETWORK_CALLER,
+        .model = EncoderModel::MODEL_CALLER,
         .samples = 4,
-        .trainer = [&kept, &handed](const IrisSlide::NetworkTrainingInfo&, IrisSlide::NetworkTrained trained) {
+        .trainer = [&kept, &handed](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
             kept = trained;   // completed later, below
             handed.store(true);
         }};
@@ -468,10 +567,10 @@ TEST_CASE("A trainer that completes after its encode was interrupted and dropped
 
 #if IRIS_SLIDE_VALIDATION
 #include "IrisSlideModelValidation.hpp"
-#include "IrisSlideNetwork.hpp"
+#include "IrisSlideModel.hpp"
 
-// RTM Encode_24: the trained network run through ONNX Runtime before it is embedded.
-TEST_CASE("With validation, the reference network runs in ONNX Runtime as its own inference does, and is embedded", "[Encode_24]")
+// RTM Encode_24: the trained model run through ONNX Runtime before it is embedded.
+TEST_CASE("With validation, the reference model runs in ONNX Runtime as its own inference does, and is embedded", "[Encode_24]")
 {
     ScratchFolder folder;
     const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, {.samples = 8, .validate = true});
@@ -480,9 +579,9 @@ TEST_CASE("With validation, the reference network runs in ONNX Runtime as its ow
     REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
 }
 
-TEST_CASE("The reference network's graph in ONNX Runtime agrees with its C++ inference within one 8-bit level", "[Encode_24]")
+TEST_CASE("The reference model's graph in ONNX Runtime agrees with its C++ inference within one 8-bit level", "[Encode_24]")
 {
-    namespace N = IrisSlide::Network;
+    namespace N = IrisSlide::Model;
     TissueSource source(SLIDE);
     std::vector<std::vector<std::uint8_t>> decoded, original;
     for (std::uint32_t x = 0; x < 2; ++x) {
@@ -500,13 +599,13 @@ TEST_CASE("The reference network's graph in ONNX Runtime agrees with its C++ inf
     const std::vector<N::TrainingTile> train {{.decoded = decoded[0], .source = original[0]}};
     const N::TrainResult result = N::train({.train = train, .tile_length = TILE, .recipe = {.steps = 100, .batch = 512}, .threads = 4});
     const auto onnx = N::onnx_model(N::fold(result.weights));
-    const IrisSlide::NetworkModel model {
+    const IrisSlide::TrainedModel model {
         .onnx = {onnx.begin(), onnx.end()},
         .correct = [weights = result.weights](std::span<const std::uint8_t> tile, std::uint32_t length, std::span<float> corrections) {
             N::tile_corrections(weights, tile, length, corrections);
             return Iris::Result::success();
         }};
-    const std::vector<IrisSlide::NetworkSample> samples {{.decoded = decoded[1], .source = original[1]}, {.decoded = decoded[0], .source = original[0]}};
+    const std::vector<IrisSlide::ModelSample> samples {{.decoded = decoded[1], .source = original[1]}, {.decoded = decoded[0], .source = original[0]}};
     const IrisSlide::ModelValidation found = IrisSlide::validate_model(model, samples, TILE);
     std::printf("ONNX Runtime against the C++ inference: largest difference %.6f (%.3f 8-bit levels) over %u tiles\n",
                 double(found.largest_difference), double(found.largest_difference) * 255.0, found.samples);
@@ -516,12 +615,12 @@ TEST_CASE("The reference network's graph in ONNX Runtime agrees with its C++ inf
 
 TEST_CASE("A model ONNX Runtime cannot load, or whose graph disagrees with its inference, fails the encode by name", "[Encode_24]")
 {
-    const auto failed = [](IrisSlide::NetworkModel model, const std::string& names) {
+    const auto failed = [](IrisSlide::TrainedModel model, const std::string& names) {
         ScratchFolder folder;
-        auto kept = std::make_shared<IrisSlide::NetworkModel>(std::move(model));
+        auto kept = std::make_shared<IrisSlide::TrainedModel>(std::move(model));
         const IrisSlide::EncoderCipher cipher {
-            .network = EncoderNetwork::NETWORK_CALLER, .samples = 4,
-            .trainer = [kept](const IrisSlide::NetworkTrainingInfo&, IrisSlide::NetworkTrained trained) { trained(Iris::Result::success(), *kept); },
+            .model = EncoderModel::MODEL_CALLER, .samples = 4,
+            .trainer = [kept](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) { trained(Iris::Result::success(), *kept); },
             .validate = true};
         const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
         const IrisSlide::EncoderProgress progress = wait_for(encoder);
@@ -530,11 +629,11 @@ TEST_CASE("A model ONNX Runtime cannot load, or whose graph disagrees with its i
     };
     failed(stub_model(), "does not load");
     // A real graph whose inference claims no correction at all: the two disagree.
-    namespace N = IrisSlide::Network;
+    namespace N = IrisSlide::Model;
     N::Weights weights {};
     for (std::size_t at = 0; at < weights.second_bias.size(); ++at) weights.second_bias[at] = 0.25F;   // every value + 0.0625
     const auto onnx = N::onnx_model(N::fold(weights));
-    IrisSlide::NetworkModel disagreeing = stub_model();
+    IrisSlide::TrainedModel disagreeing = stub_model();
     disagreeing.onnx.assign(onnx.begin(), onnx.end());
     failed(disagreeing, "differ from its own inference");
 }

@@ -10,8 +10,9 @@
 #include "IrisSlidePriv.hpp"
 #include "IrisSlideCipherAppend.hpp"
 #include "IrisSlideIndexFile.hpp"
+#include "IrisSlideCipherRollback.hpp"   // SlideFields and put_back
 #include "IrisSlideRans.hpp"
-#include "IrisSlideNetwork.hpp"   // Network::OUTPUTS, the contract's cell
+#include "IrisSlideCell.hpp"   // Model::OUTPUTS, the contract's cell
 
 #include <algorithm>
 #include <array>
@@ -43,26 +44,14 @@ using HeaderBlock  = blocks::FILE_HEADER;
 using SummaryBlock = blocks::FILE_SUMMARY;
 using TableBlock   = blocks::TILE_TABLE;
 
-/// The first IFE version with the codec cipher's entries, as IFE generates it (major << 16 | minor).
-constexpr std::uint32_t FIRST_CIPHER_VERSION = blocks::CIPHER_ENTRIES::since;
+/// The first IFE version with the codec cipher's entries and the blocks they name, as IFE generates it
+/// (major << 16 | minor): the version that first defines the cipher's ONNX model block.
+constexpr std::uint32_t FIRST_CIPHER_VERSION = blocks::CIPHER_ONNX_MODEL::since;
 using Cipher::CELL_SIDE;   ///< the side of a cell the contract's corrections and a codebook entry cover
 /// Room past the run's own bytes for the blocks' headers, the stream offsets and each stream's
 /// framing: a reservation, so only the pages written cost anything.
 constexpr std::size_t   CAPACITY_SLACK = std::size_t{1} << 20;
 constexpr std::size_t   FRAMING_A_TILE = 64;
-
-/// What the slide's own blocks record, read from its mapping, so a failed append can put it back.
-struct SlideFields {
-    std::uint64_t file_size   = 0;
-    std::uint32_t version     = 0;   // major << 16 | minor
-    std::uint16_t major       = 0, minor = 0;
-    std::uint32_t revision    = 0;
-    File::Offset  tile_table  = File::constants::NULL_OFFSET;
-    File::Offset  summary     = File::constants::NULL_OFFSET;
-    File::Offset  cipher      = File::constants::NULL_OFFSET;
-    File::Offset  run_offset  = File::constants::NULL_OFFSET;
-    std::uint64_t run_size    = 0;
-};
 
 /// @p path mapped, its structure validated and lifted; throws naming the path and IFE's message.
 File::Parser parsed(const std::filesystem::path& path, const File::Abstraction::File*& file)
@@ -113,34 +102,31 @@ std::span<const File::BYTE> bytes_of(const Iris::Buffer& buffer) noexcept
     return {static_cast<const File::BYTE*>(buffer->data()), buffer->size()};
 }
 
-/// @p value stored at @p offset of @p file, little-endian through IFE's store (D1).
-template <std::unsigned_integral T>
-void write_at(std::fstream& file, std::uint64_t offset, T value)
-{
-    std::array<File::BYTE, sizeof(T)> bytes {};
-    File::store<T>(bytes.data(), value);
-    file.seekp(static_cast<std::streamoff>(offset));
-    file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-}
+}  // namespace
 
-/// The slide's header, FILE_SUMMARY's CIPHER_RUN pair and the tile table's CIPHER_OFFSET put back as
-/// @p fields recorded them, and its appended bytes cut off, so a failed append leaves the slide as it
-/// found it. Called after the mapping is closed, which Windows needs before the file is resized.
-/// Returns why the slide could not be put back, naming the path and the step, or an empty string.
-std::string put_back(const std::filesystem::path& path, const SlideFields& fields) noexcept
+// IrisSlideCipherRollback.hpp: declared there so a test reaches it.
+std::string put_back (const std::filesystem::path& path, const SlideFields& fields) noexcept
 {
     try {
-        std::fstream slide(path, std::ios::in | std::ios::out | std::ios::binary);
-        if (!slide) return path.string() + " could not be opened to put back its header";
-        write_at<std::uint64_t>(slide, fields.tile_table + TableBlock::offset::CIPHER_OFFSET, fields.cipher);
+        // Mapped writable as the append mapped it, over no less than the slide it recorded, and each
+        // field stored through IFE's store (D1).
+        std::error_code sized;
+        const std::uintmax_t size = std::filesystem::file_size(path, sized);
+        if (sized) return path.string() + " could not be opened to put back its header: " + sized.message();
+        Iris::Memory memory;
+        const Iris::Result mapped = Iris::create_memory(
+            {.capacity = static_cast<std::size_t>(std::max<std::uintmax_t>(size, fields.file_size)), .filepath = path}, memory);
+        if (mapped.failed()) return path.string() + " could not be opened to put back its header: " + mapped.message;
+        File::BYTE* base = memory.base();
+        File::store<std::uint64_t>(base + fields.tile_table + TableBlock::offset::CIPHER_OFFSET, fields.cipher);
         if (fields.summary != File::constants::NULL_OFFSET) {
-            write_at<std::uint64_t>(slide, fields.summary + SummaryBlock::offset::CIPHER_RUN_OFFSET, fields.run_offset);
-            write_at<std::uint64_t>(slide, fields.summary + SummaryBlock::offset::CIPHER_RUN_SIZE, fields.run_size);
+            File::store<std::uint64_t>(base + fields.summary + SummaryBlock::offset::CIPHER_RUN_OFFSET, fields.run_offset);
+            File::store<std::uint64_t>(base + fields.summary + SummaryBlock::offset::CIPHER_RUN_SIZE, fields.run_size);
         }
-        write_at<std::uint64_t>(slide, HeaderBlock::offset::FILE_SIZE, fields.file_size);
-        write_at<std::uint32_t>(slide, HeaderBlock::offset::FILE_REVISION, fields.revision);
-        slide.close();
-        if (slide.fail()) return path.string() + "'s header could not be written back";
+        File::store<std::uint64_t>(base + HeaderBlock::offset::FILE_SIZE, fields.file_size);
+        File::store<std::uint32_t>(base + HeaderBlock::offset::FILE_REVISION, fields.revision);
+        memory.close();
+        // Closed first, then resized by path: the one order Windows allows (IrisMemory.hpp).
         std::error_code resized;
         std::filesystem::resize_file(path, fields.file_size, resized);
         if (resized)
@@ -150,6 +136,8 @@ std::string put_back(const std::filesystem::path& path, const SlideFields& field
         return path.string() + " could not be put back: " + error.what();
     }
 }
+
+namespace {
 
 /// Each tile's stream coded: its lanes' runs in `lanes`, over bytes `scratch` holds.
 struct CodedTiles {
@@ -256,7 +244,7 @@ void check_against(const CipherAppendDesc& desc, const File::Abstraction::File& 
         refuse(desc, "indices for " + std::to_string(desc.tile_indices.size()) + " tiles; its layers have " + std::to_string(tiles));
     const std::uint32_t length = file.tileTable.tileLength;
     if (length % CELL_SIDE != 0) refuse(desc, "a tile length of " + std::to_string(length) + ", which 4 x 4 cells do not divide");
-    const std::size_t cells = Network::cells_of(length);
+    const std::size_t cells = Model::cells_of(length);
     for (std::size_t tile = 0; tile < desc.tile_indices.size(); ++tile) {
         const auto indices = desc.tile_indices[tile];
         if (indices.empty()) continue;
@@ -409,7 +397,7 @@ IndexFile read_index_file(const std::filesystem::path& path, const File::Abstrac
     constexpr std::array<std::uint8_t, 4> MAGIC {'I', 'R', 'V', 'Q'};
     constexpr std::uint16_t VERSION = 2;
     constexpr std::size_t   HEADER_BYTES = At::END;   // MAGIC to CELLS
-    constexpr std::uint16_t CONTRACT_VALUES = Network::OUTPUTS;   // RGB of a cell, MODEL_CONTRACT_RGB_CORRECTIONS
+    constexpr std::uint16_t CONTRACT_VALUES = Model::OUTPUTS;   // RGB of a cell, MODEL_CONTRACT_RGB_CORRECTIONS
 
     std::ifstream stream(path, std::ios::binary);
     if (!stream) throw std::invalid_argument(path.string() + " could not be read");
@@ -439,7 +427,7 @@ IndexFile read_index_file(const std::filesystem::path& path, const File::Abstrac
     const std::uint64_t layer_tiles = std::uint64_t{layers[out.layer].xTiles} * layers[out.layer].yTiles;
     if (tiles != layer_tiles)
         refuse_index("count of " + std::to_string(tiles) + " tiles; layer " + std::to_string(out.layer) + " has " + std::to_string(layer_tiles));
-    const std::uint32_t tile_cells = Network::cells_of(file.tileTable.tileLength);
+    const std::uint32_t tile_cells = Model::cells_of(file.tileTable.tileLength);
     if (cells != tile_cells)
         refuse_index("count of " + std::to_string(cells) + " cells a tile; a tile of " + std::to_string(file.tileTable.tileLength) +
                      " pixels has " + std::to_string(tile_cells));

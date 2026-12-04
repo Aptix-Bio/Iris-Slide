@@ -14,9 +14,9 @@ option(IRIS_BUILD_ENCODER "Build the IrisSlide Encoder executable" ON)
 option(IRIS_BUILD_PYTHON "Build IrisSlide Python modules" OFF)
 option(IRIS_SYSTEM_DEPENDENCIES "Find the third-party libraries installed on the system instead of through vcpkg" OFF)
 option(IRIS_SLIDE_BUILD_TESTS "Build the Catch2 tests in tests/ (vcpkg.json's tests feature)" OFF)
-# RTM Encode_24 (NetworkTraining_32): the encoder runs a trained network through ONNX Runtime before
+# RTM Encode_24 (ModelValidation_32.12): the encoder runs a trained model through ONNX Runtime before
 # it embeds it, when a caller asks (EncoderCipher::validate). Off by default: a release carries no ORT.
-option(IRIS_SLIDE_VALIDATION "Check a trained network in ONNX Runtime before it is embedded (vcpkg.json's validation feature)" OFF)
+option(IRIS_SLIDE_VALIDATION "Check a trained model in ONNX Runtime before it is embedded (vcpkg.json's validation feature)" OFF)
 
 # VcpkgCaching_2 (RTM Build_01, Build_05): every dependency, first-party and third-party, comes
 # from vcpkg.json through cmake/toolchains/vcpkg.cmake, prebuilt from vcpkg's binary cache,
@@ -139,7 +139,7 @@ set (
     unofficial::dav1d::dav1d
 )
 set (IrisSlideEncoderDependencies ${IrisSlideDependencies} Threads::Threads)
-# RTM Encode_24: ONNX Runtime for the encoder's check of a trained network, when asked for.
+# RTM Encode_24: ONNX Runtime for the encoder's check of a trained model, when asked for.
 if (IRIS_SLIDE_VALIDATION)
     find_package(onnxruntime CONFIG REQUIRED)
     list(APPEND IrisSlideEncoderDependencies onnxruntime::onnxruntime)
@@ -183,11 +183,11 @@ function(iris_slide_optimise_kernels)
         PROPERTIES COMPILE_OPTIONS "$<$<AND:$<CONFIG:Debug>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-O2>")   # MSVC refuses /O2 with its debug /RTC1
 endfunction()
 iris_slide_optimise_kernels()
-# RTM Encode_19, Encode_23 (NetworkTraining_32, ARCHITECTURE D40): the network and the codebook fit to the same bits on every
+# RTM Encode_19, Encode_23 (AcrossPlatforms_32.11, ARCHITECTURE D40): the model and the codebook fit to the same bits on every
 # platform only if no product is fused into an add, so their files are compiled without contraction:
 # Clang and GCC contract by default, MSVC's /fp:precise does not since Visual Studio 2022.
 set_source_files_properties(
-    ${PROJECT_SOURCE_DIR}/src/IrisSlideNetwork.cpp
+    ${PROJECT_SOURCE_DIR}/src/IrisSlideModel.cpp
     ${PROJECT_SOURCE_DIR}/src/IrisSlideCodebook.cpp
     PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/fp:precise,-ffp-contract=off>")
 set (
@@ -206,11 +206,11 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideClinical.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideEncoderFit.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideFidelity.cpp
-    # The slide's network and codebook are fitted by the encoder alone, their passes on Iris-Headers'
+    # The slide's model and codebook are fitted by the encoder alone, their passes on Iris-Headers'
     # thread pool (IrisAsync.cpp, above) and their held-out scores by the encode's one PSNR routine
     # (IrisSlideFidelity.cpp); a reader compiles neither and takes the cell edge, cells_of and the
-    # contract's outputs from IrisSlideNetwork.hpp (NetworkTraining_32).
-    ${SLIDE_SOURCE_DIR}/IrisSlideNetwork.cpp
+    # contract's outputs from IrisSlideCell.hpp, which brings neither (CodebookFit_32.9).
+    ${SLIDE_SOURCE_DIR}/IrisSlideModel.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideCodebook.cpp
 )
 if (IRIS_SLIDE_VALIDATION)

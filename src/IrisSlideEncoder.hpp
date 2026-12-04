@@ -27,7 +27,7 @@ using PressureProbe = MemoryPressure (*)() noexcept;
 [[nodiscard]] Result create_encoder (const EncoderDesc& desc, std::unique_ptr<Source> source, Encoder& encoder,
                                      PressureProbe probe = memory_pressure) noexcept;
 /// As above, with the slide's cipher (include/IrisSlideEncoderCipher.hpp) in place of the reference
-/// network's.
+/// model's.
 [[nodiscard]] Result create_encoder (const EncoderDesc& desc, const EncoderCipher& cipher, std::unique_ptr<Source> source,
                                      Encoder& encoder, PressureProbe probe = memory_pressure) noexcept;
 } // END IRIS SLIDE NAMESPACE

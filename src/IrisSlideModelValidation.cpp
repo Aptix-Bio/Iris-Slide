@@ -1,6 +1,6 @@
 /**
  * @file IrisSlideModelValidation.cpp
- * @brief A trained network run through ONNX Runtime before the encoder embeds it (NetworkTraining_32).
+ * @brief A trained model run through ONNX Runtime before the encoder embeds it (ModelValidation_32.12).
  *
  * RTM Encode_24
  *
@@ -18,18 +18,18 @@
 
 #include <onnxruntime_cxx_api.h>
 
-#include "IrisSlideNetwork.hpp"
+#include "IrisSlideModel.hpp"
 
 namespace IrisSlide {
 namespace {
-constexpr std::int64_t  CONTRACT_CHANNELS = Network::OUTPUTS;   ///< a 4 x 4 cell's RGB: MODEL_CONTRACT_RGB_CORRECTIONS
-using Network::CELL_SIDE;
-using Network::CHANNELS;   ///< red, green and blue
+constexpr std::int64_t  CONTRACT_CHANNELS = Model::OUTPUTS;   ///< a 4 x 4 cell's RGB: MODEL_CONTRACT_RGB_CORRECTIONS
+using Model::CELL_SIDE;
+using Model::CHANNELS;   ///< red, green and blue
 constexpr std::size_t   SAMPLES_RUN = 4;
 
 [[noreturn]] void refuse (const std::string& why)
 {
-    throw std::runtime_error("the slide's network does not run in ONNX Runtime: " + why);
+    throw std::runtime_error("the slide's model does not run in ONNX Runtime: " + why);
 }
 
 Ort::Env& environment ()
@@ -71,7 +71,7 @@ std::vector<Ort::Float16_t> input_of (std::span<const std::uint8_t> decoded, std
 {
     std::vector<Ort::Float16_t> input(decoded.size());
     for (std::size_t at = 0; at < decoded.size(); ++at)
-        input[contract_index(at, length)] = Ort::Float16_t::FromBits(Iris::File::float_to_half(static_cast<float>(decoded[at]) / Network::EIGHT_BIT));
+        input[contract_index(at, length)] = Ort::Float16_t::FromBits(Iris::File::float_to_half(static_cast<float>(decoded[at]) / Model::EIGHT_BIT));
     return input;
 }
 
@@ -81,7 +81,7 @@ std::vector<Ort::Float16_t> input_of (std::span<const std::uint8_t> decoded, std
 float largest_difference (const Ort::Float16_t* corrections, std::span<const float> own, std::uint32_t length)
 {
     float largest = 0.F;
-    for (std::size_t at = 0; at < Network::tile_bytes(length); ++at) {
+    for (std::size_t at = 0; at < Model::tile_bytes(length); ++at) {
         const float value = Iris::File::half_to_float(corrections[contract_index(at, length)].val);
         if (!std::isfinite(value)) refuse("a correction it gives is not finite");
         if (!own.empty()) largest = std::max(largest, std::abs(value - own[at]));
@@ -90,11 +90,11 @@ float largest_difference (const Ort::Float16_t* corrections, std::span<const flo
 }
 } // namespace
 
-ModelValidation validate_model (const NetworkModel& model, std::span<const NetworkSample> samples, std::uint32_t tile_length)
+ModelValidation validate_model (const TrainedModel& model, std::span<const ModelSample> samples, std::uint32_t tile_length)
 {
     if (model.onnx.empty()) refuse("it has no bytes");
     if (tile_length == 0 || tile_length % CELL_SIDE != 0) refuse("a tile length of " + std::to_string(tile_length) + ", which 4 x 4 cells do not divide");
-    const auto cells = static_cast<std::int64_t>(Network::cells_across(tile_length));
+    const auto cells = static_cast<std::int64_t>(Model::cells_across(tile_length));
     std::optional<Ort::Session> session;
     try {
         Ort::SessionOptions options;
@@ -117,7 +117,7 @@ ModelValidation validate_model (const NetworkModel& model, std::span<const Netwo
     const std::array<std::int64_t, 4> shape {1, CONTRACT_CHANNELS, cells, cells};
     const char* inputs[] = {input_name.c_str()};
     const char* outputs[] = {output_name.c_str()};
-    std::vector<float> own(Network::tile_bytes(tile_length));
+    std::vector<float> own(Model::tile_bytes(tile_length));
     for (std::size_t at = 0; at < std::min(samples.size(), SAMPLES_RUN); ++at) {
         std::vector<Ort::Float16_t> input = input_of(samples[at].decoded, tile_length);
         Ort::Value tensor = Ort::Value::CreateTensor<Ort::Float16_t>(memory, input.data(), input.size(), shape.data(), shape.size());

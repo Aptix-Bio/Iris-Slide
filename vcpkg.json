@@ -50,7 +50,7 @@
       ]
     },
     "validation": {
-      "description": "The encoder's opt-in check of a trained network (IRIS_SLIDE_VALIDATION=ON, NetworkTraining_32): ONNX Runtime's prebuilt library (ports/onnxruntime) loads the model and runs it before it is embedded",
+      "description": "The encoder's opt-in check of a trained model (IRIS_SLIDE_VALIDATION=ON, ModelValidation_32.12): ONNX Runtime's prebuilt library (ports/onnxruntime) loads the model and runs it before it is embedded",
       "dependencies": [
         {
           "name": "onnxruntime",

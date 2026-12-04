@@ -23,8 +23,10 @@
 #include "IFE_Builder.hpp"
 #include "IrisBuffer.hpp"
 #include "IrisCore.hpp"
+#include "IrisMemory.hpp"
 #include "IrisSlideCipherAppend.hpp"
 #include "IrisSlideIndexFile.hpp"
+#include "IrisSlideCipherRollback.hpp"
 #include "IrisSlideCore.hpp"
 #include "IrisSlideTiles.hpp"
 #include "encoder_test_support.hpp"
@@ -45,7 +47,6 @@ constexpr std::uint32_t ENTRIES = 3;
 constexpr std::uint16_t VALUES = 48;
 constexpr float MULTIPLIER = 0.5F;
 
-/// A folder of its own, removed with everything in it when the test leaves.
 /// Each tile's stored stream: an empty JPEG, its start and end markers alone.
 constexpr std::array<Iris::File::BYTE, 4> TILE_STREAM {0xFF, 0xD8, 0xFF, 0xD9};
 
@@ -146,7 +147,6 @@ std::span<const std::uint8_t> bytes_of(const Iris::Buffer& buffer)
     return {static_cast<const std::uint8_t*>(buffer->data()), buffer->size()};
 }
 
-/// FNV-1a 64 of @p bytes.
 /// A little-endian writer for the version-2 index file, through IFE's store, as the reader loads it;
 /// a signed integer is stored as its unsigned type's bytes.
 struct Bytes {
@@ -248,13 +248,14 @@ TEST_CASE("A slide whose cipher cannot be read opens, refuses its cipher with IF
     const auto path = write_slide(folder.path);
     const Cipher cipher;
     const IrisSlide::CipherAppendInfo appended = appended_to(cipher.desc(path));
-    {   // CIPHER, the run's first block, names itself as its entries: a block of another kind, which IFE's reader refuses
-        std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
-        std::array<Iris::File::BYTE, sizeof(std::uint64_t)> slot {};
-        Iris::File::store<std::uint64_t>(slot.data(), appended.at);
-        file.seekp(static_cast<std::streamoff>(appended.at + Iris::File::blocks::CIPHER::offset::ENTRIES_OFFSET));
-        file.write(reinterpret_cast<const char*>(slot.data()), static_cast<std::streamsize>(slot.size()));
-        REQUIRE(file.good());
+    {   // The first entry's model slot names CIPHER itself, the run's first block: a block of another
+        // kind, which IFE's reader refuses
+        using CipherBlock = Iris::File::blocks::CIPHER;
+        Iris::Memory memory;
+        REQUIRE(Iris::create_memory({.capacity = std::filesystem::file_size(path), .filepath = path}, memory).succeeded());
+        Iris::File::store<std::uint64_t>(memory.base() + appended.at + CipherBlock::header_size +
+                                         CipherBlock::CIPHER_ENTRY::offset::ONNX_MODEL_OFFSET, appended.at);
+        memory.close();
     }
     const auto slide = open(path);
 
@@ -305,8 +306,10 @@ TEST_CASE("The appended run is the same bytes on every platform", "[Encode_18]")
 {
     // The table from the counts, the rANS coder and IFE's framing are integer arithmetic alone, so a
     // Windows, Linux or wasm32 build writes the bytes a macOS build does, and reads them the same way.
-    // The length and hash were taken from the first macOS arm64 run (Apple clang 21, 2026-12-02); every
-    // other cell has to reproduce them.
+    // The length and hash were taken from the first macOS arm64 run (Apple clang 21, 2026-12-02), and
+    // taken again for IFE's flattened CIPHER (Aptix-Bio/Iris-File-Extension#21: no header block before
+    // the entries, 18 bytes fewer) from a Windows x64 clang-cl run (2026-12-03); every other cell has
+    // to reproduce them.
     const encoder_test::ScratchFolder folder("cipher");
     const auto path = write_slide(folder.path);
     const Cipher cipher;
@@ -314,8 +317,8 @@ TEST_CASE("The appended run is the same bytes on every platform", "[Encode_18]")
     const auto after = file_bytes(path);
     const std::uint64_t hash = fnv1a(std::span(after).subspan(static_cast<std::size_t>(appended.at)));
     INFO("FNV-1a of the run and its streams: 0x" << std::hex << hash);
-    CHECK(appended.total == 554U);
-    CHECK(hash == 0x0976E6B3E51129EDULL);
+    CHECK(appended.total == 536U);
+    CHECK(hash == 0x73CEC49198015E89ULL);
 }
 
 TEST_CASE("A slide with no cipher is a value: every field empty, and every tile's indices zero", "[Api_08]")
@@ -411,6 +414,27 @@ TEST_CASE("An append is refused before anything is written, naming the field, an
     CHECK(again.failed());
     CHECK_THAT(again.message, ContainsSubstring("already carries a cipher"));
     CHECK(file_bytes(path) == appended);
+}
+
+TEST_CASE("A failed append's rollback that cannot reach the slide says so, naming the path and the step", "[Encode_18]")
+{
+    // put_back reports a slide it cannot open for writing, which an append then names beside its own
+    // failure: a path with no file, and a folder where the slide was. A folder refuses every user,
+    // since a slide made read-only is still written by a root process, as a CI container may run.
+    const encoder_test::ScratchFolder folder("cipher");
+    const IrisSlide::SlideFields fields {.file_size = 64, .tile_table = 16};
+    const std::filesystem::path absent = folder.path / "absent.iris";
+    const std::string missing = IrisSlide::put_back(absent, fields);
+    CHECK_THAT(missing, ContainsSubstring(absent.string()));
+    CHECK_THAT(missing, ContainsSubstring("could not be opened to put back its header"));
+    CHECK_FALSE(std::filesystem::exists(absent));
+
+    const std::filesystem::path in_place = folder.path / "folder.iris";
+    REQUIRE(std::filesystem::create_directory(in_place));
+    const std::string refused = IrisSlide::put_back(in_place, fields);
+    CHECK_THAT(refused, ContainsSubstring(in_place.string()));
+    CHECK_THAT(refused, ContainsSubstring("could not be opened to put back its header"));
+    CHECK(std::filesystem::is_directory(in_place));
 }
 
 TEST_CASE("A tile's indices are refused into a span too short, naming both sizes", "[Api_08]")

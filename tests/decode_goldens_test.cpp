@@ -474,11 +474,11 @@ TEST_CASE("This build's AV1 encode of the sampled Z-stack tiles is its pinned ha
 }
 
 // RTM Testing_05 (CipherGoldens_32.17): each cipher golden as the recipe made it
-// (tools/decode_goldens/cipher_goldens.py): its slide network under the RGB corrections contract with
+// (tools/decode_goldens/cipher_goldens.py): its slide model under the RGB corrections contract with
 // its codebook and index streams for the finest layer, the scanner's I2S 0.1 pairs with the slide's
 // identifier a TEST- value marked as not PHI, and a synthetic patient's FHIR bundle as its clinical
 // stream, marked as test data; and its scores pinned, the target a viewer's test holds its drawing to.
-TEST_CASE("The cipher goldens carry their network, codebook, I2S pairs and test patient, and their scores are pinned", "[.goldens][golden_cipher][Testing_05]")
+TEST_CASE("The cipher goldens carry their model, codebook, I2S pairs and test patient, and their scores are pinned", "[.goldens][golden_cipher][Testing_05]")
 {
     for (const char* path : {"cipher/grid_8x8.jpeg.cpu.iris", "cipher/grid_8x8.av1.cpu.iris"}) {
         INFO(path);

@@ -52,11 +52,11 @@ std::string help ()
         "      --effort N           how hard to work on each tile, 0 (fastest) to 6 (slowest, usually smallest); av1 only (default {})\n"
         "      --memory-budget GIB  memory held at once at most, less under memory pressure (default: half of physical memory)\n"
         "  -c, --concurrency N      worker threads (default: every core, {} here)\n"
-        "      --network NAME       the slide's network, trained on its own tiles and written in its cipher: reference or none (default reference)\n"
-        "      --codebook N         the codebook's entries, added after the network; 0 for none (default {})\n"
+        "      --model NAME         the slide's model, trained on its own tiles and written in its cipher: reference or none (default reference)\n"
+        "      --codebook N         the codebook's entries, added after the model; 0 for none (default {})\n"
         "      --lambda X           the codebook's rate weight: a cell's entry costs its squared error plus X times its bits (default {})\n"
-        "      --samples N          the tiles the network trains on, a quarter held out (default {})\n"
-        "      --validate on|off    run the trained network through ONNX Runtime before embedding it (default off; needs a build with IRIS_SLIDE_VALIDATION=ON)\n"
+        "      --samples N          the tiles the model trains on, a quarter held out (default {})\n"
+        "      --validate on|off    run the trained model through ONNX Runtime before embedding it (default off; needs a build with IRIS_SLIDE_VALIDATION=ON)\n"
         "      --i2s KEY=VALUE      one of the slide's I2S attributes, the scanner's; repeat for each (needs --i2s-version)\n"
         "      --i2s-version M.N    the I2S version the attributes follow, such as 0.1\n"
         "  -h, --help               this text\n",
@@ -86,12 +86,12 @@ std::uint64_t gib_of (std::string_view text)
     if (bytes > MAX_BYTES) throw std::invalid_argument("memory budget " + copy + " GiB is above 2^64 bytes");
     return static_cast<std::uint64_t>(bytes);
 }
-/// The network named on the command line (RTM Encode_22); a caller's own trainer is a C++ caller's.
-IrisSlide::EncoderNetwork network_of (std::string_view name)
+/// The model named on the command line (RTM Encode_22); a caller's own trainer is a C++ caller's.
+IrisSlide::EncoderModel model_of (std::string_view name)
 {
-    if (name == "reference") return IrisSlide::EncoderNetwork::NETWORK_REFERENCE;
-    if (name == "none") return IrisSlide::EncoderNetwork::NETWORK_NONE;
-    throw std::invalid_argument("network \"" + std::string(name) + "\" is not reference or none");
+    if (name == "reference") return IrisSlide::EncoderModel::MODEL_REFERENCE;
+    if (name == "none") return IrisSlide::EncoderModel::MODEL_NONE;
+    throw std::invalid_argument("model \"" + std::string(name) + "\" is not reference or none");
 }
 /// An I2S version, MAJOR.MINOR, each 0 to 255, packed as the file stores it: major << 8 | minor
 /// (RTM Identity_07).
@@ -156,7 +156,7 @@ Request request_of (int argc, char const* argv[])
             desc.layer_step = IrisSlide::narrowed<std::uint32_t>(number_of(flag, value), "layer step");
         else if (flag == "-c" || flag == "--concurrency")
             desc.concurrency = IrisSlide::narrowed<std::uint32_t>(number_of(flag, value), "concurrency");
-        else if (flag == "--network") cipher.network = network_of(value);   // RTM Encode_22
+        else if (flag == "--model") cipher.model = model_of(value);   // RTM Encode_22
         else if (flag == "--codebook")
             cipher.codebook_entries = IrisSlide::narrowed<std::uint32_t>(number_of(flag, value), "codebook entries");
         else if (flag == "--lambda") cipher.codebook_lambda = lambda_of(value);

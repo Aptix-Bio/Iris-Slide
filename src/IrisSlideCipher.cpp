@@ -6,7 +6,7 @@
 #include <array>
 #include "IrisSlidePriv.hpp"
 #include "IrisSlideCipher.hpp"
-#include "IrisSlideNetwork.hpp"   // cells_of, the tile's cells
+#include "IrisSlideCell.hpp"   // cells_of, the tile's cells
 
 namespace IrisSlide {
 namespace {
@@ -126,7 +126,7 @@ Result read_tile_indices(const TileReadDesc& desc, std::span<std::uint16_t> indi
             return read;
         if (tile.length % CELL_SIDE != 0)
             return unreadable("a tile length of " + std::to_string(tile.length) + " pixels, which 4 x 4 cells do not divide");
-        const std::uint32_t cells = Network::cells_of(tile.length);
+        const std::uint32_t cells = Model::cells_of(tile.length);
         if (indices.size() < cells)
             return unreadable("a span of " + std::to_string(indices.size()) + " indices; the tile has " + std::to_string(cells) + " cells");
         const std::span<std::uint16_t> out = indices.first(cells);

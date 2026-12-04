@@ -1,6 +1,7 @@
 /**
- * @file IrisSlideNetwork.cpp
- * @brief The slide's network, trained by the encoder on the slide's own tiles (NetworkTraining_32).
+ * @file IrisSlideModel.cpp
+ * @brief The slide's model, trained by the encoder on the slide's own tiles
+ * (NetworkRecipeReproduced_32.1).
  *
  * RTM Encode_19, Encode_20
  *
@@ -10,7 +11,7 @@
  *
  * The Iris Slide Encoder is licensed under the MIT software license.
  */
-#include "IrisSlideNetwork.hpp"
+#include "IrisSlideModel.hpp"
 #include "IrisSlideFidelity.hpp"
 
 #include <algorithm>
@@ -22,7 +23,7 @@
 #include <string_view>
 #include <thread>
 
-namespace IrisSlide::Network {
+namespace IrisSlide::Model {
 namespace {
 
 
@@ -59,7 +60,7 @@ double cos_pi (double t) noexcept
     return 1.0 - 2.0 * sine * sine;
 }
 
-// MARK: - The network's arithmetic
+// MARK: - The model's arithmetic
 
 /// The 203 inputs of cell @p cell of @p decoded, of edge @p length, into @p out.
 void features_of (std::span<const std::uint8_t> decoded, std::uint32_t length, std::uint32_t cell, float* out) noexcept
@@ -138,7 +139,7 @@ void cell_values (std::span<const std::uint8_t> tile, std::uint32_t length, std:
 
 void check_train (const TrainDesc& desc)
 {
-    if (desc.train.empty()) throw std::invalid_argument("the network has no tiles to train on");
+    if (desc.train.empty()) throw std::invalid_argument("the model has no tiles to train on");
     check_length(desc.tile_length);
     const std::size_t bytes = tile_bytes(desc.tile_length);
     const auto check_tile = [bytes](const TrainingTile& tile, std::string_view set) {
@@ -159,7 +160,7 @@ void check_train (const TrainDesc& desc)
 Weights initial_weights (std::uint64_t seed) noexcept
 {
     // Kaiming normal for the hidden layer, from its fan-in; the output layer starts at zero, so the
-    // network starts as no correction at all.
+    // model starts as no correction at all.
     Weights w {};
     const float spread = std::sqrt(2.0F / static_cast<float>(INPUTS));
     for (std::size_t at = 0; at < w.first.size(); ++at) w.first[at] = static_cast<float>(normal_of(seed, 0, at)) * spread;
@@ -246,12 +247,35 @@ Fidelity::Score error_of (std::span<const float> corrected, std::span<const std:
 // MARK: - ONNX's protobuf (https://protobuf.dev/programming-guides/encoding/; field numbers from
 // onnx.proto, onnx 1.23), each field written by hand from the schema.
 
+/// Protobuf's wire types and its varint's groups of seven bits, each byte but the last flagged.
+constexpr std::uint32_t WIRE_VARINT      = 0;
+constexpr std::uint32_t WIRE_LENGTH      = 2;
+constexpr std::uint32_t WIRE_TYPE_BITS   = 3;
+constexpr std::uint32_t VARINT_BITS      = 7;
+constexpr std::uint64_t VARINT_PAYLOAD   = 0x7FU;
+constexpr std::uint64_t VARINT_CONTINUES = 0x80U;
+
+/// Each onnx.proto field this writer sets, by its message, named once.
+namespace onnx_field {
+namespace model     { constexpr std::uint32_t IR_VERSION = 1, PRODUCER_NAME = 2, GRAPH = 7, OPSET_IMPORT = 8; }
+namespace opset     { constexpr std::uint32_t OPSET_DOMAIN = 1, OPSET_VERSION = 2; }
+namespace graph     { constexpr std::uint32_t NODE = 1, NAME = 2, INITIALIZER = 5, INPUT = 11, OUTPUT = 12; }
+namespace node      { constexpr std::uint32_t INPUT = 1, OUTPUT = 2, OP_TYPE = 4, ATTRIBUTE = 5; }
+namespace attribute { constexpr std::uint32_t NAME = 1, INTS = 8, TYPE = 20; }
+namespace tensor    { constexpr std::uint32_t DIMS = 1, DATA_TYPE = 2, NAME = 8, RAW_DATA = 9; }
+namespace value     { constexpr std::uint32_t NAME = 1, TYPE = 2; }                  // ValueInfoProto
+namespace type      { constexpr std::uint32_t TENSOR_TYPE = 1; }                     // TypeProto
+namespace tensor_type { constexpr std::uint32_t ELEM_TYPE = 1, SHAPE = 2; }          // TypeProto.Tensor
+namespace shape     { constexpr std::uint32_t DIM = 1; }                             // TensorShapeProto
+namespace dimension { constexpr std::uint32_t DIM_VALUE = 1, DIM_PARAM = 2; }        // TensorShapeProto.Dimension
+} // namespace onnx_field
+
 class Proto {
 public:
-    Proto& varint (std::uint32_t field, std::uint64_t value) { key(field, 0); put(value); return *this; }
+    Proto& varint (std::uint32_t field, std::uint64_t value) { key(field, WIRE_VARINT); put(value); return *this; }
     Proto& bytes (std::uint32_t field, std::span<const std::uint8_t> value)
     {
-        key(field, 2);
+        key(field, WIRE_LENGTH);
         put(value.size());
         _bytes.insert(_bytes.end(), value.begin(), value.end());
         return *this;
@@ -264,12 +288,12 @@ public:
     [[nodiscard]] const std::vector<std::uint8_t>& data () const noexcept { return _bytes; }
 
 private:
-    void key (std::uint32_t field, std::uint32_t wire) { put((std::uint64_t{field} << 3U) | wire); }
+    void key (std::uint32_t field, std::uint32_t wire) { put((std::uint64_t{field} << WIRE_TYPE_BITS) | wire); }
     void put (std::uint64_t value)
     {
-        while (value >= 0x80U) {
-            _bytes.push_back(static_cast<std::uint8_t>((value & 0x7FU) | 0x80U));
-            value >>= 7U;
+        while (value >= VARINT_CONTINUES) {
+            _bytes.push_back(static_cast<std::uint8_t>((value & VARINT_PAYLOAD) | VARINT_CONTINUES));
+            value >>= VARINT_BITS;
         }
         _bytes.push_back(static_cast<std::uint8_t>(value));
     }
@@ -288,48 +312,49 @@ Proto value_info (std::string_view name)
     // any tile length; the channels are fixed (dim_value).
     for (const std::string_view named : {"N", "", "H", "W"}) {
         Proto dim;
-        if (named.empty()) dim.varint(1, OUTPUTS);
-        else dim.text(2, named);
-        dims.message(1, dim);
+        if (named.empty()) dim.varint(onnx_field::dimension::DIM_VALUE, OUTPUTS);
+        else dim.text(onnx_field::dimension::DIM_PARAM, named);
+        dims.message(onnx_field::shape::DIM, dim);
     }
     Proto tensor;
-    tensor.varint(1, ONNX_FLOAT16).message(2, dims);
+    tensor.varint(onnx_field::tensor_type::ELEM_TYPE, ONNX_FLOAT16).message(onnx_field::tensor_type::SHAPE, dims);
     Proto type;
-    type.message(1, tensor);
+    type.message(onnx_field::type::TENSOR_TYPE, tensor);
     Proto info;
-    info.text(1, name).message(2, type);
+    info.text(onnx_field::value::NAME, name).message(onnx_field::value::TYPE, type);
     return info;
 }
 
 Proto initializer (std::string_view name, std::span<const std::int64_t> dims, std::span<const float> values)
 {
     Proto tensor;
-    for (const std::int64_t dim : dims) tensor.varint(1, static_cast<std::uint64_t>(dim));
-    tensor.varint(2, ONNX_FLOAT16).text(8, name);
+    for (const std::int64_t dim : dims) tensor.varint(onnx_field::tensor::DIMS, static_cast<std::uint64_t>(dim));
+    tensor.varint(onnx_field::tensor::DATA_TYPE, ONNX_FLOAT16).text(onnx_field::tensor::NAME, name);
     // raw_data is little-endian binary16, as IFE stores it
     std::vector<std::uint8_t> halves(values.size() * sizeof(std::uint16_t));
     for (std::size_t at = 0; at < values.size(); ++at) Iris::File::store_f16(&halves[at * sizeof(std::uint16_t)], values[at]);
-    tensor.bytes(9, halves);
+    tensor.bytes(onnx_field::tensor::RAW_DATA, halves);
     return tensor;
 }
 
 Proto ints_attribute (std::string_view name, std::span<const std::int64_t> values)
 {
     Proto attribute;
-    attribute.text(1, name);
-    for (const std::int64_t value : values) attribute.varint(8, static_cast<std::uint64_t>(value));
-    attribute.varint(20, ONNX_INTS);
+    attribute.text(onnx_field::attribute::NAME, name);
+    for (const std::int64_t value : values) attribute.varint(onnx_field::attribute::INTS, static_cast<std::uint64_t>(value));
+    attribute.varint(onnx_field::attribute::TYPE, ONNX_INTS);
     return attribute;
 }
 
 Proto conv (std::string_view input, std::string_view weight, std::string_view bias, std::string_view output, std::int64_t kernel, std::int64_t pad)
 {
     Proto node;
-    node.text(1, input).text(1, weight).text(1, bias).text(2, output).text(4, "Conv");
+    node.text(onnx_field::node::INPUT, input).text(onnx_field::node::INPUT, weight).text(onnx_field::node::INPUT, bias);
+    node.text(onnx_field::node::OUTPUT, output).text(onnx_field::node::OP_TYPE, "Conv");
     const std::array<std::int64_t, 2> kernels {kernel, kernel};
     const std::array<std::int64_t, 4> pads {pad, pad, pad, pad};
-    node.message(5, ints_attribute("kernel_shape", kernels));
-    node.message(5, ints_attribute("pads", pads));
+    node.message(onnx_field::node::ATTRIBUTE, ints_attribute("kernel_shape", kernels));
+    node.message(onnx_field::node::ATTRIBUTE, ints_attribute("pads", pads));
     return node;
 }
 
@@ -351,13 +376,19 @@ void cell_features (std::span<const std::uint8_t> decoded, std::uint32_t tile_le
 void quantise (Weights& weights) noexcept
 {
     const auto columns = [](std::span<float> w, std::uint32_t rows, std::uint32_t cols) {
+        // A column's int8 levels run from -127 to 127, symmetric, so zero is a level.
+        constexpr float INT8_LEVEL = static_cast<float>(std::numeric_limits<std::int8_t>::max());
+        // The floor under a column's largest magnitude, so a column's weights are always divided by a
+        // nonzero value: an all-zero column takes a scale that rounds to zero in fp16, and its
+        // weights stay zero.
+        constexpr float LARGEST_FLOOR = 1e-12F;
         for (std::uint32_t col = 0; col < cols; ++col) {
             float largest = 0.0F;
             for (std::uint32_t row = 0; row < rows; ++row) largest = std::max(largest, std::abs(w[std::size_t{row} * cols + col]));
-            const float scale = Iris::File::half_to_float(Iris::File::float_to_half(std::max(largest, 1e-12F) / 127.0F));
+            const float scale = Iris::File::half_to_float(Iris::File::float_to_half(std::max(largest, LARGEST_FLOOR) / INT8_LEVEL));
             for (std::uint32_t row = 0; row < rows; ++row) {
                 float& value = w[std::size_t{row} * cols + col];
-                value = scale > 0.0F ? std::clamp(std::nearbyint(value / scale), -127.0F, 127.0F) * scale : 0.0F;
+                value = scale > 0.0F ? std::clamp(std::nearbyint(value / scale), -INT8_LEVEL, INT8_LEVEL) * scale : 0.0F;
             }
         }
     };
@@ -420,15 +451,15 @@ TrainResult scored (const TrainDesc& desc, const Weights& w)
     if (!desc.held_out.empty()) {
         const std::size_t bytes = tile_bytes(desc.tile_length);
         std::vector<float> corrected(bytes), plain(bytes);
-        Fidelity::Score decoded_error, network_error;
+        Fidelity::Score decoded_error, model_error;
         for (const TrainingTile& tile : desc.held_out) {
             for (std::size_t at = 0; at < bytes; ++at) plain[at] = static_cast<float>(tile.decoded[at]);
             Fidelity::add(decoded_error, error_of(plain, tile.source));
             correct_tile(w, tile.decoded, desc.tile_length, corrected);
-            Fidelity::add(network_error, error_of(corrected, tile.source));
+            Fidelity::add(model_error, error_of(corrected, tile.source));
         }
         result.decoded_psnr = Fidelity::psnr(decoded_error);
-        result.network_psnr = Fidelity::psnr(network_error);
+        result.model_psnr = Fidelity::psnr(model_error);
     }
     return result;
 }
@@ -540,28 +571,32 @@ ConvGraph fold (const Weights& weights) noexcept
 
 std::vector<std::uint8_t> onnx_model (const ConvGraph& graph)
 {
+    // The second convolution is pointwise: a 1 x 1 kernel, no padding.
+    constexpr std::int64_t POINTWISE_SIDE = 1, POINTWISE_PAD = 0;
     Proto body;
-    body.message(1, conv("tiles", "first.weight", "first.bias", "hidden", CONV_SIDE, (CONV_SIDE - 1) / 2));
+    body.message(onnx_field::graph::NODE, conv("tiles", "first.weight", "first.bias", "hidden", CONV_SIDE, (CONV_SIDE - 1) / 2));
     Proto relu;
-    relu.text(1, "hidden").text(2, "rectified").text(4, "Relu");
-    body.message(1, relu);
-    body.message(1, conv("rectified", "second.weight", "second.bias", "corrections", 1, 0));
-    body.text(2, "slide_network");
+    relu.text(onnx_field::node::INPUT, "hidden").text(onnx_field::node::OUTPUT, "rectified").text(onnx_field::node::OP_TYPE, "Relu");
+    body.message(onnx_field::graph::NODE, relu);
+    body.message(onnx_field::graph::NODE,
+                 conv("rectified", "second.weight", "second.bias", "corrections", POINTWISE_SIDE, POINTWISE_PAD));
+    body.text(onnx_field::graph::NAME, "slide_network");
     const std::array<std::int64_t, 4> first_dims {HIDDEN, OUTPUTS, CONV_SIDE, CONV_SIDE};
     const std::array<std::int64_t, 1> first_bias_dims {HIDDEN};
-    const std::array<std::int64_t, 4> second_dims {OUTPUTS, HIDDEN, 1, 1};
+    const std::array<std::int64_t, 4> second_dims {OUTPUTS, HIDDEN, POINTWISE_SIDE, POINTWISE_SIDE};
     const std::array<std::int64_t, 1> second_bias_dims {OUTPUTS};
-    body.message(5, initializer("first.weight", first_dims, graph.first));
-    body.message(5, initializer("first.bias", first_bias_dims, graph.first_bias));
-    body.message(5, initializer("second.weight", second_dims, graph.second));
-    body.message(5, initializer("second.bias", second_bias_dims, graph.second_bias));
-    body.message(11, value_info("tiles"));
-    body.message(12, value_info("corrections"));
+    body.message(onnx_field::graph::INITIALIZER, initializer("first.weight", first_dims, graph.first));
+    body.message(onnx_field::graph::INITIALIZER, initializer("first.bias", first_bias_dims, graph.first_bias));
+    body.message(onnx_field::graph::INITIALIZER, initializer("second.weight", second_dims, graph.second));
+    body.message(onnx_field::graph::INITIALIZER, initializer("second.bias", second_bias_dims, graph.second_bias));
+    body.message(onnx_field::graph::INPUT, value_info("tiles"));
+    body.message(onnx_field::graph::OUTPUT, value_info("corrections"));
     Proto opset;
-    opset.text(1, "").varint(2, ONNX_OPSET);
+    opset.text(onnx_field::opset::OPSET_DOMAIN, "").varint(onnx_field::opset::OPSET_VERSION, ONNX_OPSET);
     Proto model;
-    model.varint(1, ONNX_IR).text(2, "Iris-Slide").message(7, body).message(8, opset);
+    model.varint(onnx_field::model::IR_VERSION, ONNX_IR).text(onnx_field::model::PRODUCER_NAME, "Iris-Slide");
+    model.message(onnx_field::model::GRAPH, body).message(onnx_field::model::OPSET_IMPORT, opset);
     return model.data();
 }
 
-} // namespace IrisSlide::Network
+} // namespace IrisSlide::Model

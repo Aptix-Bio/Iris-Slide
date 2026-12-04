@@ -301,7 +301,7 @@ L 95.518987 18.898438
      </g>
     </g>
     <g id="text_20">
-     <text style="font-size: 10px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: var(--ink)" x="103.518987" y="22.398438" transform="rotate(-0 103.518987 22.398438)">AV1 + network</text>
+     <text style="font-size: 10px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: var(--ink)" x="103.518987" y="22.398438" transform="rotate(-0 103.518987 22.398438)">AV1 + model</text>
     </g>
     <g id="line2d_20">
      <path d="M 75.518987 33.899219 
@@ -325,7 +325,7 @@ L 218.268987 18.898438
      </g>
     </g>
     <g id="text_22">
-     <text style="font-size: 10px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: var(--ink)" x="226.268987" y="22.398438" transform="rotate(-0 226.268987 22.398438)">JPEG + network</text>
+     <text style="font-size: 10px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: var(--ink)" x="226.268987" y="22.398438" transform="rotate(-0 226.268987 22.398438)">JPEG + model</text>
     </g>
     <g id="line2d_22">
      <path d="M 198.268987 33.899219 

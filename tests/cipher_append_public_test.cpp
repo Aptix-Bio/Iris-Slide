@@ -36,7 +36,7 @@ constexpr std::uint32_t INDEXED   = 5;                   // the one tile given i
 constexpr std::int8_t   ENTRY_1   = -3;
 const std::vector<std::uint8_t> MODEL {0x08, 0x09, 0x12, 0x00};
 
-/// A folder of its own, removed with everything in it when the test leaves.
+/// The test's model, MODEL's bytes under MODEL_CONTRACT_RGB_CORRECTIONS, viewed in place.
 IrisSlide::Cipher::OnnxModel model_desc ()
 {
     return {.contract = ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS,

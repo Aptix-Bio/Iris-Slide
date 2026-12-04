@@ -8,7 +8,6 @@
 // instead of re-wrapped as a std::runtime_error under Iris-Slide's (ARCHITECTURE D12; BoundaryHelper_12.1).
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <random>
 #include <string>
@@ -20,6 +19,7 @@
 
 #include "IrisSlidePriv.hpp"
 #include "IFE_Builder.hpp"
+#include "IrisMemory.hpp"
 
 using Catch::Matchers::ContainsSubstring;
 
@@ -88,11 +88,10 @@ Fixture write_fixture_slide(const std::filesystem::path& directory)
 /// Flip the low byte of the TILE_TABLE's VALIDATION word in place.
 void damage_tile_table(const Fixture& fixture)
 {
-    std::fstream file(fixture.path, std::ios::in | std::ios::out | std::ios::binary);
-    file.seekg(static_cast<std::streamoff>(fixture.table));
-    const auto low = static_cast<std::uint8_t>(file.get());
-    file.seekp(static_cast<std::streamoff>(fixture.table));
-    file.put(static_cast<char>(low ^ FLIP));
+    Iris::Memory memory;
+    REQUIRE(Iris::create_memory({.capacity = std::filesystem::file_size(fixture.path), .filepath = fixture.path}, memory).succeeded());
+    memory.base()[fixture.table] ^= FLIP;
+    memory.close();
 }
 
 bool is_ife_failure(const Iris::Result& result, Iris::File::FileError code)

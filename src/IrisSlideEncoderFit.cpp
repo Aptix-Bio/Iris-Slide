@@ -1,6 +1,6 @@
 /**
  * @file IrisSlideEncoderFit.cpp
- * @brief What the encoder does for a slide's cipher (NetworkTraining_32).
+ * @brief What the encoder does for a slide's cipher (TrainingSamples_32.4, CodebookFit_32.9).
  *
  * RTM Encode_21, Encode_22, Encode_23
  *
@@ -15,12 +15,12 @@
 #include <string>
 
 #include "IrisSlideFidelity.hpp"
-#include "IrisSlideNetwork.hpp"
+#include "IrisSlideModel.hpp"
 
 namespace IrisSlide {
 namespace {
-using Network::CELL_SIDE;
-using Network::EIGHT_BIT;
+using Model::CELL_SIDE;
+using Model::EIGHT_BIT;
 constexpr std::uint32_t GLASS_LUMINANCE = 220;   ///< a pixel this bright and this grey is bare glass, which a tissue score skips
 constexpr std::uint32_t GLASS_SPREAD    = 20;
 
@@ -29,10 +29,10 @@ constexpr std::uint32_t GLASS_SPREAD    = 20;
 void cell_residuals (std::span<const std::uint8_t> decoded, std::span<const std::uint8_t> source, std::span<const float> corrections,
                      std::uint32_t length, float* out) noexcept
 {
-    const std::size_t across = Network::cells_across(length);
-    for (std::size_t at = 0; at < std::size_t{length} * length * Network::CHANNELS; ++at) {
-        const std::size_t pixel = at / Network::CHANNELS, x = pixel % length, y = pixel / length;
-        const std::size_t cell = (y / CELL_SIDE) * across + x / CELL_SIDE, value = ((y % CELL_SIDE) * CELL_SIDE + x % CELL_SIDE) * Network::CHANNELS + at % Network::CHANNELS;
+    const std::size_t across = Model::cells_across(length);
+    for (std::size_t at = 0; at < std::size_t{length} * length * Model::CHANNELS; ++at) {
+        const std::size_t pixel = at / Model::CHANNELS, x = pixel % length, y = pixel / length;
+        const std::size_t cell = (y / CELL_SIDE) * across + x / CELL_SIDE, value = ((y % CELL_SIDE) * CELL_SIDE + x % CELL_SIDE) * Model::CHANNELS + at % Model::CHANNELS;
         const float corrected = std::clamp(static_cast<float>(decoded[at]) + EIGHT_BIT * corrections[at], 0.0F, EIGHT_BIT);
         out[cell * Codebook::VALUES + value] = static_cast<float>(source[at]) - corrected;
     }
@@ -40,14 +40,14 @@ void cell_residuals (std::span<const std::uint8_t> decoded, std::span<const std:
 
 } // namespace
 
-NetworkModel model_of (const Network::Weights& weights)
+TrainedModel model_of (const Model::Weights& weights)
 {
-    NetworkModel model;
-    const auto model_bytes = Network::onnx_model(Network::fold(weights));
+    TrainedModel model;
+    const auto model_bytes = Model::onnx_model(Model::fold(weights));
     model.onnx.assign(model_bytes.begin(), model_bytes.end());
     model.correct = [weights](std::span<const std::uint8_t> decoded, std::uint32_t length, std::span<float> corrections) -> Result {
         try {
-            Network::tile_corrections(weights, decoded, length, corrections);
+            Model::tile_corrections(weights, decoded, length, corrections);
             return Result::success();
         } catch (const std::exception& e) {
             return codec_failure(SlideError::ENCODER_FAILED, e.what());
@@ -56,11 +56,11 @@ NetworkModel model_of (const Network::Weights& weights)
     return model;
 }
 
-std::vector<float> corrections_of (const NetworkModel& model, std::span<const std::uint8_t> decoded, std::uint32_t tile_length)
+std::vector<float> corrections_of (const TrainedModel& model, std::span<const std::uint8_t> decoded, std::uint32_t tile_length)
 {
     std::vector<float> corrections(decoded.size());
     const Result inferred = model.correct(decoded, tile_length, corrections);
-    if (inferred.failed()) throw std::runtime_error("the slide's network inference failed: " + inferred.message);
+    if (inferred.failed()) throw std::runtime_error("the slide's model inference failed: " + inferred.message);
     return corrections;
 }
 
@@ -68,17 +68,17 @@ std::vector<std::uint8_t> drawn_tile (std::span<const std::uint8_t> decoded, std
                                       const Codebook::Fitted* codebook, std::span<const std::uint16_t> indices,
                                       std::uint32_t tile_length)
 {
-    const std::size_t across = Network::cells_across(tile_length), bytes = Network::tile_bytes(tile_length);
-    if (decoded.size() != bytes || corrections.size() != bytes || (codebook && indices.size() != Network::cells_of(tile_length)))
+    const std::size_t across = Model::cells_across(tile_length), bytes = Model::tile_bytes(tile_length);
+    if (decoded.size() != bytes || corrections.size() != bytes || (codebook && indices.size() != Model::cells_of(tile_length)))
         throw std::invalid_argument("a drawn tile of length " + std::to_string(tile_length) + " from " + std::to_string(decoded.size()) +
                                     " values, " + std::to_string(corrections.size()) + " corrections and " +
                                     std::to_string(indices.size()) + " indices");
     std::vector<std::uint8_t> drawn(bytes);
     for (std::size_t at = 0; at < bytes; ++at) {
-        const std::size_t pixel = at / Network::CHANNELS, x = pixel % tile_length, y = pixel / tile_length;
+        const std::size_t pixel = at / Model::CHANNELS, x = pixel % tile_length, y = pixel / tile_length;
         double value = static_cast<double>(decoded[at]) + Fidelity::PEAK * static_cast<double>(corrections[at]);
         if (codebook) {
-            const std::size_t cell = (y / CELL_SIDE) * across + x / CELL_SIDE, place = ((y % CELL_SIDE) * CELL_SIDE + x % CELL_SIDE) * Network::CHANNELS + at % Network::CHANNELS;
+            const std::size_t cell = (y / CELL_SIDE) * across + x / CELL_SIDE, place = ((y % CELL_SIDE) * CELL_SIDE + x % CELL_SIDE) * Model::CHANNELS + at % Model::CHANNELS;
             value += codebook->applied[std::size_t{indices[cell]} * Codebook::VALUES + place];
         }
         drawn[at] = static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0, Fidelity::PEAK)));
@@ -88,24 +88,24 @@ std::vector<std::uint8_t> drawn_tile (std::span<const std::uint8_t> decoded, std
 
 void check_cipher (const EncoderCipher& cipher)
 {
-    if (static_cast<std::uint8_t>(cipher.network) > static_cast<std::uint8_t>(EncoderNetwork::NETWORK_CALLER))
-        throw std::runtime_error("network " + std::to_string(static_cast<int>(cipher.network)) + " is not one EncoderNetwork names");
-    switch (cipher.network) {
-        case EncoderNetwork::NETWORK_NONE:
-        case EncoderNetwork::NETWORK_REFERENCE:
-            if (cipher.trainer) throw std::runtime_error("a trainer was given with a network other than NETWORK_CALLER; it would not be called");
+    if (static_cast<std::uint8_t>(cipher.model) > static_cast<std::uint8_t>(EncoderModel::MODEL_CALLER))
+        throw std::runtime_error("model " + std::to_string(static_cast<int>(cipher.model)) + " is not one EncoderModel names");
+    switch (cipher.model) {
+        case EncoderModel::MODEL_NONE:
+        case EncoderModel::MODEL_REFERENCE:
+            if (cipher.trainer) throw std::runtime_error("a trainer was given with a model other than MODEL_CALLER; it would not be called");
             break;
-        case EncoderNetwork::NETWORK_CALLER:
-            if (!cipher.trainer) throw std::runtime_error("NETWORK_CALLER was asked for with no trainer");
+        case EncoderModel::MODEL_CALLER:
+            if (!cipher.trainer) throw std::runtime_error("MODEL_CALLER was asked for with no trainer");
             break;
     }
-    if (cipher.network == EncoderNetwork::NETWORK_NONE) return;
+    if (cipher.model == EncoderModel::MODEL_NONE) return;
     if (cipher.codebook_entries == 1 || cipher.codebook_entries > RANS_SYMBOLS_MAX)
         throw std::runtime_error("a codebook of " + std::to_string(cipher.codebook_entries) + " entries; 0 for none, or " +
                                  std::to_string(RANS_SYMBOLS_MIN) + " to " + std::to_string(RANS_SYMBOLS_MAX));
     if (!std::isfinite(cipher.codebook_lambda) || cipher.codebook_lambda < 0.F)
         throw std::runtime_error("a codebook lambda of " + std::to_string(cipher.codebook_lambda) + "; finite and at least 0");
-    if (cipher.samples == 0) throw std::runtime_error("0 samples to train the slide's network on");
+    if (cipher.samples == 0) throw std::runtime_error("0 samples to train the slide's model on");
     if (cipher.validate && !is_validation_built())
         throw std::runtime_error("validate was asked for in a build without ONNX Runtime; configure with IRIS_SLIDE_VALIDATION=ON");
 }
@@ -146,28 +146,28 @@ double tissue_score (std::span<const std::uint8_t> rgba, std::uint32_t length) n
 
 std::vector<std::uint8_t> rgb_of (std::span<const std::uint8_t> rgba)
 {
-    std::vector<std::uint8_t> rgb(rgba.size() / RGBA_BYTES * Network::CHANNELS);
+    std::vector<std::uint8_t> rgb(rgba.size() / RGBA_BYTES * Model::CHANNELS);
     for (std::size_t pixel = 0; pixel < rgba.size() / RGBA_BYTES; ++pixel)
-        for (std::size_t ch = 0; ch < Network::CHANNELS; ++ch) rgb[pixel * Network::CHANNELS + ch] = rgba[pixel * RGBA_BYTES + ch];
+        for (std::size_t ch = 0; ch < Model::CHANNELS; ++ch) rgb[pixel * Model::CHANNELS + ch] = rgba[pixel * RGBA_BYTES + ch];
     return rgb;
 }
 
-NetworkTrainer reference_trainer ()
+ModelTrainer reference_trainer ()
 {
-    return [](const NetworkTrainingInfo& info, NetworkTrained trained) {
-        NetworkModel model;
+    return [](const ModelTrainingInfo& info, ModelTrained trained) {
+        TrainedModel model;
         try {
-            const auto to_tiles = [](std::span<const NetworkSample> samples) {
-                std::vector<Network::TrainingTile> tiles;
-                for (const NetworkSample& s : samples) tiles.push_back({.decoded = s.decoded, .source = s.source});
+            const auto to_tiles = [](std::span<const ModelSample> samples) {
+                std::vector<Model::TrainingTile> tiles;
+                for (const ModelSample& s : samples) tiles.push_back({.decoded = s.decoded, .source = s.source});
                 return tiles;
             };
             const auto train = to_tiles(info.train), held = to_tiles(info.held_out);
-            const Network::TrainResult result = Network::train({.train = train, .held_out = held, .tile_length = info.tile_length,
+            const Model::TrainResult result = Model::train({.train = train, .held_out = held, .tile_length = info.tile_length,
                                                                 .threads = std::max(1U, info.concurrency)});
             model = model_of(result.weights);
         } catch (const std::exception& e) {
-            trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the reference network did not train: ") + e.what()), {});
+            trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the reference model did not train: ") + e.what()), {});
             return;
         }
         trained(Result::success(), std::move(model));
@@ -175,10 +175,10 @@ NetworkTrainer reference_trainer ()
 }
 
 
-CipherCodebook fit_cipher_codebook (const NetworkModel& model, std::span<const NetworkSample> train, std::uint32_t tile_length,
+CipherCodebook fit_cipher_codebook (const TrainedModel& model, std::span<const ModelSample> train, std::uint32_t tile_length,
                                     std::uint32_t entries, double lambda, std::uint32_t threads)
 {
-    const std::size_t cells = Network::cells_of(tile_length);
+    const std::size_t cells = Model::cells_of(tile_length);
     std::vector<float> residuals(train.size() * cells * Codebook::VALUES);
     for (std::size_t t = 0; t < train.size(); ++t) {
         const auto corrections = corrections_of(model, train[t].decoded, tile_length);
@@ -192,7 +192,7 @@ CipherCodebook fit_cipher_codebook (const NetworkModel& model, std::span<const N
 CodedTile code_tile (const CipherCodebook& codebook, std::span<const float> corrections, std::span<const std::uint8_t> decoded,
                      std::span<const std::uint8_t> source, std::uint32_t tile_length, double lambda, std::uint8_t lanes)
 {
-    const std::size_t cells = Network::cells_of(tile_length);
+    const std::size_t cells = Model::cells_of(tile_length);
     std::vector<float> residuals(cells * Codebook::VALUES);
     cell_residuals(decoded, source, corrections, tile_length, residuals.data());
     CodedTile coded;

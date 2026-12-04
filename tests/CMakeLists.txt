@@ -21,7 +21,7 @@ if (IRIS_BUILD_ENCODER)
                    retile_test.cpp reduce_test.cpp encoder_rewrite_test.cpp
                    dicom_frames_test.cpp dicom_source_test.cpp av1_tiles_test.cpp av1_decode_test.cpp tile_read_test.cpp memory_pressure_test.cpp
                    decode_goldens_test.cpp encoder_cipher_test.cpp fidelity_test.cpp
-                   network_test.cpp codebook_test.cpp)
+                   model_test.cpp codebook_test.cpp)
     set(test_dependencies ${IrisSlideEncoderDependencies})
 endif()
 iris_slide_compile_settings(IrisSlideTests)
@@ -51,7 +51,7 @@ if (IRIS_BUILD_ENCODER)
         "argument_unknown|-s,absent.dcm,--colour,red|2|unknown argument \"--colour\""
         "source_missing|-q,90|2|a source slide is needed"
         "source_absent|-s,absent.dcm|1|absent.dcm is not a file"
-        "network_unknown|-s,absent.dcm,--network,mlp|2|network \"mlp\" is not reference or none"
+        "model_unknown|-s,absent.dcm,--model,mlp|2|model \"mlp\" is not reference or none"
         "lambda_negative|-s,absent.dcm,--lambda,-1|2|lambda \"-1\" is not a number at least 0"
         "codebook_one|-s,absent.dcm,--codebook,1|1|a codebook of 1 entries"
         "validate_unknown|-s,absent.dcm,--validate,yes|2|validate \"yes\" is not on or off"

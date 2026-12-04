@@ -1,12 +1,12 @@
 /**
  * @file IrisSlideModelValidation.hpp
- * @brief A trained network run through ONNX Runtime before the encoder embeds it (NetworkTraining_32).
+ * @brief A trained model run through ONNX Runtime before the encoder embeds it (ModelValidation_32.12).
  *
  * RTM Encode_24
  *
  * ARCHITECTURE D39 (decided 2026-12-02): when a caller
  * asks (EncoderCipher::validate) in a build configured with IRIS_SLIDE_VALIDATION=ON, the model a
- * trainer hands back, the reference network's or the caller's, is loaded by ONNX Runtime and run on
+ * trainer hands back, the reference model's or the caller's, is loaded by ONNX Runtime and run on
  * the held-out samples before the encoder fits the codebook to it and embeds it, so a slide never
  * carries a model a reader cannot run. ONNX Runtime, a widely deployed runtime, is the check's
  * reference, at the version ports/onnxruntime pins, so the check is the same on every build.
@@ -41,7 +41,7 @@ struct ModelValidation {
 /// up to 4 of @p samples, each as [1, 48, tile_length / 4, tile_length / 4], and requires every
 /// correction finite and, when the model has its inference, within MODEL_AGREEMENT of it. Throws
 /// std::runtime_error naming what failed.
-ModelValidation validate_model (const NetworkModel& model, std::span<const NetworkSample> samples, std::uint32_t tile_length);
+ModelValidation validate_model (const TrainedModel& model, std::span<const ModelSample> samples, std::uint32_t tile_length);
 
 } // namespace IrisSlide
 #endif /* IrisSlideModelValidation_hpp */

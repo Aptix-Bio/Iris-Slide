@@ -77,6 +77,15 @@ class EncoderBindingTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "absent.dcm|IRIS_SLIDE_VALIDATION"):
                 encode_slide_file(str(Path(folder) / "absent.dcm"), folder, show_progress=False, validate=True)
 
+    # RTM Encode_22
+    def test_model_is_reference_or_none_and_anything_else_is_a_value_error_naming_it(self) -> None:
+        # The source is absent, so a model the binding took reaches the core, which refuses the source.
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(ValueError, '"network"'):
+                create_encoder(str(Path(folder) / "absent.dcm"), folder, model="network")
+            with self.assertRaisesRegex(RuntimeError, "absent.dcm"):
+                create_encoder(str(Path(folder) / "absent.dcm"), folder, model="none")
+
     def test_concurrency_zero_is_refused_by_the_core(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaisesRegex(RuntimeError, "concurrency 0"):

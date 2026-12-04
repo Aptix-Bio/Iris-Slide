@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 440" width="1040" height="440" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
-  <title id="title">Iris-Slide's reference network</title>
+  <title id="title">Iris-Slide's reference model</title>
   <desc id="desc">A decoded 256 x 256 RGB tile is regrouped into 64 x 64 cells of 48 channels, passed through a 3 x 3 convolution to 32 channels with ReLU, then a 1 x 1 convolution back to 48 channels; the corrections, and the codebook entry each cell's VQ index names, are added to the decoded tile and clamped.</desc>
   <style>@media (prefers-color-scheme: dark){[fill="#ffffff"]{fill:#0d1117}[stroke="#ffffff"]{stroke:#0d1117}[fill="#24292f"]{fill:#e6edf3}[stroke="#24292f"]{stroke:#e6edf3}[fill="#57606a"]{fill:#9198a1}[stroke="#57606a"]{stroke:#9198a1}[fill="#eef1f5"]{fill:#4a525c}[stroke="#eef1f5"]{stroke:#4a525c}[fill="#dde3ea"]{fill:#3d444d}[stroke="#dde3ea"]{stroke:#3d444d}[fill="#c9d1db"]{fill:#30363d}[stroke="#c9d1db"]{stroke:#30363d}[fill="#dbeafe"]{fill:#2a4a75}[stroke="#dbeafe"]{stroke:#2a4a75}[fill="#c3dafe"]{fill:#22406a}[stroke="#c3dafe"]{stroke:#22406a}[fill="#9ec5fe"]{fill:#1a3358}[stroke="#9ec5fe"]{stroke:#1a3358}[fill="#d3f9d8"]{fill:#2b5c35}[stroke="#d3f9d8"]{stroke:#2b5c35}[fill="#b2f2bb"]{fill:#244f2d}[stroke="#b2f2bb"]{stroke:#244f2d}[fill="#8ce99a"]{fill:#1d4225}[stroke="#8ce99a"]{stroke:#1d4225}[fill="#f3d9fa"]{fill:#5a2f66}[stroke="#f3d9fa"]{stroke:#5a2f66}[fill="#eebefa"]{fill:#4e285a}[stroke="#eebefa"]{stroke:#4e285a}[fill="#e599f7"]{fill:#42204d}[stroke="#e599f7"]{stroke:#42204d}[fill="#ae3ec9"]{fill:#d07be3}[stroke="#ae3ec9"]{stroke:#d07be3}[fill="#ffe8cc"]{fill:#6b4420}[stroke="#ffe8cc"]{stroke:#6b4420}[fill="#ffd8a8"]{fill:#5e3b1b}[stroke="#ffd8a8"]{stroke:#5e3b1b}[fill="#ffc078"]{fill:#513216}[stroke="#ffc078"]{stroke:#513216}[fill="#d9480f"]{fill:#f0883e}[stroke="#d9480f"]{stroke:#f0883e}}</style>
   <rect x="0" y="0" width="1040" height="440" rx="12" fill="#ffffff"/>
@@ -9,7 +9,7 @@
     </marker>
   </defs>
 
-  <text x="520" y="32" font-size="15" text-anchor="middle" fill="#24292f" font-weight="700">The reference network: 8,112 trained parameters; a cell sees 12 × 12 pixels, trained on its 8 × 8 patch</text>
+  <text x="520" y="32" font-size="15" text-anchor="middle" fill="#24292f" font-weight="700">The reference model: 8,112 trained parameters; a cell sees 12 × 12 pixels, trained on its 8 × 8 patch</text>
 
   <!-- A: decoded tile, 256 x 256 x 3 -->
   <g stroke="#57606a" stroke-width="1.2" stroke-linejoin="round">

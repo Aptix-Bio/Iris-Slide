@@ -23,8 +23,9 @@
 #include "dicom_builder.hpp"
 #include "IrisSlideEncoderCipher.hpp"
 
-/// NetworkTraining_32: an encode trains the slide's network by default; the cases here are not about it.
-static const IrisSlide::EncoderCipher NO_CIPHER {.network = IrisSlide::EncoderNetwork::NETWORK_NONE};
+/// EncoderTakesNetwork_32.5: an encode trains the slide's model by default; the cases here are not
+/// about it.
+static const IrisSlide::EncoderCipher NO_CIPHER {.model = IrisSlide::EncoderModel::MODEL_NONE};
 
 using Catch::Matchers::ContainsSubstring;
 

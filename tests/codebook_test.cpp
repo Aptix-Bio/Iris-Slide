@@ -13,7 +13,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include "IrisSlideCodebook.hpp"
-#include "IrisSlideNetwork.hpp"
+#include "IrisSlideModel.hpp"
 #include "encoder_test_support.hpp"
 
 namespace C = IrisSlide::Codebook;

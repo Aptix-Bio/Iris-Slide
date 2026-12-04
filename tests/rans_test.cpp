@@ -1,5 +1,5 @@
 // RTM Entropy_01, Entropy_02, Entropy_03, Entropy_04, Entropy_05
-// IndexStreamCoder_36: the rANS coder of the CIPHER block's per-tile index streams (ARCHITECTURE
+// CoderTests_36.1: the rANS coder of the CIPHER block's per-tile index streams (ARCHITECTURE
 // D32): a 32-bit state with 16-bit refills, each lane its own run, block i in lane i mod the lane
 // count. The known vectors were written by an encoder built separately, in Python, from the
 // stream's text alone (the expected bytes below are its output, 2026-12-02), so a fault the C++

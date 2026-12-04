@@ -5,11 +5,11 @@
  *
  * RTM Encode_18, Api_09
  *
- * A caller's call for a slide already written, public since 2026-12-02 (D43): a network trained
+ * A caller's call for a slide already written, public since 2026-12-02 (D43): a model trained
  * elsewhere, or a test's cipher on a copy of a slide. The encoder lays its own cipher down with its
  * Builder before the tile table, and calls none of this (ARCHITECTURE D33, amended 2026-12-03). The types are get_cipher's
  * (IrisSlideTiles.hpp), so what is appended reads back in the same terms. The full reference is
- * docs/slide_network.md.
+ * docs/slide_model.md.
  */
 #ifndef IrisSlideCipherAppend_hpp
 #define IrisSlideCipherAppend_hpp
