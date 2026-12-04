@@ -1,7 +1,7 @@
 /**
  * @file IrisSlideModel.cpp
  * @brief The slide's model, trained by the encoder on the slide's own tiles
- * (NetworkRecipeReproduced_32.1).
+ * (NetworkDeterministic_32.2).
  *
  * RTM Encode_19, Encode_20
  *
