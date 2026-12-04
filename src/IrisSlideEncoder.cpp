@@ -361,7 +361,7 @@ private:
     void choose_samples () noexcept;
     void prepare_sample (std::size_t at) noexcept;
     void train_model () noexcept;
-    void model_trained (const Result& result, TrainedModel& model) noexcept;   // takes `model` when the encode is active
+    void model_trained (const Result& result, TrainedModel&& model) noexcept;   // takes `model` when the encode is active
     void fit_codebook () noexcept;
     void score_tile (std::uint32_t x, std::uint32_t r, std::span<const std::uint8_t> pixels, const Buffer& stream);
     // RTM Encode_22: a task's claim on the caller's inference (_model.correct) for as long as it calls
@@ -746,7 +746,7 @@ void Encoder_t::train_model () noexcept
         // parameters, after the lock below is released, since its inference may hold the encoder's
         // last handle, whose destruction takes the same lock.
         const std::lock_guard lock(guard->mutex);
-        if (guard->encoder) guard->encoder->model_trained(result, model);
+        if (guard->encoder) guard->encoder->model_trained(result, std::move(model));
     };
     try {
         // RTM Encode_22: an encode that stopped first has let the trainer go, and trains nothing.
@@ -763,7 +763,7 @@ void Encoder_t::train_model () noexcept
     }
 }
 
-void Encoder_t::model_trained (const Result& result, TrainedModel& model) noexcept
+void Encoder_t::model_trained (const Result& result, TrainedModel&& model) noexcept
 {
     if (_phase.load() != Phase::ACTIVE) return;
     if (result.failed()) { fail("the slide's model trainer failed: " + result.message); return; }

@@ -517,23 +517,18 @@ TEST_CASE("Attributes IFE cannot hold, or an I2S claim with no version, are refu
 }
 
 namespace {
-/// The keys of a slide's attributes block in the order its file holds them: each ATTRIBUTE_SIZES
-/// entry slices its key and value from the ATTRIBUTE_BYTES run, read through IFE's generated
-/// readers, since get_slide_info hands the pairs back in a hash map that keeps no order.
+/// The keys of a slide's attributes block in the order its file holds them, cut by IFE's own
+/// slice_attributes, since get_slide_info hands the pairs back in a hash map that keeps no order.
 std::vector<std::string> written_keys(const std::filesystem::path& file)
 {
     Iris::File::Parser parser;
     REQUIRE(Iris::File::create_parser({.filepath = file.string()}, parser).succeeded());
     const auto attributes = Iris::File::versioned_root(parser.data(), parser.size()).metadata_offset().attributes_offset();
-    const auto sizes = attributes.sizes_offset();
-    const Iris::File::ByteSpan run = attributes.bytes_offset().bytes();
+    std::vector<Iris::File::AttributeSlice> slices;
+    REQUIRE(Iris::File::slice_attributes(attributes, slices) == Iris::File::SliceError::NONE);
     std::vector<std::string> keys;
-    std::size_t at = 0;
-    for (std::uint32_t i = 0; i < sizes.count(); ++i) {
-        const auto entry = sizes.entry(i);
-        keys.emplace_back(reinterpret_cast<const char*>(run.data + at), entry.key_size());
-        at += std::size_t{entry.key_size()} + entry.value_size();
-    }
+    for (const Iris::File::AttributeSlice& slice : slices)
+        keys.emplace_back(reinterpret_cast<const char*>(slice.key), slice.key_size);
     return keys;
 }
 }   // namespace
