@@ -1,6 +1,7 @@
 # The slide model's figure in docs/slide_model.md: quality against the stored slide's size, drawn from
-# quality_against_size.json (the measured numbers) into quality_against_size.svg. Run by hand when the
-# numbers change, with matplotlib 3.x:
+# quality_against_size.json (the measured numbers) into quality_against_size.svg. Quality is the PSNR of
+# the tiles' pixels before a viewer's GPU block encode, the output Iris Slide hands a caller. Run by hand
+# when the numbers change, with matplotlib 3.x:
 #   python3 docs/figures/quality_against_size.py
 # The SVG keeps its text as text and carries no date, so the same numbers give the same file. Its colours
 # are CSS variables with a light and a dark set, chosen by the reader's colour scheme, so one file suits
@@ -8,6 +9,7 @@
 """Draws quality_against_size.svg from quality_against_size.json."""
 
 import json
+import math
 from pathlib import Path
 
 import matplotlib
@@ -28,6 +30,7 @@ COLOURS = {"surface": ("#fcfcfb", "#0d1117"), "ink": ("#0b0b0b", "#e6edf3"), "mu
 LIGHT = {name: light for name, (light, _) in COLOURS.items()}
 CODECS = {"av1": ("AV1", "o"), "jpeg": ("JPEG", "s")}
 DRAWN = {"model": ("+ model", "-"), "decoded": ("decoded", ":")}
+TICK_DB = 0.5   # the PSNR axis is marked every half a decibel, over the range the numbers span
 
 
 def themed(svg: str) -> str:
@@ -74,10 +77,13 @@ def main() -> None:
     axis.annotate(f"Original: JPEG q90, {reference:.1f} MB", (reference, 0.0), textcoords="offset points", xytext=(8, 6),
                   fontsize=9, fontweight="bold", color=LIGHT["ink"])   # the slide every rung is compared with
     axis.set_xlim(170, 25)   # reversed: smaller slides to the right
-    axis.set_yticks([-1.0, -0.5, 0.0, 0.5], ["-1.0", "-0.5", "0", "+0.5"])
+    gains = [r["psnr_db"] - bar["psnr_db"] for r in data["rungs"]]
+    lowest, highest = math.floor(min(gains) / TICK_DB), math.ceil(max(gains) / TICK_DB)
+    ticks = [step * TICK_DB for step in range(lowest, highest + 1)]
+    axis.set_yticks(ticks, ["0" if tick == 0 else f"{tick:+.1f}" for tick in ticks])
     axis.set_xticks([150, 125, 100, 75, 50])
     axis.set_xlabel(f"stored slide size (MB), smaller slides to the right; JPEG q90 is {reference:.1f} MB")
-    axis.set_ylabel("PSNR against the bar (dB)")
+    axis.set_ylabel("PSNR against the bar (dB), before a viewer's block encode")
     handles, labels = axis.get_legend_handles_labels()   # the series in columns by codec, the bar last
     order = [1, 2, 3, 4, 0]
     axis.legend([handles[i] for i in order], [labels[i] for i in order], loc="lower center", bbox_to_anchor=(0.5, 1.0),

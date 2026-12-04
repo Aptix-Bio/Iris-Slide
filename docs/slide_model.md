@@ -1,6 +1,6 @@
 # The Slide's Model and Codebook
 
-An Iris slide can carry a small neural network and a codebook of corrections in the Cipher block that a viewer adds to each decoded tile. A slide can be stored at a smaller size then draws at its original source quality again relative to lossless images: on the test slides, AV1 at quality 80 is about a third the size of JPEG at quality 90 but is drawn at the same quality or higher relative to the original lossless data from the scanner. This document covers how Iris Slide's encoder makes the Cipher and how they are stored.
+An Iris slide can carry two small additions in its CIPHER block: a neural network (the slide's **model**) and a **codebook** of corrections. A viewer uses them to bring each decoded tile back toward the scanner's lossless original, so a slide can be stored at a lower quality, and so much smaller, and still show as much detail as a larger one. On the test slide, AV1 at quality 80 with its model is about a third the size of JPEG at quality 90, and its tiles come closer to the lossless original than JPEG quality 90's. This document covers how Iris Slide's encoder makes the cipher and how it is stored.
 
 The encoder trains a tuned model by default with our preferred settings; however, any ONNX model you train that meets [the contract](#the-model-contract) may replace it ([bring your own model](#bring-your-own-model)).
 
@@ -23,16 +23,26 @@ Both live in the slide's **CIPHER** block, defined by the [Iris File Extension 1
 | Part | Stored as | What a viewer does with it |
 |---|---|---|
 | The model | an ONNX model (`CIPHER_ONNX_MODEL`), under the contract `MODEL_CONTRACT_RGB_CORRECTIONS` | runs it on each decoded tile of the layers it serves: one correction for every RGB value |
-| The codebook | 16 entries of 48 values (`CIPHER_CODEBOOK`, fp16, role `CODEBOOK_ROLE_ADDED_AFTER_MODEL`) | adds the entry a cell names to that cell's model correction |
-| Each tile's indices | one index a 4 × 4 cell, rANS-coded in 4 lanes (`CIPHER_ENTROPY_TABLES`, `CIPHER_STREAM_OFFSETS`, the tile's stream) | decodes the tile's indices and looks each cell's entry up |
+| The codebook | 16 correction patterns for a 4 × 4 cell, 48 values each (`CIPHER_CODEBOOK`, fp16, role `CODEBOOK_ROLE_ADDED_AFTER_MODEL`) | adds the pattern a cell's index names to the model's correction for that cell |
+| Each tile's indices | one index per 4 × 4 cell, naming its pattern, compressed with rANS in 4 lanes (`CIPHER_ENTROPY_TABLES`, `CIPHER_STREAM_OFFSETS`, the tile's stream) | decodes the tile's indices and looks each cell's pattern up |
 
-A viewer computes, for every value of a tile:
+### What the model and the codebook each correct
+
+Compression discards detail. Some of the loss leaves a trace in the decoded tile: blocking along the edges of the codec's blocks, ringing beside sharp edges, colours pulled toward their neighbours. The **model** is trained on the slide's own tiles to recognise these traces and undo them. It needs nothing stored for each tile: it looks at the decoded tile and predicts a correction for every value.
+
+Other detail leaves no trace, typically the finest, high-frequency texture. Nothing in the decoded tile says what was there, so no model can infer it. The encoder still has the original, so it measures what the model missed and stores it through the **codebook**, a vector-quantisation (VQ) codebook: a short list of correction patterns, each covering one 4 × 4 cell (16 pixels × 3 channels, 48 values). For every cell the encoder picks the pattern that best matches what the model missed, weighing each pattern's fit against the bits its number costs to store, and stores only that number, the cell's index. Most cells take entry 0, which adds nothing, so a tile's indices compress to a fraction of a bit per cell.
+
+A viewer then computes, for every value of a tile:
 
 ```
 shown = clamp(decoded / 255 + correction + entry / 255, 0, 1)
 ```
 
-where `correction` is the model's output for that value and `entry` is the codebook value the cell's index names (0 for a tile that stores no indices). Then it encodes the tile into its GPU's block format (ASTC 4 × 4 or BC7).
+- `decoded` is the value the JPEG or AV1 decoder gives, 0 to 255.
+- `correction` is the model's output for that value, on the same 0-to-1 scale as `decoded / 255`; it may be negative.
+- `entry` is the matching value of the pattern the cell's index names, in 8-bit units (0 where the tile stores no indices).
+
+A GPU viewer next encodes the shown tile into its GPU's block format (ASTC 4 × 4 or BC7), a step of its own that costs some quality. That step belongs to the viewer, so the quality figures below are measured before it unless they say otherwise.
 
 **All of it is optional.** The tiles are ordinary JPEG or AV1 streams, so any reader draws a slide as decoded without its cipher. The quality the cipher promises holds only with the model and codebook applied.
 
@@ -57,29 +67,65 @@ The slide's model is planned to run as integer inference. It is a standard ONNX 
 ./IrisSlideEncoder -s slide.dcm -o ./output/ -e av1 -q 80 --lambda 60 --samples 96 --validate on
 ```
 
-**C++.** `create_encoder(desc, encoder)` writes the reference model's cipher. The overload in `IrisSlideEncoderCipher.hpp` takes an `EncoderCipher`:
+**C++.** `create_encoder(desc, encoder)` writes the reference model's cipher. To change the cipher's settings, pass an `EncoderCipher` to the overload in `IrisSlideEncoderCipher.hpp`:
 
 ```cpp
+#include <chrono>
+#include <string>
+#include <thread>
 #include "IrisSlideCore.hpp"
 #include "IrisSlideEncoderCipher.hpp"
 
-IrisSlide::EncoderDesc desc {.source = "slide.dcm", .destination = "./output",
-                             .encoding = IrisSlide::TILE_ENCODING_AV1, .quality = 80,
-                             .subsampling = IrisSlide::SUBSAMPLE_420};
-IrisSlide::EncoderCipher cipher {.codebook_lambda = 60.F, .samples = 96};
-IrisSlide::Encoder encoder;
-IrisSlide::Result result = IrisSlide::create_encoder(desc, cipher, encoder);
-if (result.succeeded()) result = IrisSlide::dispatch_encoder(encoder);
-// poll encoder_progress until progress.state leaves ACTIVE
+IrisSlide::Result encode_with_cipher()
+{
+    // What to encode: slide.dcm as AV1 tiles at quality 80, written into ./output.
+    IrisSlide::EncoderDesc desc;
+    desc.source      = "slide.dcm";
+    desc.destination = "./output";
+    desc.encoding    = IrisSlide::TILE_ENCODING_AV1;
+    desc.quality     = 80;
+    desc.subsampling = IrisSlide::SUBSAMPLE_420;   // AV1 tiles are always 4:2:0
+
+    // The cipher: the reference model (the default), a cheaper codebook and more training tiles.
+    IrisSlide::EncoderCipher cipher;
+    cipher.codebook_lambda = 60.F;
+    cipher.samples         = 96;
+
+    // Make the encoder and start it. The encode runs on the encoder's own threads.
+    IrisSlide::Encoder encoder;
+    IrisSlide::Result result = IrisSlide::create_encoder(desc, cipher, encoder);
+    if (result.failed()) return result;   // the message names the setting it refused
+    result = IrisSlide::dispatch_encoder(encoder);
+    if (result.failed()) return result;
+
+    // Check on it once a second until it ends: DONE, FAILED (progress.error says why) or INTERRUPTED.
+    IrisSlide::EncoderProgress progress;
+    do {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        result = IrisSlide::encoder_progress(encoder, progress);
+    } while (result.succeeded() && progress.state == IrisSlide::EncoderState::ACTIVE);
+    if (result.failed()) return result;
+    if (progress.state != IrisSlide::EncoderState::DONE) {
+        const std::string why = progress.error.empty() ? "the encode was interrupted" : progress.error;
+        return IrisSlide::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, why);
+    }
+    return result;   // the slide is progress.file
+}
 ```
 
 **Python:**
 
 ```python
 from Iris import Encoder
-Encoder.encode_slide_file('slide.dcm', './output/', encoding='av1', quality=80)                   # reference model
-Encoder.encode_slide_file('slide.dcm', './output/', model='none')                              # no cipher
-Encoder.encode_slide_file('slide.dcm', './output/', encoding='av1', codebook_lambda=60, samples=96)
+
+# AV1 at quality 80, with the reference model and codebook (the default)
+Encoder.encode_slide_file('slide.dcm', './output/', encoding='av1', quality=80)
+
+# Without a cipher
+Encoder.encode_slide_file('slide.dcm', './output/', model='none')
+
+# A cheaper codebook and more training tiles
+Encoder.encode_slide_file('slide.dcm', './output/', encoding='av1', quality=80, codebook_lambda=60, samples=96)
 ```
 
 ## How an encode builds the cipher
@@ -153,27 +199,32 @@ By default the encoder trains Iris Slide's reference model, a deliberately small
 
 **What reproduces across machines.** The slide carries the model's weights, so the forward pass must come out the same on every machine: one slide's model and codebook give a viewer the same corrected pixels everywhere. Training need not reproduce, and the CPU trainer (`src/IrisSlideModel.*`) does, so two encodes of one DICOM on macOS, Windows or Linux, at any thread count, give one file. It is Iris Slide's own C++, written without a machine-learning library to control the order of every operation: it is compiled without fused multiply-add, every sum keeps its order, a batch's gradient is summed over 64 fixed chunks added in chunk order, and its random numbers (SplitMix64 by counter), normal draws (Irwin–Hall), cosine (a Taylor series) are its own, since platform libraries round differently from one platform to the next, and its fp16 rounding is the Iris File Extension's `float_to_half`, integer arithmetic with ties to even. A test pins the trained weights' hash, which every CI platform has to reproduce.
 
-**Measured** on the test slide at AV1 quality 80, through Iris Core's engine reading the slide's own cipher. The test slide is RMS2485 from the RMS-Mutation-Prediction collection of NCI's Imaging Data Commons (rhabdomyosarcoma, H&E; CC BY 4.0; Milewski D et al., *Clin. Cancer Res.* 2023, doi:10.1158/1078-0432.CCR-22-1663; Fedorov A et al., *Cancer Res.* 2021, doi:10.1158/0008-5472.CAN-21-0950), a 27,887 × 30,165-pixel whole-slide image converted from its lossless JPEG 2000 DICOM and stored losslessly as HTJ2K. Each window is a fixed 16 × 16 square of tiles (256 tiles) of dense tissue in its finest layer: window 1 is rows 23 to 38, columns 43 to 58, and window 2 is rows 19 to 34, columns 61 to 76. Every figure is the PSNR in dB of the drawn tiles against that lossless source:
+**Measured** on the test slide at AV1 quality 80, through Iris Core's engine reading the slide's own cipher. The test slide is RMS2485 from the RMS-Mutation-Prediction collection of NCI's Imaging Data Commons (rhabdomyosarcoma, H&E; CC BY 4.0; Milewski D et al., *Clin. Cancer Res.* 2023, doi:10.1158/1078-0432.CCR-22-1663; Fedorov A et al., *Cancer Res.* 2021, doi:10.1158/0008-5472.CAN-21-0950), a 27,887 × 30,165-pixel whole-slide image converted from its lossless JPEG 2000 DICOM and stored losslessly as HTJ2K. Each window is a fixed 16 × 16 square of tiles (256 tiles) of dense tissue in its finest layer: window 1 is rows 23 to 38, columns 43 to 58, and window 2 is rows 19 to 34, columns 61 to 76. Every figure is the PSNR in dB of the tiles against that lossless source. The first row is what Iris Slide hands a viewer; the other two add the ASTC 4 × 4 block encode a GPU viewer makes after it:
 
 | | window 1 | window 2 |
 |---|---|---|
+| With the model and codebook, before the block encode | **37.185 dB** | **37.189 dB** |
 | As decoded, after ASTC 4 × 4 | 35.163 dB | 35.033 dB |
-| With the model and codebook, after ASTC 4 × 4 | **35.763 dB** | **35.572 dB** |
-| With the model and codebook, before the block encode | 37.185 dB | 37.189 dB |
+| With the model and codebook, after ASTC 4 × 4 | 35.763 dB | 35.572 dB |
 
-**Why a model: smaller slides at JPEG q90's quality.** The chart places each stored quality of the test slide (NCI Imaging Data Commons RMS2485, described above) by its stored size, smaller to the right, and by its PSNR against the bar: the original slide, stored as JPEG q90 (157.9 MB), as drawn, the dashed line at 0. Open marks are the tiles as decoded; filled marks add the slide's model, and each is labelled with its quality and size. Every point is drawn through ASTC 4 × 4 as a viewer draws it and scored against the lossless source over the two windows. Decoded, nothing smaller than JPEG q90 reaches the bar. With its model, AV1 q80 clears it at 49.3 MB against JPEG q90's 157.9 MB, about 70 % smaller, and JPEG q80 clears it at 92.8 MB. SSIM and LPIPS are in [quality_against_size.json](figures/quality_against_size.json); the chart is drawn from it by [quality_against_size.py](figures/quality_against_size.py) and follows the reader's light or dark theme.
+**Why a model: smaller slides at JPEG q90's quality.** The chart places each stored quality of the test slide (NCI Imaging Data Commons RMS2485, described above) by two measures:
 
-![PSNR against JPEG q90 as drawn, by stored size of the test slide, JPEG and AV1, decoded and with the model](figures/quality_against_size.svg)
+- **Across:** its stored size in MB, smaller slides to the right.
+- **Up:** its PSNR against the bar, in dB. The bar, the dashed line at 0, is the original slide as stored (JPEG q90, 157.9 MB) and decoded.
+
+Open marks are the tiles as decoded; filled marks add the slide's model without its codebook, and each is labelled with its quality and size. Every point is the PSNR of the tiles' pixels against the lossless source over the two windows, before a viewer's block encode. Decoded, nothing smaller than JPEG q90 reaches the bar. With its model, every quality shown clears it: AV1 q80 by 1.2 dB at 49.3 MB, about 70 % smaller than JPEG q90's 157.9 MB, and AV1 q70 by 0.2 dB at 34.4 MB, about 78 % smaller. The chart is drawn from [quality_against_size.json](figures/quality_against_size.json) by [quality_against_size.py](figures/quality_against_size.py) and follows the reader's light or dark theme.
+
+![PSNR against JPEG q90 as decoded, before a viewer's block encode, by stored size of the test slide, JPEG and AV1, decoded and with the model](figures/quality_against_size.svg)
 
 ## The codebook
 
-The codebook holds `codebook_entries` (16) corrections of a 4 × 4 cell, 48 values each in 8-bit units, stored as fp16 at multiplier 1. **Entry 0 is the zero correction**, a cell left as the model made it.
+The codebook is a vector-quantisation (VQ) codebook for what the model cannot infer from the decoded tile, typically fine, high-frequency texture (see [What the model and the codebook each correct](#what-the-model-and-the-codebook-each-correct)). It holds `codebook_entries` (16 by default) correction patterns, each covering one 4 × 4 cell with 48 values in 8-bit units, stored as fp16 at multiplier 1. **Entry 0 is all zeros**: a cell that takes it is left as the model corrected it.
 
-- **Fitting.** The residual of a training cell is the source less the model's corrected cell (clamped to 0..255). Entry 0 is fixed; the others are seeded by k-means++ (each next seed a cell drawn in proportion to its squared distance from the seeds so far) and moved by 30 Lloyd iterations to the mean of the cells they serve. Each cell takes the entry least in squared error plus λ times the entry's bits, recounted from the cells' choices each iteration. The fit gives the same bits on every platform.
-- **The table.** The final choices' counts become the slide's rANS table (ENTROPY_TABLES row 0, 12-bit precision up to 256 entries).
-- **Choosing.** In the main encode each cell of a finest-layer tile takes the entry least in squared error plus λ times its bits under that table, so the rate a choice pays is the rate the stream codes.
-- **Omitted tiles.** A tile whose cells all take entry 0 stores no stream and reads as entry 0 throughout.
-- **λ** (`codebook_lambda`, 30) sets the trade: on the test slide λ 30 spends about half a bit a cell and λ 10 about 4 bits a cell for more correction. 0 entries writes the model alone.
+**How the encoder fits the patterns.** On the training tiles, the encoder takes what the model missed in each cell: the source less the model's corrected cell (clamped to 0..255), the cell's *residual*. It then groups cells with similar residuals. Entry 0 stays fixed at zero. The other entries start from k-means++ seeds (each next seed a cell drawn in proportion to its squared distance from the seeds so far), and 30 Lloyd iterations move each entry to the mean of the cells that choose it. The fit gives the same bits on every platform.
+
+**How each cell chooses its entry.** A cell takes the entry with the lowest cost, where the cost is the entry's squared error against the cell's residual plus λ times the bits its index costs to store. λ (`codebook_lambda`, 30 by default) sets the trade between quality and size: a higher λ leaves more cells at entry 0, which costs almost nothing to store, and a lower λ buys more correction with more bits. On the test slide λ 30 spends about half a bit a cell and λ 10 about 4 bits a cell. While fitting, an index's bits are recounted from the cells' choices at each iteration; in the main encode they come from the slide's final table, so the rate a choice pays is the rate its stream codes.
+
+**How the indices are stored.** The final choices' counts become the slide's rANS table (ENTROPY_TABLES row 0, 12-bit precision for a codebook of up to 256 entries), and each finest-layer tile's indices are coded against it as the tile is compressed. A tile whose cells all take entry 0 stores no stream and reads as entry 0 throughout. A codebook of 0 entries writes the model alone.
 
 ## Bring your own model
 
@@ -269,37 +320,59 @@ classDiagram
 | A completion after the encode was **interrupted** or the encoder **dropped** reaches nothing | it is safe to call late |
 | The encoder **lets go of the trainer** as it calls it, or when the encode ends if it never does, and of **`correct`** once its last task calling it returns | what either captures, the `Encoder` included, is freed then, and an encoder whose last handle goes on one of its own threads is destroyed on a thread of its own |
 
-### A complete example
+### An example: a trainer of your own
+
+The example has three parts: your training code, the trainer the encoder calls, and the encode that uses it. `MyModel`, `train_my_model`, `to_onnx` and `run_my_model` stand for your own code, in any library.
 
 ```cpp
+#include <exception>
+#include <memory>
 #include <thread>
 #include "IrisSlideCore.hpp"
 #include "IrisSlideEncoderCipher.hpp"
 
-IrisSlide::EncoderCipher cipher {
-    .model = IrisSlide::EncoderModel::MODEL_CALLER,
-    .trainer = [](const IrisSlide::ModelTrainingInfo& info, IrisSlide::ModelTrained trained) {
-        // Copy info: it lasts for this call, and this trainer returns before training ends.
-        std::thread([info, trained] {
-            try {
-                MyModel net = train_my_model(info.train, info.tile_length);   // libtorch, ORT training, ...
-                IrisSlide::TrainedModel model;
-                model.onnx = my_model_as_onnx(net);                                // the ModelProto the slide carries
-                model.correct = [session = load_in_onnx_runtime(model.onnx)](std::span<const std::uint8_t> decoded,
-                                                                            std::uint32_t tile_length,
-                                                                            std::span<float> corrections) {
-                    return run_on_tile(*session, decoded, tile_length, corrections);   // called concurrently
-                };
-                trained(Iris::Result::success(), std::move(model));
-            } catch (const std::exception& e) {
-                trained(Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, e.what()), {});
-            }
-        }).detach();
-    },
-    .validate = true,   // run the model through ONNX Runtime before it is embedded (IRIS_SLIDE_VALIDATION builds)
-};
-IrisSlide::Encoder encoder;
-IrisSlide::Result result = IrisSlide::create_encoder(desc, cipher, encoder);
+// 1. Your training code (libtorch, ONNX Runtime training, ...): train on the samples, write the
+//    trained model as ONNX, and run it on one decoded tile.
+MyModel                   train_my_model (const IrisSlide::ModelTrainingInfo& info);
+std::vector<std::uint8_t> to_onnx        (const MyModel& model);
+IrisSlide::Result         run_my_model   (const MyModel& model, std::span<const std::uint8_t> decoded,
+                                          std::uint32_t tile_length, std::span<float> corrections);
+
+// 2. The trainer. The encoder calls it with the samples and a completion, `trained`. It starts a
+//    thread and returns at once, so no encoder thread waits while the model trains.
+void my_trainer (const IrisSlide::ModelTrainingInfo& info, IrisSlide::ModelTrained trained)
+{
+    // `info` is copied into the thread: the struct lasts only for this call.
+    std::thread([info, trained] {
+        try {
+            auto model = std::make_shared<const MyModel>(train_my_model(info));
+
+            IrisSlide::TrainedModel trained_model;
+            trained_model.onnx = to_onnx(*model);   // the model the slide carries
+            // The model's inference, which the encoder uses to fit the codebook. It is called on the
+            // encoder's threads, several at once, so run_my_model must be safe to call concurrently.
+            trained_model.correct = [model](std::span<const std::uint8_t> decoded, std::uint32_t tile_length,
+                                            std::span<float> corrections) {
+                return run_my_model(*model, decoded, tile_length, corrections);
+            };
+            trained(IrisSlide::Result::success(), std::move(trained_model));   // call it exactly once
+        } catch (const std::exception& error) {
+            // A failure fails the encode with this message.
+            trained(IrisSlide::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, error.what()), {});
+        }
+    }).detach();
+}
+
+// 3. The encode: the caller's model in place of the reference model. `desc` is made as in the
+//    quick start, and the encoder is started and followed as there.
+IrisSlide::Result create_encoder_with_my_model (const IrisSlide::EncoderDesc& desc, IrisSlide::Encoder& encoder)
+{
+    IrisSlide::EncoderCipher cipher;
+    cipher.model    = IrisSlide::EncoderModel::MODEL_CALLER;
+    cipher.trainer  = my_trainer;
+    cipher.validate = true;   // check the model in ONNX Runtime before it is embedded (an IRIS_SLIDE_VALIDATION build)
+    return IrisSlide::create_encoder(desc, cipher, encoder);
+}
 ```
 
 **ONNX from C++.** libtorch's C++ API has no ONNX exporter (`torch.onnx.export` is Python's). A C++ trainer either writes the graph itself (Iris Slide's own writer, `onnx_model` in `src/IrisSlideModel.cpp`, is about 100 lines of protobuf), trains with ONNX Runtime's training API, which works on ONNX directly, or trains in Python and hands the encoder the exported bytes.
@@ -334,33 +407,72 @@ Validation needs a build configured with **`IRIS_SLIDE_VALIDATION=ON`**, which a
 
 `append_cipher` (`IrisSlideCipherAppend.hpp`) is the encoder's last step, open to any caller. It appends a model, and optionally a codebook and each tile's indices, to a slide that has no cipher, in place and without a re-encode, so a model trained elsewhere joins a slide this way. The slide must be IFE 1.1 or later. Iris Slide makes no copy, so a caller who wants the slide unchanged copies it first.
 
+The example appends a model and a 16-entry codebook to the finest layer of `copy.iris`, with indices for one of its tiles.
+
 ```cpp
 #include "IrisSlideCipherAppend.hpp"
 
-std::vector<std::span<const std::uint16_t>> tiles(tiles_in_layer);   // an empty span omits a tile's stream
-tiles[5] = tile5_indices;                                            // (tile length / 4)^2 indices, row-major
-IrisSlide::CipherAppendInfo appended;
-Iris::Result result = IrisSlide::append_cipher({
-    .slide    = "copy.iris",
-    .layers   = {.start = finest_layer, .number = 1},
-    .model    = {.contract = Iris::File::constants::ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS,
-                 .serialized = Iris::Wrap_weak_buffer_fom_data(onnx.data(), onnx.size())},
-    .codebook = {.role = Iris::File::constants::CodebookRoles::CODEBOOK_ROLE_ADDED_AFTER_MODEL,
-                 .entries = 16, .values = 48, .dtype = Iris::File::constants::CodebookDtypes::CODEBOOK_FP16,
-                 .multiplier = 1.F, .stored = Iris::Wrap_weak_buffer_fom_data(fp16.data(), fp16.size())},
-    .tile_indices = tiles}, appended);
+namespace constants = Iris::File::constants;   // the Iris File Extension's named values
+
+// onnx: the model's bytes. codebook_bytes: 16 x 48 fp16 values, entry 0 all zeros.
+// tile5_indices: tile 5's indices. tiles_in_layer and finest_layer: the slide's.
+IrisSlide::Result append_my_cipher (const std::vector<std::uint8_t>& onnx, const std::vector<std::uint8_t>& codebook_bytes,
+                                    std::span<const std::uint16_t> tile5_indices, std::uint32_t tiles_in_layer,
+                                    std::uint32_t finest_layer)
+{
+    // The model: the ONNX bytes, under the contract they meet.
+    IrisSlide::Cipher::OnnxModel model;
+    model.contract   = constants::ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS;
+    model.serialized = Iris::Wrap_weak_buffer_fom_data(onnx.data(), onnx.size());
+
+    // The codebook: 16 patterns of 48 fp16 values, added after the model.
+    IrisSlide::Cipher::Codebook codebook;
+    codebook.role       = constants::CodebookRoles::CODEBOOK_ROLE_ADDED_AFTER_MODEL;
+    codebook.entries    = 16;
+    codebook.values     = 48;
+    codebook.dtype      = constants::CodebookDtypes::CODEBOOK_FP16;
+    codebook.multiplier = 1.F;
+    codebook.stored     = Iris::Wrap_weak_buffer_fom_data(codebook_bytes.data(), codebook_bytes.size());
+
+    // The indices: one span per tile of the layer, each holding one index per 4 x 4 cell, row by
+    // row, (tile length / 4)^2 of them. A tile left empty stores no stream and reads as entry 0.
+    std::vector<std::span<const std::uint16_t>> tile_indices(tiles_in_layer);
+    tile_indices[5] = tile5_indices;
+
+    IrisSlide::CipherAppendDesc desc;
+    desc.slide        = "copy.iris";                           // changed in place: copy the slide first to keep it
+    desc.layers       = {.start = finest_layer, .number = 1};   // the layers the cipher serves
+    desc.model        = model;
+    desc.codebook     = codebook;
+    desc.tile_indices = tile_indices;
+
+    IrisSlide::CipherAppendInfo appended;   // where the cipher was written
+    return IrisSlide::append_cipher(desc, appended);
+}
 ```
 
 Each tile's indices are coded by Iris Slide's rANS coder in `lanes` lanes (4 by default) against one table counted over every index. A refusal names the field and leaves the slide as it was, and a slide the Iris File Extension cannot read is refused with its own error. In Python:
 
 ```python
+import numpy
 from Iris import Slide
-info = Slide.append_cipher('copy.iris', layer_start=3, layer_count=1, model=onnx_bytes,
-                           model_contract=Slide.ModelContract.MODEL_CONTRACT_RGB_CORRECTIONS,
-                           codebook_role=Slide.CodebookRole.CODEBOOK_ROLE_ADDED_AFTER_MODEL, codebook_entries=16,
-                           codebook_values=48, codebook_dtype=Slide.CodebookDtype.CODEBOOK_FP16, codebook_multiplier=1.0,
-                           codebook=fp16_bytes,
-                           tile_indices=[numpy.zeros(0, numpy.uint16)] * 64)
+
+# One index array per tile of the layer (64 here); an empty array stores no stream for that tile.
+tile_indices = [numpy.zeros(0, numpy.uint16)] * 64
+tile_indices[5] = tile5_indices   # tile 5: a uint16 array of (tile length / 4)^2 indices, row by row
+
+info = Slide.append_cipher(
+    'copy.iris',                    # changed in place: copy the slide first to keep it
+    layer_start=3, layer_count=1,   # the layers the cipher serves (layer 0 is the lowest resolution)
+    model=onnx_bytes,
+    model_contract=Slide.ModelContract.MODEL_CONTRACT_RGB_CORRECTIONS,
+    codebook=codebook_bytes,        # 16 patterns x 48 fp16 values, entry 0 all zeros
+    codebook_role=Slide.CodebookRole.CODEBOOK_ROLE_ADDED_AFTER_MODEL,
+    codebook_entries=16,
+    codebook_values=48,
+    codebook_dtype=Slide.CodebookDtype.CODEBOOK_FP16,
+    codebook_multiplier=1.0,
+    tile_indices=tile_indices)
 ```
 
 The C++ call also takes tiles already coded (`tile_lanes`, `frequencies`, `precision`), the form the encoder hands it. The Python binding takes indices alone, since Python has no rANS coder of Iris Slide's.
