@@ -100,3 +100,13 @@ set(DECODE_GOLDEN_PIXELS
     "iris/step4/grid_8x8_z5.av1.iris#read|1|f10e67a8f6ee77c25ba614564ddd6ea72d80fa40507258e5cb54b02eb5420404"
     "iris/step4/grid_8x8_z5.av1.iris#read|2|0eae92201b88bb2479a9f0619f30006d3a692b1e2c46a263e01950dccb5853b6"
 )
+
+# RTM Testing_05 (CipherGoldens_32.17): each cipher golden's scores against its source, as the encoder's
+# log gave them when the golden was made (tools/decode_goldens/recipe.py scores): <golden>|<final PSNR,
+# dB>|<final SSIM>|<PSNR with the model alone, dB>|<PSNR as decoded, dB>, over all 64 finest-layer
+# tiles. The final scores are what a viewer draws with the model and the codebook before its slot
+# format, the target a viewer's test holds its own drawing to.
+set(DECODE_GOLDEN_CIPHER_SCORES
+    "cipher/grid_8x8.jpeg.cpu.iris|37.5298|0.964540|37.4772|35.7714"
+    "cipher/grid_8x8.av1.cpu.iris|38.5730|0.971538|38.5692|36.8818"
+)

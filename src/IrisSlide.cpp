@@ -202,6 +202,8 @@ _parser                                 (parser)
     // RTM Api_06: lift now, so a structurally damaged file is refused when it
     // is opened rather than on its first read.
     throw_if_failed(_parser.abstraction(_abstraction));
+    // RTM Api_08: never throws; a cipher that cannot be read is held as its refusal.
+    _cipher = read_slide_cipher(_parser, *_abstraction);
 }
 Version Slide_t::get_slide_codec_version() const
 {
@@ -224,6 +226,10 @@ const Iris::File::Parser& Slide_t::get_slide_parser() const
 const Iris::File::Abstraction::File& Slide_t::abstraction() const
 {
     return *_abstraction;
+}
+const SlideCipher& Slide_t::cipher() const
+{
+    return _cipher;
 }
 // RTM Api_07
 TileGetInfo Slide_t::get_tile(const TileReadDesc& desc) const

@@ -49,6 +49,15 @@
         "pybind11"
       ]
     },
+    "validation": {
+      "description": "The encoder's opt-in check of a trained model (IRIS_SLIDE_VALIDATION=ON, ModelValidation_32.12): ONNX Runtime's prebuilt library (ports/onnxruntime) loads the model and runs it before it is embedded",
+      "dependencies": [
+        {
+          "name": "onnxruntime",
+          "platform": "(osx & arm64) | (linux & x64) | (windows & x64)"
+        }
+      ]
+    },
     "tests": {
       "description": "The tests (TestHarness_1): Catch2",
       "dependencies": [

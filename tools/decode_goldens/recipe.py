@@ -5,7 +5,9 @@
   window  SLIDE [--radius N]                                           rank windows near the slide's centre by tissue
   sources --slide SLIDE [--origin X Y] -o FOLDER                       cut the two sources into the set's folder
   encode  --encoder EXECUTABLE FOLDER                                  encode the six goldens with IrisSlideEncoder
+  cipher  --encoder EXECUTABLE --clinical EXECUTABLE FOLDER            the two cipher goldens, with I2S and a test patient
   pins    FOLDER                                                       print the set's entries for tests/decode_goldens.cmake
+  scores  FOLDER                                                       print the cipher goldens' scores for decode_goldens_pins.cmake
 
 DecodeGoldens_30 (GoldenRecipe_30.8). Exit status 0 on success, 1 on a failure, its message on standard error, and 2
 on a usage error. A convert whose every source is skipped fails, so a wrong folder does not pass for
@@ -27,6 +29,7 @@ if _TOOLS not in sys.path:
 
 from decode_goldens import RecipeError  # noqa: E402
 from decode_goldens.convert import SYNTAXES, Syntax, source_pairs, transcode  # noqa: E402
+from decode_goldens.cipher_goldens import encode_cipher_goldens, score_lines  # noqa: E402
 from decode_goldens.encode_goldens import encode_goldens  # noqa: E402
 from decode_goldens.htj2k import Refused, RoundTripError  # noqa: E402
 from decode_goldens.make_sources import DEFAULT_ORIGIN, make_sources  # noqa: E402
@@ -89,6 +92,14 @@ def _encode(arguments: argparse.Namespace) -> int:
     return _report(encode_goldens(Path(arguments.encoder), Path(arguments.folder)))
 
 
+def _cipher(arguments: argparse.Namespace) -> int:
+    return _report(encode_cipher_goldens(Path(arguments.encoder), Path(arguments.clinical), Path(arguments.folder)))
+
+
+def _scores(arguments: argparse.Namespace) -> int:
+    return _report(score_lines(Path(arguments.folder)))
+
+
 def _pins(arguments: argparse.Namespace) -> int:
     return _report([pin_line(pin) for pin in pins(Path(arguments.folder))])
 
@@ -120,6 +131,16 @@ def _parser() -> argparse.ArgumentParser:
     encode.add_argument("--encoder", required=True, help="the IrisSlideEncoder executable")
     encode.add_argument("folder", help="the set's folder, holding src/; the goldens go under its iris/")
     encode.set_defaults(step=_encode)
+
+    cipher = steps.add_parser("cipher", help="the two cipher goldens, with the scanner's I2S pairs and a test patient")
+    cipher.add_argument("--encoder", required=True, help="the IrisSlideEncoder executable")
+    cipher.add_argument("--clinical", required=True, help="the IrisSlideClinical executable")
+    cipher.add_argument("folder", help="the set's folder, holding src/; the goldens go under its cipher/")
+    cipher.set_defaults(step=_cipher)
+
+    scores = steps.add_parser("scores", help="print the cipher goldens' scores for tests/decode_goldens_pins.cmake")
+    scores.add_argument("folder", help="the set's folder, holding cipher/ and its logs")
+    scores.set_defaults(step=_scores)
 
     pins_step = steps.add_parser("pins", help="print the set's entries for tests/decode_goldens.cmake")
     pins_step.add_argument("folder", help="the set's folder")

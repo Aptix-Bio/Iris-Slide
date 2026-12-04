@@ -1,5 +1,6 @@
 # RTM Testing_05
-"""The decode goldens' set: its two sources and six encodes, read from the CMake files that pin them.
+"""The decode goldens' set: its two sources, the single plane's exact pixels, six encodes and the two
+cipher goldens, read from the CMake files that pin them.
 
 DecodeGoldens_30 (GoldenRecipe_30.8). tests/decode_goldens.cmake lists the eight hosted files in
 their pinned order (`DECODE_GOLDENS`), and tests/encode_goldens_case.cmake lists the six encodes the
@@ -48,8 +49,15 @@ def source_path(name: str) -> PurePosixPath:
 
 
 def rgb_path(name: str) -> PurePosixPath:
-    """Where the source `name`'s exact pixels sit in the set: src/<name>.rgb (not hosted)."""
+    """Where the source `name`'s exact pixels sit in the set: src/<name>.rgb."""
     return _SOURCE_FOLDER / f"{name}.rgb"
+
+
+# The hosted exact pixels (CipherGoldens_32.17, decided 2026-12-03): the single plane's, 64 tiles of
+# 256 x 256 RGB in the encoder's tile order, so a viewer's test scores a cipher golden against its
+# source. The Z-stack's stay a local check.
+SOURCE_PIXELS = (rgb_path(SINGLE_PLANE),)
+_CIPHER_FOLDER = PurePosixPath("cipher")
 
 
 def cmake_list(path: Path, name: str) -> list[list[str]]:
@@ -78,6 +86,32 @@ class Encode:
     def folder(self) -> PurePosixPath:
         """The folder the encoder writes the golden into, under the name it gives its output."""
         return self.golden.parent
+
+
+@dataclass(frozen=True)
+class CipherGolden:
+    """One cipher golden (CipherGoldens_32.17): the single plane encoded with the reference model
+    trained on the CPU, its codebook and its index streams, the I2S pairs and a synthetic patient's
+    clinical stream; named for the trainer, since only the CPU trainer gives the same bytes on every
+    platform (decided 2026-12-03)."""
+
+    encoding: Encoding
+
+    @property
+    def golden(self) -> PurePosixPath:
+        return _CIPHER_FOLDER / f"{SINGLE_PLANE}.{self.encoding}.cpu.iris"
+
+    @property
+    def log(self) -> PurePosixPath:
+        """The encoder's log beside it: its scores against the source, kept with the set, not hosted."""
+        return self.golden.with_suffix(".log")
+
+    @property
+    def source(self) -> PurePosixPath:
+        return source_path(SINGLE_PLANE)
+
+
+CIPHER_GOLDENS = (CipherGolden(Encoding.JPEG), CipherGolden(Encoding.AV1))
 
 
 @cache

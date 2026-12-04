@@ -5,26 +5,36 @@
     {
       "name": "wasm",
       "displayName": "The JavaScript module: wasm32-emscripten, its packages from vcpkg.json",
-      "description": "VcpkgCaching_2 (WasmThroughVcpkg_2.9): the toolchain installs the pinned Emscripten SDK (scripts/bootstrap_emsdk.cmake) and vcpkg builds Iris-Headers and Iris-File-Extension for wasm32-emscripten",
+      "description": "VcpkgCaching_2 (WasmThroughVcpkg_2.9): the toolchain installs the pinned Emscripten SDK (scripts/bootstrap_emsdk.cmake) and vcpkg builds Iris-Headers and Iris-File-Extension for wasm32-emscripten; CoderInWasm_36.5: with Catch2, the rANS coder's tests built for wasm32 and run under Node",
       "generator": "Ninja",
       "toolchainFile": "${sourceDir}/../cmake/toolchains/vcpkg.cmake",
       "binaryDir": "${sourceDir}/../build/wasm",
       "installDir": "${sourceDir}/../build/wasm/install",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "VCPKG_TARGET_TRIPLET": "wasm32-emscripten"
+        "VCPKG_TARGET_TRIPLET": "wasm32-emscripten",
+        "IRIS_SLIDE_BUILD_TESTS": "ON"
       }
     }
   ],
   "buildPresets": [
     { "name": "wasm", "configurePreset": "wasm", "jobs": 4 }
   ],
+  "testPresets": [
+    {
+      "name": "wasm",
+      "configurePreset": "wasm",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" }
+    }
+  ],
   "workflowPresets": [
     {
       "name": "wasm",
       "steps": [
         { "type": "configure", "name": "wasm" },
-        { "type": "build", "name": "wasm" }
+        { "type": "build", "name": "wasm" },
+        { "type": "test", "name": "wasm" }
       ]
     }
   ]

@@ -13,6 +13,7 @@
 #include <memory>
 
 #include "IrisSlideCore.hpp"
+#include "IrisSlideEncoderCipher.hpp"
 #include "IrisSlideMemoryPressure.hpp"
 #include "IrisSlideSource.hpp"
 
@@ -25,5 +26,9 @@ using PressureProbe = MemoryPressure (*)() noexcept;
 /// @p probe is read for the system's memory pressure (D26); a test passes its own.
 [[nodiscard]] Result create_encoder (const EncoderDesc& desc, std::unique_ptr<Source> source, Encoder& encoder,
                                      PressureProbe probe = memory_pressure) noexcept;
+/// As above, with the slide's cipher (include/IrisSlideEncoderCipher.hpp) in place of the reference
+/// model's.
+[[nodiscard]] Result create_encoder (const EncoderDesc& desc, const EncoderCipher& cipher, std::unique_ptr<Source> source,
+                                     Encoder& encoder, PressureProbe probe = memory_pressure) noexcept;
 } // END IRIS SLIDE NAMESPACE
 #endif /* IrisSlideEncoder_hpp */
