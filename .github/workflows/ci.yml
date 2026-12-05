@@ -66,6 +66,21 @@ jobs:
       preset: wasm
       access: quarantine
 
+  # StubsCurrent_15.7 (RTM Bindings_02): the Python modules built, installed and tested on one Linux
+  # cell, the committed stubs checked against them (PIPELINE.md rule 13).
+  python:
+    needs: lint
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/_build.yml
+    with:
+      runner: blacksmith-4vcpu-ubuntu-2404
+      preset: ci-python
+      cc: gcc
+      cxx: g++
+      access: quarantine
+
   # WindowsCompilers_17.9 (RTM Build_08): the open-source library is built by both Windows
   # compilers its users have, MSVC's cl and Visual Studio's ClangCL (decided 2026-11-27, D21).
   windows:

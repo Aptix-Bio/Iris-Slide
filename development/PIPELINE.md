@@ -195,6 +195,20 @@ flowchart LR
     job installs them: the library's dependencies stay rule 1's, and CI runs only the recipe's
     tests, which use the standard library alone. The source's download by `idc-index` is pinned
     by version in the recipe's README, and the downloaded file is checked by its SHA-256.
+13. **The Python binding is tested on one Linux cell, its stubs checked.** The `python` job of
+    `ci.yml` calls `_build.yml` with the `ci-python` preset: Python 3.14.6 from
+    `actions/setup-python`, the interpreter the committed stubs were generated with, since
+    pybind11-stubgen's text can depend on it; `scripts/python_venv.cmake` makes
+    `build/ci-python-venv` from `python/requirements-ci.txt` (numpy and pybind11-stubgen, pinned by
+    version and SHA-256 and installed with `--require-hashes`, neither a library Iris-Slide builds
+    against, so outside rule 1); the preset builds the modules against that interpreter and installs
+    them into it, and its test preset runs the
+    binding's tests and `python_stubs_current`, which fails when a stub under `python/Iris/` differs
+    from what the `python_stubs` target generates from the installed modules
+    (`scripts/check_python_stubs.cmake`). The stubs are committed because the wheel installs them
+    from the source tree and the generator must import the built module, which a cross-built wheel
+    cannot. The decode goldens are restored, fetched and saved as rule 11 says, under a key that
+    names the cell's preset, so the `python` cell and the gcc cell save different keys.
 
 ## Pins
 

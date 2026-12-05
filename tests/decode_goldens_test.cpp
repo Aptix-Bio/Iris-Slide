@@ -478,7 +478,10 @@ TEST_CASE("This build's AV1 encode of the sampled Z-stack tiles is its pinned ha
 // its codebook and index streams for the finest layer, the scanner's I2S 0.1 pairs with the slide's
 // identifier a TEST- value marked as not PHI, and a synthetic patient's FHIR bundle as its clinical
 // stream, marked as test data; and its scores pinned, the target a viewer's test holds its drawing to.
-TEST_CASE("The cipher goldens carry their model, codebook, I2S pairs and test patient, and their scores are pinned", "[.goldens][golden_cipher][Testing_05]")
+/// The recipe's patient bundle as the clinical stream holds it (cipher_goldens.py, patient_stream):
+/// its length in bytes, the same in both cipher goldens.
+constexpr std::size_t GOLDEN_PATIENT_BYTES = 2316;
+TEST_CASE("The cipher goldens carry their model, codebook, I2S pairs and test patient, and their scores are pinned", "[.goldens][golden_cipher][Testing_05][Api_10]")
 {
     for (const char* path : {"cipher/grid_8x8.jpeg.cpu.iris", "cipher/grid_8x8.av1.cpu.iris"}) {
         INFO(path);
@@ -498,15 +501,14 @@ TEST_CASE("The cipher goldens carry their model, codebook, I2S pairs and test pa
         REQUIRE(attributes.contains("DigitalImageIdentifier"));
         CHECK(attributes.at("DigitalImageIdentifier") == u8"TEST-S26-000001-A1-1");
         CHECK(attributes.at("DigitalImageIdentifierIsPHI") == u8"false");
-        Iris::File::Parser parser;
-        REQUIRE(Iris::File::create_parser({.filepath = file}, parser).succeeded());
-        REQUIRE(parser.validate_file_structure().succeeded());
-        const Iris::File::Abstraction::File* abstraction = nullptr;
-        REQUIRE(parser.abstraction(abstraction).succeeded());
-        REQUIRE(abstraction->clinicalSize > 0);
-        REQUIRE(abstraction->clinicalOffset + abstraction->clinicalSize <= parser.size());
-        const std::string_view stream(reinterpret_cast<const char*>(parser.data() + abstraction->clinicalOffset),   // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): the file's bytes as text
-                                      static_cast<std::size_t>(abstraction->clinicalSize));
+        REQUIRE(IrisSlide::validate_slide({.filePath = file.string()}).succeeded());
+        // RTM Api_10: the patient read through the public call, as the recipe appended it.
+        IrisSlide::ClinicalStreamInfo clinical;
+        REQUIRE(IrisSlide::get_clinical_stream(slide, clinical).succeeded());
+        CHECK(clinical.encoding == Iris::File::constants::ClinicalEncodings::CLINICAL_FHIR_JSON);
+        REQUIRE(clinical.stream);
+        const std::string_view stream(static_cast<const char*>(clinical.stream->data()), clinical.stream->size());
+        CHECK(stream.size() == GOLDEN_PATIENT_BYTES);
         CHECK(stream.starts_with(R"({"entry":)"));
         CHECK(stream.find(R"("resourceType":"Bundle")") != std::string_view::npos);
         CHECK(stream.find(R"("code":"HTEST")") != std::string_view::npos);

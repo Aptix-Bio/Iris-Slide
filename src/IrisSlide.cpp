@@ -77,6 +77,38 @@ Iris::Result get_slide_info(const Slide &slide, SlideInfo& info) noexcept
         return codec_failure(SlideError::SLIDE_INFO_UNREADABLE, std::string("Failed to read slide info: ") + e.what());
     }
 }
+// RTM Api_10
+Iris::Result get_clinical_stream(const Slide& slide, ClinicalStreamInfo& info) noexcept
+{
+    // Preconditions: none on the caller; a null slide is refused. @p info is written only on success.
+    using Iris::File::constants::ClinicalEncodings;
+    const auto unreadable = [](const std::string& why) {
+        return codec_failure(SlideError::SLIDE_INFO_UNREADABLE, "the slide's clinical stream was not read: " + why);
+    };
+    try {
+        if (!slide) return unreadable("no slide was given");
+        // IFE lifts the stream's range and encoding without copying the stream (IFE's
+        // Abstraction::File::clinicalOffset), so the bytes are handed out in place in the mapping.
+        const Iris::File::Abstraction::File& file = slide->abstraction();
+        if (file.clinicalOffset == Iris::File::constants::NULL_OFFSET) {
+            info = ClinicalStreamInfo {};
+            return Iris::Result::success();
+        }
+        // IFE refuses at open a slide whose stream runs past the file, so the range lies in the mapping.
+        const auto encoding = static_cast<ClinicalEncodings>(file.clinicalEncoding);
+        if (encoding == ClinicalEncodings::CLINICAL_UNDEFINED || Iris::File::constants::member_name(encoding).empty())
+            return unreadable("clinical encoding " + std::to_string(file.clinicalEncoding) + " names no serialization IFE defines");
+        info = ClinicalStreamInfo {
+            .encoding = encoding,
+            .stream   = Iris::Wrap_weak_buffer_fom_data(slide->get_slide_parser().data() + file.clinicalOffset, file.clinicalSize),
+        };
+        return Iris::Result::success();
+    } catch (const std::exception& e) {
+        return unreadable(e.what());
+    } catch (...) {
+        return unreadable("an unknown exception in get_clinical_stream");
+    }
+}
 Buffer read_slide_tile(const SlideTileReadInfo &info) noexcept
 {
     try {

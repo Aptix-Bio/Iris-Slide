@@ -420,10 +420,14 @@ if(IRIS_BUILD_PYTHON)
         # python/Iris/Encoder/encoder.pyi is generated from the installed module, so it states what
         # the binding declares; this target overwrites any edit to it (cmake --install, then
         # cmake --build <dir> --target python_stubs;
-        # needs pybind11-stubgen in the interpreter's environment).
+        # needs pybind11-stubgen in the interpreter's environment). StubsGenerated_15.4, in part: the
+        # reader's stubs too, python/Iris/iris_core/ (the extension and its Slide submodule) and
+        # python/Iris/Slide.pyi (the module re-exporting that submodule).
         add_custom_target(python_stubs
             COMMAND ${Python_EXECUTABLE} -m pybind11_stubgen Iris.Encoder.encoder -o ${PROJECT_SOURCE_DIR}/python
-            COMMENT "Generating python/Iris/Encoder/encoder.pyi from the installed module"
+            COMMAND ${Python_EXECUTABLE} -m pybind11_stubgen Iris.iris_core -o ${PROJECT_SOURCE_DIR}/python
+            COMMAND ${Python_EXECUTABLE} -m pybind11_stubgen Iris.Slide -o ${PROJECT_SOURCE_DIR}/python
+            COMMENT "Generating python/Iris/Encoder/encoder.pyi, python/Iris/iris_core/ and python/Iris/Slide.pyi from the installed modules"
             VERBATIM)
         # RTM Bindings_01
         # EncoderBindings_25.1: the binding's tests, against the installed
@@ -436,8 +440,16 @@ if(IRIS_BUILD_PYTHON)
         add_test(NAME python_goldens_fetch
                  COMMAND ${CMAKE_COMMAND} -DDEST=${CMAKE_BINARY_DIR}/goldens -P ${PROJECT_SOURCE_DIR}/scripts/fetch_decode_goldens.cmake)
         set_tests_properties(python_goldens_fetch PROPERTIES FIXTURES_SETUP python_goldens)
+        # StubsCurrent_15.7 (RTM Bindings_02): the committed stubs are what python_stubs writes from
+        # the installed modules, byte for byte (scripts/check_python_stubs.cmake).
+        add_test(NAME python_stubs_current
+                 COMMAND ${CMAKE_COMMAND} -DPYTHON=${Python_EXECUTABLE} -DSOURCE=${PROJECT_SOURCE_DIR}/python
+                         -DOUT=${CMAKE_BINARY_DIR}/stubs -DREQUIREMENTS=${PROJECT_SOURCE_DIR}/python/requirements-ci.txt
+                         -P ${PROJECT_SOURCE_DIR}/scripts/check_python_stubs.cmake)
+        # RTM Api_10: IRIS_SLIDE_CLINICAL names the IrisSlideClinical command, which appends the
+        # clinical stream the tests read back, since the Python module writes none of its own.
         set_tests_properties(python_encoder PROPERTIES FIXTURES_REQUIRED python_goldens
-                             ENVIRONMENT "IRIS_SLIDE_GOLDENS=${CMAKE_BINARY_DIR}/goldens")
+                             ENVIRONMENT "IRIS_SLIDE_GOLDENS=${CMAKE_BINARY_DIR}/goldens;IRIS_SLIDE_CLINICAL=$<TARGET_FILE:IrisSlideClinical>")
     endif()
 endif()
 
