@@ -629,6 +629,38 @@ TEST_CASE("A slide with no clinical stream has none", "[Identity_04]")
     CHECK(file.clinicalOffset == Iris::File::constants::NULL_OFFSET);
 }
 
+// RTM Api_10
+// ClinicalStreamRead_6.10: the stream a reader gets back through the public call, with the
+// encoding the file declares, as the bytes the append wrote.
+TEST_CASE("A slide's clinical stream is got as the file stores it, with its encoding", "[Api_10]")
+{
+    const ScratchFolder folder;
+    const auto done = encode({.width = 600, .height = 600}, folder.path);
+    {
+        // A slide with no stream: a success, with no bytes and the encoding undefined.
+        const auto slide = IrisSlide::open_slide({.filePath = done.file.string()});
+        REQUIRE(slide);
+        IrisSlide::ClinicalStreamInfo none {.encoding = ClinicalEncodings::CLINICAL_HL7_V2};
+        REQUIRE(IrisSlide::get_clinical_stream(slide, none).succeeded());
+        CHECK(none.encoding == ClinicalEncodings::CLINICAL_UNDEFINED);
+        CHECK_FALSE(none.stream);
+    }
+    IrisSlide::append_clinical_stream(patient_desc(done.file));
+    const auto slide = IrisSlide::open_slide({.filePath = done.file.string()});
+    REQUIRE(slide);
+    IrisSlide::ClinicalStreamInfo info;
+    REQUIRE(IrisSlide::get_clinical_stream(slide, info).succeeded());
+    CHECK(info.encoding == ClinicalEncodings::CLINICAL_FHIR_JSON);
+    REQUIRE(info.stream);
+    CHECK(std::string_view(static_cast<const char*>(info.stream->data()), info.stream->size()) == TEST_PATIENT);
+    // No slide is refused naming it, and leaves the info as it was.
+    IrisSlide::ClinicalStreamInfo kept {.encoding = ClinicalEncodings::CLINICAL_HL7_V2};
+    const Iris::Result refused = IrisSlide::get_clinical_stream(nullptr, kept);
+    CHECK(refused.failed());
+    CHECK_THAT(refused.message, ContainsSubstring("no slide was given"));
+    CHECK(kept.encoding == ClinicalEncodings::CLINICAL_HL7_V2);
+}
+
 TEST_CASE("An append that cannot be made is refused naming why, and leaves the slide as it was", "[Identity_04]")
 {
     const ScratchFolder folder;

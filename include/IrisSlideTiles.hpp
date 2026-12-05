@@ -1,7 +1,8 @@
 /**
  * @file IrisSlideTiles.hpp
- * @brief Reading one slide tile: what to read, what the read wrote, and the calls. A call named
- * `read_*` decodes; one named `get_*` hands back what the file stores, its stream still encoded.
+ * @brief Reading one slide tile: what to read, what the read wrote, and the calls; and the streams a
+ * slide carries beside its tiles, its cipher and its clinical stream. A call named `read_*` decodes;
+ * one named `get_*` hands back what the file stores, its stream still encoded.
  *
  * The terms are the Iris File Extension specification's (Definitions, Terms): a slide tile is a
  * square whose edge is the tile length (TILE_TABLE.TILE_LENGTH, one for the whole slide), layer 0
@@ -158,5 +159,19 @@ struct TileIndicesInfo {
 /// IFE's Result, as IFE returned it. Safe on any thread.
 [[nodiscard]] IRIS_EXPORT Iris::Result read_tile_indices (const TileReadDesc& desc, std::span<std::uint16_t> indices,
                                                           TileIndicesInfo& info) noexcept;
+// RTM Api_10
+/// What get_clinical_stream hands back: the slide's clinical stream (IFE's CLINICAL_METADATA: the
+/// patient, the request and its interpretation) as the file stores it, and the serialization the
+/// file declares for it. @p stream is weak and read-only over the slide's mapping, valid while the
+/// slide is open; empty, with the encoding undefined, for a slide that carries none.
+struct ClinicalStreamInfo {
+    Iris::File::constants::ClinicalEncodings encoding = Iris::File::constants::ClinicalEncodings::CLINICAL_UNDEFINED;
+    Iris::Buffer                             stream   = nullptr;
+};
+/// Hands back @p slide's clinical stream, unparsed and uncopied, into @p info. A slide with none is a
+/// success with no stream and CLINICAL_UNDEFINED. No slide, a stream past the file's end, or an
+/// encoding IFE does not define is SlideError::SLIDE_INFO_UNREADABLE naming the value. A failure
+/// leaves @p info unchanged. Safe on any thread.
+[[nodiscard]] IRIS_EXPORT Iris::Result get_clinical_stream (const Slide& slide, ClinicalStreamInfo& info) noexcept;
 } // namespace IrisSlide
 #endif /* IrisSlideTiles_hpp */

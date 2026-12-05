@@ -164,6 +164,20 @@ inline CipherReadInfo _get_cipher (const Slide& slide, std::uint32_t layer)
             .codebook_multiplier = got.codebook.multiplier, .codebook = copied(got.codebook.stored),
             .tile_streams = got.tile_streams};
 }
+// RTM Api_10
+/// What get_clinical_stream hands back, the stream as bytes, copied, since a Python object can outlive
+/// the slide's mapping the weak buffer lies in.
+struct ClinicalReadInfo {
+    Iris::File::constants::ClinicalEncodings encoding = Iris::File::constants::ClinicalEncodings::CLINICAL_UNDEFINED;
+    py::bytes                                stream;
+};
+/// get_clinical_stream; a failed Result is raised as RuntimeError with its message.
+inline ClinicalReadInfo _get_clinical_stream (const Slide& slide)
+{
+    ClinicalStreamInfo got;
+    raise_if_failed(get_clinical_stream(slide, got));
+    return {.encoding = got.encoding, .stream = copied(got.stream)};
+}
 // RTM Api_08
 /// The tile's VQ indices as a [length / 4, length / 4] uint16 array, row-major over its 4 x 4 cells,
 /// and what read_tile_indices says of them; a tile with none reads as entry 0 throughout.
@@ -405,7 +419,9 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .def_readonly("codec_version",      &Metadata::codec)
         .def_readonly("attributes",         &Metadata::attributes)
         .def_readonly("associated_images",  &Metadata::associatedImages)
-        .def_readonly("icc_profile",        &Metadata::ICC_profile)
+        // RTM Bindings_01: a profile is binary (ICC.1), so it is bytes; text would fail to decode it.
+        .def_property_readonly("icc_profile", [](const Metadata& metadata) { return py::bytes(metadata.ICC_profile); },
+             "The slide's ICC colour profile as bytes, copied; empty for none")
         .def_readonly("annotations",        &Metadata::annotations)
         .def_readonly("annotation_groups",  &Metadata::annotationGroups)
         .def_readonly("microns_per_pixel",  &Metadata::micronsPerPixel)
@@ -490,6 +506,17 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .def_readonly("stored",             &TileIndicesInfo::stored,          "False when the tile carries no indices and every one is 0")
         .doc() = "What read_tile_indices wrote";
 
+    // RTM Api_10: the Iris File Extension's clinical_encodings, and the stream read back.
+    py::enum_<Iris::File::constants::ClinicalEncodings>    (m, "ClinicalEncoding")
+        .value("CLINICAL_UNDEFINED",                Iris::File::constants::ClinicalEncodings::CLINICAL_UNDEFINED)
+        .value("CLINICAL_HL7_V2",                   Iris::File::constants::ClinicalEncodings::CLINICAL_HL7_V2)
+        .value("CLINICAL_FHIR_JSON",                Iris::File::constants::ClinicalEncodings::CLINICAL_FHIR_JSON)
+        .value("CLINICAL_FASTFHIR",                 Iris::File::constants::ClinicalEncodings::CLINICAL_FASTFHIR);
+    py::class_<ClinicalReadInfo>                            (m, "ClinicalStreamInfo")
+        .def_readonly("encoding",           &ClinicalReadInfo::encoding,       "The stream's serialization, as the file declares it; undefined for none")
+        .def_readonly("stream",             &ClinicalReadInfo::stream,         "The stream as the file stores it, copied; empty for none")
+        .doc() = "The slide's clinical stream, as get_clinical_stream reads it";
+
     py::class_<CipherAppendInfo>                            (m, "CipherAppendInfo")
         .def_readonly("at",                 &CipherAppendInfo::at,           "The CIPHER block's byte offset, the slide's length before")
         .def_readonly("run_size",           &CipherAppendInfo::run_size,     "The run, CIPHER to the stream offsets: FILE_SUMMARY's CIPHER_RUN_SIZE")
@@ -522,6 +549,8 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .def("get_cipher",                  &_get_cipher,
             py::arg("layer"),
             "The cipher entry serving the layer: its model, codebook and tile streams, the bytes copied")
+        .def("get_clinical_stream",         &_get_clinical_stream,
+            "The slide's clinical stream (the patient, the request and its interpretation) as the file stores it, unparsed, and its encoding (ClinicalStreamInfo); a slide with none gives empty bytes and CLINICAL_UNDEFINED. Raises RuntimeError when the stream cannot be read")
         .def("read_tile_indices",           &_read_tile_indices,
             py::arg("layer"), py::arg("tile"),
             "The tile's VQ indices as a [length / 4, length / 4] uint16 array, and whether the tile stores them")
