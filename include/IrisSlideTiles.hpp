@@ -169,9 +169,9 @@ struct ClinicalStreamInfo {
     Iris::Buffer                             stream   = nullptr;
 };
 /// Hands back @p slide's clinical stream, unparsed and uncopied, into @p info. A slide with none is a
-/// success with no stream and CLINICAL_UNDEFINED. No slide, a stream past the file's end, or an
-/// encoding IFE does not define is SlideError::SLIDE_INFO_UNREADABLE naming the value. A failure
-/// leaves @p info unchanged. Safe on any thread.
+/// success with no stream and CLINICAL_UNDEFINED. No slide, or a stream whose encoding IFE does not
+/// define, is SlideError::SLIDE_INFO_UNREADABLE naming the value; a slide whose stream runs past
+/// the file's end is refused by open_slide. A failure leaves @p info unchanged. Safe on any thread.
 [[nodiscard]] IRIS_EXPORT Iris::Result get_clinical_stream (const Slide& slide, ClinicalStreamInfo& info) noexcept;
 } // namespace IrisSlide
 #endif /* IrisSlideTiles_hpp */

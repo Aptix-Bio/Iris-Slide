@@ -200,14 +200,15 @@ flowchart LR
     `actions/setup-python`, the interpreter the committed stubs were generated with, since
     pybind11-stubgen's text can depend on it; `scripts/python_venv.cmake` makes
     `build/ci-python-venv` from `python/requirements-ci.txt` (numpy and pybind11-stubgen, pinned by
-    version, neither a library Iris-Slide builds against, so outside rule 1); the preset builds the
-    modules against that interpreter and installs them into it, and its test preset runs the
+    version and SHA-256 and installed with `--require-hashes`, neither a library Iris-Slide builds
+    against, so outside rule 1); the preset builds the modules against that interpreter and installs
+    them into it, and its test preset runs the
     binding's tests and `python_stubs_current`, which fails when a stub under `python/Iris/` differs
     from what the `python_stubs` target generates from the installed modules
     (`scripts/check_python_stubs.cmake`). The stubs are committed because the wheel installs them
     from the source tree and the generator must import the built module, which a cross-built wheel
-    cannot. The job downloads the decode goldens through its fixture on each run instead of a
-    cache, since its key would meet the gcc cell's.
+    cannot. The decode goldens are restored, fetched and saved as rule 11 says, under a key that
+    names the cell's preset, so the `python` cell and the gcc cell save different keys.
 
 ## Pins
 

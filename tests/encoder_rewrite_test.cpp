@@ -29,6 +29,7 @@
 #include "IrisSlideEncoderCipher.hpp"
 #include "IFE_Parser.hpp"
 #include "IFE_Primitives.hpp"
+#include "IrisMemory.hpp"
 
 /// EncoderTakesNetwork_32.5: an encode trains the slide's model by default; the cases here are not
 /// about it.
@@ -659,6 +660,59 @@ TEST_CASE("A slide's clinical stream is got as the file stores it, with its enco
     CHECK(refused.failed());
     CHECK_THAT(refused.message, ContainsSubstring("no slide was given"));
     CHECK(kept.encoding == ClinicalEncodings::CLINICAL_HL7_V2);
+}
+
+// RTM Api_10
+// The refusals get_clinical_stream makes of a slide that opens: its clinical block damaged in the
+// test, through IFE's generated field offsets and a writable Iris::Memory mapping.
+namespace {
+using ClinicalBlock = Iris::File::blocks::CLINICAL_METADATA;
+
+/// @p slide with the field at @p field of its clinical block set to @p value.
+template <typename T>
+void damage_clinical(const std::filesystem::path& slide, std::size_t field, T value)
+{
+    const Iris::File::Offset block = lifted(slide).clinicalOffset - ClinicalBlock::header_size;
+    Iris::Memory memory;
+    REQUIRE(Iris::create_memory({.capacity = std::filesystem::file_size(slide), .filepath = slide}, memory).succeeded());
+    Iris::File::store<T>(memory.base() + block + field, value);
+    memory.close();
+}
+
+/// The refusal get_clinical_stream gives for @p slide, checked to leave the info as it was.
+std::string clinical_refusal(const std::filesystem::path& slide)
+{
+    const auto opened = IrisSlide::open_slide({.filePath = slide.string()});
+    REQUIRE(opened);
+    IrisSlide::ClinicalStreamInfo kept {.encoding = ClinicalEncodings::CLINICAL_HL7_V2};
+    const Iris::Result got = IrisSlide::get_clinical_stream(opened, kept);
+    CHECK(got.failed());
+    CHECK(got.domain == Iris::Domain::IRIS_SLIDE);
+    CHECK(kept.encoding == ClinicalEncodings::CLINICAL_HL7_V2);
+    CHECK_FALSE(kept.stream);
+    return got.message;
+}
+}  // namespace
+
+TEST_CASE("A clinical stream in an encoding IFE does not define is refused, naming the value", "[Api_10]")
+{
+    const ScratchFolder folder;
+    const auto done = encode({.width = 600, .height = 600}, folder.path);
+    IrisSlide::append_clinical_stream(patient_desc(done.file));
+    damage_clinical<std::uint8_t>(done.file, ClinicalBlock::offset::ENCODING, 9);
+    CHECK_THAT(clinical_refusal(done.file), ContainsSubstring("clinical encoding 9"));
+}
+
+TEST_CASE("A slide whose clinical stream runs past the file is refused at open, so no stream past it is handed out", "[Api_10]")
+{
+    const ScratchFolder folder;
+    const auto done = encode({.width = 600, .height = 600}, folder.path);
+    IrisSlide::append_clinical_stream(patient_desc(done.file));
+    damage_clinical<std::uint32_t>(done.file, ClinicalBlock::offset::COUNT, 0xFFFFFFFFu);
+    const Iris::Result validated = IrisSlide::validate_slide({.filePath = done.file.string()});
+    CHECK(validated.failed());
+    CHECK(validated.domain == Iris::Domain::IRIS_FILE_EXTENSION);   // IFE's refusal as IFE returned it (D12)
+    CHECK_FALSE(IrisSlide::open_slide({.filePath = done.file.string()}));
 }
 
 TEST_CASE("An append that cannot be made is refused naming why, and leaves the slide as it was", "[Identity_04]")

@@ -16,7 +16,8 @@ endforeach()
 
 # The generator's version first: a mismatch would show as a diff of every stub instead of its cause.
 file(STRINGS "${REQUIREMENTS}" pin REGEX "^pybind11-stubgen==")
-string(REPLACE "pybind11-stubgen==" "" pinned "${pin}")
+string(REGEX MATCH "==([0-9A-Za-z.]+)" matched "${pin}")
+set(pinned "${CMAKE_MATCH_1}")
 if(pinned STREQUAL "")
     message(FATAL_ERROR "${REQUIREMENTS} pins no pybind11-stubgen version")
 endif()

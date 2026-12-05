@@ -26,7 +26,7 @@ if(CMAKE_HOST_WIN32)
 else()
     set(venv_python "${DEST}/bin/python")
 endif()
-execute_process(COMMAND "${venv_python}" -m pip install --quiet --disable-pip-version-check -r "${REQUIREMENTS}"
+execute_process(COMMAND "${venv_python}" -m pip install --quiet --disable-pip-version-check --require-hashes -r "${REQUIREMENTS}"
                 RESULT_VARIABLE installed)
 if(NOT installed EQUAL 0)
     message(FATAL_ERROR "${venv_python} -m pip install -r ${REQUIREMENTS} failed (${installed})")

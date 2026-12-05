@@ -2,11 +2,15 @@
 """Slide.get_clinical_stream (ClinicalStreamRead_6.10) and Metadata.icc_profile as bytes
 (IccProfileBytes_15.6), against the installed module.
 
-The cipher goldens carry the recipe's test patient as their clinical stream. The stub slide is a copy of the hosted decode golden grid_8x8.jpeg.iris (64 tiles), which the Python
-build's python_goldens_fetch test fetches and names in IRIS_SLIDE_GOLDENS. Its clinical stream is
-appended in the test by the IrisSlideClinical command, which the Python build names in
-IRIS_SLIDE_CLINICAL, since the Python module writes no clinical stream of its own. The test patient
-is made up.
+The slides are the hosted decode goldens, which the Python build's python_goldens_fetch test fetches
+and names in IRIS_SLIDE_GOLDENS. The two cipher goldens carry the recipe's synthetic patient as their
+clinical stream.
+
+The stub slide is a copy of grid_8x8.jpeg.iris (64 tiles). Its clinical stream is appended in the
+test by the IrisSlideClinical command, which the Python build names in IRIS_SLIDE_CLINICAL, since the
+Python module writes no clinical stream of its own. The test patient is made up.
+
+No golden carries an ICC profile, so the profile's type is checked on an empty one.
 """
 from __future__ import annotations
 

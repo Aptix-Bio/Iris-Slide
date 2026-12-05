@@ -78,18 +78,18 @@ jobs:
             dependencies/vcpkg
             dependencies/emsdk
           key: tools-${{ runner.os }}-${{ runner.arch }}-${{ inputs.preset }}-${{ hashFiles('vcpkg.json', 'scripts/bootstrap_vcpkg.cmake', 'scripts/bootstrap_emsdk.cmake') }}
-      # DecodeGoldens_30 (RTM Testing_05): the decode goldens, keyed by their download pins and the cell,
-      # so a runner downloads them once per set of goldens; one key per cell, so two cells of one system
-      # never save the same key (PIPELINE.md rule 11).
+      # DecodeGoldens_30 (RTM Testing_05): the decode goldens, keyed by their download pins and the cell
+      # (its preset and compiler), so a runner downloads them once per set of goldens; one key per cell,
+      # so two cells of one system never save the same key (PIPELINE.md rule 11).
       - name: Restore the decode goldens
         id: goldens
-        if: inputs.source == '.' && inputs.preset == 'ci'
+        if: inputs.source == '.' && (inputs.preset == 'ci' || inputs.preset == 'ci-python')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/${{ inputs.preset }}/goldens
-          key: decode-goldens-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cxx }}-${{ hashFiles('tests/decode_goldens.cmake') }}
+          key: decode-goldens-${{ runner.os }}-${{ runner.arch }}-${{ inputs.preset }}-${{ inputs.cxx }}-${{ hashFiles('tests/decode_goldens.cmake') }}
           # An earlier set restored in part: the fetch keeps each file whose hash still matches.
-          restore-keys: decode-goldens-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cxx }}-
+          restore-keys: decode-goldens-${{ runner.os }}-${{ runner.arch }}-${{ inputs.preset }}-${{ inputs.cxx }}-
       # The system tools vcpkg's ports need and cannot fetch on these hosts: NASM for aom on x64
       # Linux ("Could not find nasm", PR #2's first run), Ninja on arm64 Linux, pkg-config and
       # Ninja on macOS.
@@ -143,11 +143,12 @@ jobs:
         run: cmake --install build/ci-python
       # DecodeGoldens_30 (RTM Testing_05): the decode goldens, filled by the fetch test and saved
       # straight after it, before the suite can fail (PIPELINE.md rule 11).
+      # The ci tree's fetch test is decode_goldens_fetch, the ci-python tree's python_goldens_fetch.
       - name: Fetch the decode goldens
-        if: inputs.source == '.' && inputs.preset == 'ci'
-        run: ctest --preset ${{ inputs.preset }} -R decode_goldens_fetch
+        if: inputs.source == '.' && (inputs.preset == 'ci' || inputs.preset == 'ci-python')
+        run: ctest --preset ${{ inputs.preset }} -R "^(decode|python)_goldens_fetch$"
       - name: Save the decode goldens
-        if: inputs.source == '.' && inputs.preset == 'ci' && steps.goldens.outputs.cache-hit != 'true'
+        if: inputs.source == '.' && (inputs.preset == 'ci' || inputs.preset == 'ci-python') && steps.goldens.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/${{ inputs.preset }}/goldens

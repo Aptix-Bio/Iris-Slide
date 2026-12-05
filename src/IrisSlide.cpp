@@ -80,6 +80,7 @@ Iris::Result get_slide_info(const Slide &slide, SlideInfo& info) noexcept
 // RTM Api_10
 Iris::Result get_clinical_stream(const Slide& slide, ClinicalStreamInfo& info) noexcept
 {
+    // Preconditions: none on the caller; a null slide is refused. @p info is written only on success.
     using Iris::File::constants::ClinicalEncodings;
     const auto unreadable = [](const std::string& why) {
         return codec_failure(SlideError::SLIDE_INFO_UNREADABLE, "the slide's clinical stream was not read: " + why);
@@ -93,20 +94,19 @@ Iris::Result get_clinical_stream(const Slide& slide, ClinicalStreamInfo& info) n
             info = ClinicalStreamInfo {};
             return Iris::Result::success();
         }
-        const Iris::File::Parser& parser = slide->get_slide_parser();
-        if (file.clinicalOffset > parser.size() || file.clinicalSize > parser.size() - file.clinicalOffset)
-            return unreadable(std::to_string(file.clinicalSize) + " bytes at offset " + std::to_string(file.clinicalOffset) +
-                              " run past the file's " + std::to_string(parser.size()) + " bytes");
+        // IFE refuses at open a slide whose stream runs past the file, so the range lies in the mapping.
         const auto encoding = static_cast<ClinicalEncodings>(file.clinicalEncoding);
         if (encoding == ClinicalEncodings::CLINICAL_UNDEFINED || Iris::File::constants::member_name(encoding).empty())
             return unreadable("clinical encoding " + std::to_string(file.clinicalEncoding) + " names no serialization IFE defines");
         info = ClinicalStreamInfo {
             .encoding = encoding,
-            .stream   = Iris::Wrap_weak_buffer_fom_data(parser.data() + file.clinicalOffset, file.clinicalSize),
+            .stream   = Iris::Wrap_weak_buffer_fom_data(slide->get_slide_parser().data() + file.clinicalOffset, file.clinicalSize),
         };
         return Iris::Result::success();
     } catch (const std::exception& e) {
         return unreadable(e.what());
+    } catch (...) {
+        return unreadable("an unknown exception in get_clinical_stream");
     }
 }
 Buffer read_slide_tile(const SlideTileReadInfo &info) noexcept
