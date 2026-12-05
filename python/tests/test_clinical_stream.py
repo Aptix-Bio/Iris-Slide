@@ -2,7 +2,7 @@
 """Slide.get_clinical_stream (ClinicalStreamRead_6.10) and Metadata.icc_profile as bytes
 (IccProfileBytes_15.6), against the installed module.
 
-The stub slide is a copy of the hosted decode golden grid_8x8.jpeg.iris (64 tiles), which the Python
+The cipher goldens carry the recipe's test patient as their clinical stream. The stub slide is a copy of the hosted decode golden grid_8x8.jpeg.iris (64 tiles), which the Python
 build's python_goldens_fetch test fetches and names in IRIS_SLIDE_GOLDENS. Its clinical stream is
 appended in the test by the IrisSlideClinical command, which the Python build names in
 IRIS_SLIDE_CLINICAL, since the Python module writes no clinical stream of its own. The test patient
@@ -10,6 +10,7 @@ is made up.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -25,6 +26,8 @@ ENCODINGS = {
     "hl7-v2": "CLINICAL_HL7_V2",
     "fastfhir": "CLINICAL_FASTFHIR",
 }
+# The hosted cipher goldens (tests/decode_goldens.cmake), each carrying the recipe's test patient.
+GOLDEN_CIPHERS = ("grid_8x8.jpeg.cpu.iris", "grid_8x8.av1.cpu.iris")
 # A stream holding a byte that is not UTF-8 (0xA8), so a binding that decodes it as text fails.
 TEST_PATIENT = b'{"resourceType":"Patient","name":[{"family":"PATIENT","given":["Test"]}],"note":"\xa8"}'
 
@@ -64,6 +67,19 @@ class ClinicalStreamTest(unittest.TestCase):
                 append_clinical(slide, folder, name, TEST_PATIENT)
                 self.assertTrue(Slide.validate_slide_path(str(slide)).succeeded())
                 self.assertEqual(clinical_stream(slide), (getattr(Slide.ClinicalEncoding, encoding), TEST_PATIENT))
+
+    def test_the_cipher_goldens_carry_the_recipes_test_patient(self) -> None:
+        # The hosted cipher goldens, as tools/decode_goldens/cipher_goldens.py made them: a synthetic
+        # patient and specimen, a FHIR R4 Bundle appended as FHIR JSON.
+        for golden in GOLDEN_CIPHERS:
+            with self.subTest(golden=golden):
+                encoding, stream = clinical_stream(environment("IRIS_SLIDE_GOLDENS") / "cipher" / golden)
+                self.assertEqual(encoding, Slide.ClinicalEncoding.CLINICAL_FHIR_JSON)
+                bundle = json.loads(stream)
+                self.assertEqual(bundle["resourceType"], "Bundle")
+                resources = [entry["resource"] for entry in bundle["entry"]]
+                self.assertEqual([resource["resourceType"] for resource in resources], ["Patient", "Specimen"])
+                self.assertIn("TEST-0000001", [identifier["value"] for identifier in resources[0]["identifier"]])
 
     def test_a_slide_with_no_stream_has_none(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
