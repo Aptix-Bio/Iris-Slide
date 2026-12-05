@@ -1,0 +1,7 @@
+# StubsCurrent_15.7 (RTM Bindings_02): what the Python binding's tests and its stub check import,
+# installed into the ci-python preset's virtual environment by scripts/python_venv.cmake. Pinned by
+# version, since pybind11-stubgen's output and numpy's typing annotations change between versions
+# and the committed stubs are compared byte for byte. Neither is a library Iris-Slide builds against
+# (PIPELINE.md rule 13). Versions read from PyPI 2026-12-05.
+numpy==2.5.5
+pybind11-stubgen==3.0.0

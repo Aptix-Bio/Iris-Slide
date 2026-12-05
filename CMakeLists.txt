@@ -442,6 +442,12 @@ if(IRIS_BUILD_PYTHON)
         set_tests_properties(python_goldens_fetch PROPERTIES FIXTURES_SETUP python_goldens)
         # RTM Api_10: the clinical stream read back is appended to a golden's copy by the
         # IrisSlideClinical command, named here, since the Python module writes none of its own.
+        # StubsCurrent_15.7 (RTM Bindings_02): the committed stubs are what python_stubs writes from
+        # the installed modules, byte for byte (scripts/check_python_stubs.cmake).
+        add_test(NAME python_stubs_current
+                 COMMAND ${CMAKE_COMMAND} -DPYTHON=${Python_EXECUTABLE} -DSOURCE=${PROJECT_SOURCE_DIR}/python
+                         -DOUT=${CMAKE_BINARY_DIR}/stubs -DREQUIREMENTS=${PROJECT_SOURCE_DIR}/python/requirements-ci.txt
+                         -P ${PROJECT_SOURCE_DIR}/scripts/check_python_stubs.cmake)
         set_tests_properties(python_encoder PROPERTIES FIXTURES_REQUIRED python_goldens
                              ENVIRONMENT "IRIS_SLIDE_GOLDENS=${CMAKE_BINARY_DIR}/goldens;IRIS_SLIDE_CLINICAL=$<TARGET_FILE:IrisSlideClinical>")
     endif()

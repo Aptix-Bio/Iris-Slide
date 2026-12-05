@@ -22,7 +22,7 @@ on:
         type: string
         default: "."
       preset:
-        description: the configure and build preset (`ci`, or `wasm` for javascript)
+        description: the configure and build preset (`ci`, `ci-python`, or `wasm` for javascript)
         required: true
         type: string
       cc:
@@ -115,6 +115,16 @@ jobs:
           bucket: ${{ vars.IRIS_SLIDE_CACHE_BUCKET }}
           reader: ${{ vars.IRIS_SLIDE_CACHE_READER }}
           writer: ${{ vars.IRIS_SLIDE_CACHE_WRITER }}
+      # StubsCurrent_15.7 (RTM Bindings_02): the interpreter the committed stubs were generated with,
+      # and the preset's virtual environment from python/requirements-ci.txt (PIPELINE.md rule 13).
+      - name: Python
+        if: inputs.preset == 'ci-python'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.6"
+      - name: The Python environment
+        if: inputs.preset == 'ci-python'
+        run: cmake -DDEST=build/ci-python-venv -DREQUIREMENTS=python/requirements-ci.txt -P scripts/python_venv.cmake
       - name: Configure
         run: cmake --preset ${{ inputs.preset }}
       - name: Save the pinned vcpkg and Emscripten SDK
@@ -127,6 +137,10 @@ jobs:
           key: ${{ steps.tools.outputs.cache-primary-key }}
       - name: Build
         run: cmake --build --preset ${{ inputs.preset }}
+      # The Python tests and the stub check read the modules installed into the environment.
+      - name: Install the Python modules
+        if: inputs.preset == 'ci-python'
+        run: cmake --install build/ci-python
       # DecodeGoldens_30 (RTM Testing_05): the decode goldens, filled by the fetch test and saved
       # straight after it, before the suite can fail (PIPELINE.md rule 11).
       - name: Fetch the decode goldens
@@ -143,7 +157,7 @@ jobs:
       # module's `wasm` preset has a test preset of its name too since CoderInWasm_36.5
       # (RTM Entropy_05): the rANS coder's tests built for wasm32 and run under Node.
       - name: Test
-        if: (inputs.source == '.' && inputs.preset == 'ci') || (inputs.source == 'javascript' && inputs.preset == 'wasm')
+        if: (inputs.source == '.' && (inputs.preset == 'ci' || inputs.preset == 'ci-python')) || (inputs.source == 'javascript' && inputs.preset == 'wasm')
         run: ctest --preset ${{ inputs.preset }}
       # FastGoldens_30.7 (RTM Encode_12): the four whole AV1 encodes, real encoding time, on a run
       # started by hand (PIPELINE.md rule 11); the sampled tiles keep the encoder checked between.
