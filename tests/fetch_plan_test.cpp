@@ -1,0 +1,156 @@
+// RTM Phantom_04
+// FetchMissing_20.4 (ARCHITECTURE D13): the span one range request fetches for a tile popped from
+// the pending queue. The tiles here are built directly: twenty 10-byte streams back to back, their
+// tile indices shuffled against their file order as an encoder's threads leave them, so a rank is
+// never the tile index it holds.
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <numeric>
+#include <random>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "IrisSlideFetchPlan.hpp"
+
+namespace {
+using IrisSlide::ByteRank;
+using IrisSlide::TileState;
+
+constexpr std::uint32_t STREAMS = 20;
+constexpr std::uint32_t STREAM = 10;           // bytes per stream
+constexpr std::uint64_t FIRST_BYTE = 1000;     // where the first stream starts
+constexpr std::uint64_t LEAF_BYTES = 30;       // leaves of three streams
+constexpr std::uint64_t WINDOW = 60;           // a fetch of at most six streams
+constexpr std::uint32_t POPPED = 10;           // the tile taken from the queue: the 11th stream
+constexpr std::uint32_t SEED = 20261206;
+
+/// Twenty streams in file order, each held by a tile whose index is shuffled.
+struct Slide {
+    std::vector<Iris::File::Abstraction::TileEntry> tiles;
+    std::array<Iris::TileIndex, STREAMS>            at_slot {};   ///< the tile whose stream is k-th in the file
+    std::vector<TileState>                          states;
+
+    Slide() : tiles(STREAMS), states(STREAMS, TileState::FREE)
+    {
+        std::array<std::uint32_t, STREAMS> order {};
+        std::iota(order.begin(), order.end(), 0U);
+        std::shuffle(order.begin(), order.end(), std::mt19937(SEED));
+        for (std::uint32_t slot = 0; slot < STREAMS; ++slot) {
+            at_slot[slot] = order[slot];
+            tiles[order[slot]] = {.offset = FIRST_BYTE + std::uint64_t{slot} * STREAM, .size = STREAM};
+        }
+    }
+    void set(std::uint32_t slot, TileState state) { states[at_slot[slot]] = state; }
+    auto state_of() const
+    {
+        return [this](Iris::TileIndex tile) noexcept { return states[tile]; };
+    }
+};
+
+/// The plan for the popped stream, its tile marked WANTED as a popped tile is.
+IrisSlide::FetchSpan plan(Slide& slide, const IrisSlide::ByteOrderIndex& index)
+{
+    slide.set(POPPED, TileState::WANTED);
+    return IrisSlide::plan_fetch(index, slide.tiles, index.rank_of(slide.at_slot[POPPED]), WINDOW, slide.state_of());
+}
+
+/// The file offset of the stream at @p slot, and one past the last byte of the stream at @p slot.
+constexpr std::uint64_t start_of(std::uint32_t slot) { return FIRST_BYTE + std::uint64_t{slot} * STREAM; }
+constexpr std::uint64_t end_of(std::uint32_t slot) { return start_of(slot) + STREAM; }
+} // namespace
+
+TEST_CASE("A lone wanted tile is fetched at its exact range", "[Phantom_04]")
+{
+    Slide slide;
+    const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);
+    const IrisSlide::FetchSpan span = plan(slide, index);
+    CHECK(span.offset == start_of(POPPED));
+    CHECK(span.size == STREAM);
+    CHECK(static_cast<std::uint32_t>(span.end) - static_cast<std::uint32_t>(span.first) == 1);
+}
+
+TEST_CASE("The side holding more wanted tiles within the window sizes the fetch", "[Phantom_04]")
+{
+    // Toward the start of the file: streams 6 and 7 wanted. Toward the end: stream 13. Taking the end
+    // first would reach 13 and leave too little window for 6 and 7.
+    Slide slide;
+    slide.set(6, TileState::WANTED);
+    slide.set(7, TileState::WANTED);
+    slide.set(13, TileState::WANTED);
+    const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);
+    const IrisSlide::FetchSpan span = plan(slide, index);
+    CHECK(span.offset == start_of(6));
+    CHECK(span.offset + span.size == end_of(POPPED));
+    CHECK(static_cast<std::uint32_t>(span.end) - static_cast<std::uint32_t>(span.first) == POPPED - 6 + 1);
+}
+
+TEST_CASE("After the chosen side, the other side's wanted tiles that still fit join the fetch", "[Phantom_04]")
+{
+    // Streams 8 and 9 wanted before the popped one, 11 after: the start side is chosen and leaves
+    // room for 11.
+    Slide slide;
+    slide.set(8, TileState::WANTED);
+    slide.set(9, TileState::WANTED);
+    slide.set(11, TileState::WANTED);
+    const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);
+    const IrisSlide::FetchSpan span = plan(slide, index);
+    CHECK(span.offset == start_of(8));
+    CHECK(span.offset + span.size == end_of(11));
+}
+
+TEST_CASE("On a tie, the side whose wanted tiles lie nearer is chosen", "[Phantom_04]")
+{
+    // One wanted stream each way: 6 lies 40 bytes before the popped stream, 12 lies 20 bytes after.
+    Slide slide;
+    slide.set(6, TileState::WANTED);
+    slide.set(12, TileState::WANTED);
+    const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);
+    const IrisSlide::FetchSpan span = plan(slide, index);
+    CHECK(span.offset == start_of(POPPED));
+    CHECK(span.offset + span.size == end_of(12));
+}
+
+TEST_CASE("A fetch never spans a tile another fetch holds", "[Phantom_04]")
+{
+    // Streams 6 and 7 are wanted, but stream 8 is held by a fetch in flight, so they are out of reach
+    // and the one wanted stream after the popped one decides.
+    Slide slide;
+    slide.set(6, TileState::WANTED);
+    slide.set(7, TileState::WANTED);
+    slide.set(8, TileState::HELD);
+    slide.set(11, TileState::WANTED);
+    const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);
+    const IrisSlide::FetchSpan span = plan(slide, index);
+    CHECK(span.offset == start_of(POPPED));
+    CHECK(span.offset + span.size == end_of(11));
+    CHECK(span.offset > start_of(8));
+}
+
+TEST_CASE("A fetch runs across a leaf boundary to the wanted tiles beyond it", "[Phantom_04]")
+{
+    // Leaves of three streams put the popped stream in the leaf of streams 9 to 11 and streams 12
+    // and 13 in the next.
+    Slide slide;
+    slide.set(12, TileState::WANTED);
+    slide.set(13, TileState::WANTED);
+    const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);
+    const IrisSlide::FetchSpan span = plan(slide, index);
+    CHECK(span.offset == start_of(POPPED));
+    CHECK(span.offset + span.size == end_of(13));
+    CHECK(index.leaf_of(span.first) != index.leaf_of(ByteRank{static_cast<std::uint32_t>(span.end) - 1}));
+}
+
+TEST_CASE("On a tie in count and in distance, the end of the file is chosen", "[Phantom_04]")
+{
+    // One wanted stream each way, each 40 bytes beyond the popped one, and the window holds only one
+    // of them with it: the tie goes to the end of the file, and the start side's stream is left out.
+    Slide slide;
+    slide.set(6, TileState::WANTED);
+    slide.set(14, TileState::WANTED);
+    const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);
+    const IrisSlide::FetchSpan span = plan(slide, index);
+    CHECK(span.offset == start_of(POPPED));
+    CHECK(span.offset + span.size == end_of(14));
+}

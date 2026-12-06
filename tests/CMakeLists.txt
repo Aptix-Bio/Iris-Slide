@@ -12,6 +12,8 @@ add_executable(
     ife_read_results_test.cpp
     rans_test.cpp
     cipher_test.cpp
+    byte_order_index_test.cpp
+    fetch_plan_test.cpp
 )
 set(test_dependencies ${IrisSlideDependencies})
 if (IRIS_BUILD_ENCODER)
