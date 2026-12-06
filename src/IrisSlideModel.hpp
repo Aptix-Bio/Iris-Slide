@@ -207,16 +207,17 @@ constexpr std::uint8_t OUTPUT_ZERO_POINT = 128;
 
 /// The hidden layer's uint8 levels, 0 to HIDDEN_LEVEL_MAX: its clamp at 0 is the ReLU.
 constexpr std::int32_t HIDDEN_LEVEL_MAX = 255;
-/// The int8 levels a weight takes, -WEIGHT_LEVEL to WEIGHT_LEVEL, symmetric so zero is a level: 7 bits
-/// of int8's range (decided 2026-12-06). On an x86 CPU with AVX2 and no VNNI, ONNX Runtime's uint8 x
-/// int8 kernel multiplies with VPMADDUBSW, which sums two products into a saturating int16, so two
-/// uint8 inputs at 255 times weights at 127 saturate it (a Ryzen 7 5800X read the quantized graph 14
-/// levels off, 2026-12-06); at 63 the pair's sum stays within int16, as ONNX Runtime's own quantizer
-/// keeps it with reduce_range.
-constexpr std::int32_t WEIGHT_LEVEL = 63;
-/// The int16 a saturating pair of uint8 x int8 products is summed into.
-constexpr std::int32_t PAIR_SUM_MAX = 32767;
-static_assert(2 * HIDDEN_LEVEL_MAX * WEIGHT_LEVEL <= PAIR_SUM_MAX, "two products at the largest levels fit a saturating int16");
+/// The int8 levels a weight takes, -WEIGHT_LEVEL to WEIGHT_LEVEL, symmetric so zero is a level.
+constexpr std::int32_t WEIGHT_LEVEL = 127;
+/// The weights' zero point in the ONNX graph: each level is stored as uint8 at 128 (decided
+/// 2026-12-06). With int8 weights, ONNX Runtime's uint8 x int8 kernel on an x86 CPU with AVX2 and no
+/// VNNI multiplies with VPMADDUBSW, which sums two products into a saturating int16, so two inputs at
+/// 255 times weights near 127 saturate it (a Ryzen 7 5800X read the quantized graph 14 levels off,
+/// 2026-12-06); its uint8 x uint8 kernel widens to int16 before it multiplies and does not saturate.
+/// Weights on 7 bits avoid it too, as ONNX Runtime's reduce_range does, and cost the model 0.59 dB on
+/// the decode goldens' source and its gain over the decode on the tests' tissue. The values are the
+/// same either way, so the integer inference is unchanged.
+constexpr std::uint8_t WEIGHT_ZERO_POINT = 128;
 /// The output's levels, OUTPUT_LEVEL_MIN to OUTPUT_LEVEL_MAX, int8's range.
 constexpr std::int32_t OUTPUT_LEVEL_MIN = -128;
 constexpr std::int32_t OUTPUT_LEVEL_MAX = 127;
@@ -246,7 +247,7 @@ constexpr std::int32_t output_shift (const QuantizedGraph& g, std::uint32_t k) n
 /// @p graph quantized to D41's profile, its hidden and output scales the smallest powers of two that
 /// hold the largest hidden value and correction @p graph gives on @p calibration (each tile_bytes(@p
 /// tile_length) of decoded RGB8), each weight's the smallest that holds its output's largest weight
-/// on the levels -WEIGHT_LEVEL to WEIGHT_LEVEL. Throws std::invalid_argument naming the output whose sum could reach
+/// on int8's levels -127 to 127. Throws std::invalid_argument naming the output whose sum could reach
 /// SUM_BOUND, or for no calibration tile.
 QuantizedGraph quantize (const ConvGraph& graph, std::span<const std::span<const std::uint8_t>> calibration, std::uint32_t tile_length);
 

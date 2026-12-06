@@ -302,8 +302,7 @@ private:
 };
 
 constexpr std::uint64_t ONNX_FLOAT   = 1;    // TensorProto.DataType FLOAT, and the integer profile's
-constexpr std::uint64_t ONNX_UINT8   = 2;    // UINT8, INT8 and INT32 (D41)
-constexpr std::uint64_t ONNX_INT8    = 3;
+constexpr std::uint64_t ONNX_UINT8   = 2;    // UINT8 and INT32 (D41)
 constexpr std::uint64_t ONNX_INT32   = 6;
 constexpr std::uint64_t ONNX_FLOAT16 = 10;   // TensorProto.DataType FLOAT16
 constexpr std::uint64_t ONNX_INTS    = 7;    // AttributeProto.INTS
@@ -490,7 +489,7 @@ std::pair<double, double> calibrated_ranges (const ConvGraph& graph, std::span<c
 }
 
 /// Quantizes one layer's weights, each output's row of @p inputs in @p weights, to int8 at the
-/// output's exponent, the smallest that holds its largest weight on -WEIGHT_LEVEL to WEIGHT_LEVEL, kept to
+/// output's exponent, the smallest that holds its largest weight on -127 to 127, kept to
 /// [@p lowest, @p highest] so its shift lies in 0 to 31; its biases to int32 at the input's scale
 /// @p x_scale times the weight's; refusing an output whose sum could reach SUM_BOUND.
 template <std::size_t Count, std::size_t Outputs>
@@ -847,7 +846,15 @@ std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph)
     const std::array<float, 1> hidden_scale {std::ldexp(INPUT_SCALE, graph.hidden_exponent)};
     const std::array<float, 1> output_scale {std::ldexp(INPUT_SCALE, graph.output_exponent)};
     const std::vector<std::uint8_t> zero(OUTPUTS, 0);   // every zero point, of any length up to 48
-    const auto bytes_of = [](std::span<const std::int8_t> values) { return std::span(reinterpret_cast<const std::uint8_t*>(values.data()), values.size()); };
+    // Each weight's level stored as uint8 at WEIGHT_ZERO_POINT, so ONNX Runtime runs its uint8 x uint8
+    // kernel, which does not saturate where its uint8 x int8 kernel does (WEIGHT_ZERO_POINT).
+    const auto stored_of = [](std::span<const std::int8_t> levels) {
+        std::vector<std::uint8_t> stored(levels.size());
+        for (std::size_t at = 0; at < levels.size(); ++at) stored[at] = static_cast<std::uint8_t>(std::int32_t{levels[at]} + WEIGHT_ZERO_POINT);
+        return stored;
+    };
+    const std::vector<std::uint8_t> first_stored = stored_of(graph.first), second_stored = stored_of(graph.second);
+    const std::vector<std::uint8_t> weight_zero(OUTPUTS, WEIGHT_ZERO_POINT);   // each output's, of any length up to 48
     const std::array<std::int64_t, 0> scalar {};
     const std::array<std::int64_t, 1> hidden_dims {HIDDEN}, output_dims {OUTPUTS};
     const std::array<std::int64_t, 4> first_dims {HIDDEN, OUTPUTS, CONV_SIDE, CONV_SIDE};
@@ -861,15 +868,15 @@ std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph)
                                 raw_initializer("tiles.zero", scalar, ONNX_UINT8, one_zero),
                                 raw_initializer("levels.scale", scalar, ONNX_FLOAT, words_of<float>(input_scale)),
                                 raw_initializer("levels.zero", scalar, ONNX_UINT8, one_zero),
-                                raw_initializer("first.weight", first_dims, ONNX_INT8, bytes_of(graph.first)),
+                                raw_initializer("first.weight", first_dims, ONNX_UINT8, first_stored),
                                 raw_initializer("first.weight.scale", hidden_dims, ONNX_FLOAT, words_of<float>(first_scales)),
-                                raw_initializer("first.weight.zero", hidden_dims, ONNX_INT8, std::span(zero.data(), HIDDEN)),
+                                raw_initializer("first.weight.zero", hidden_dims, ONNX_UINT8, std::span(weight_zero.data(), HIDDEN)),
                                 raw_initializer("hidden.scale", scalar, ONNX_FLOAT, words_of<float>(hidden_scale)),
                                 raw_initializer("hidden.zero", scalar, ONNX_UINT8, one_zero),
                                 raw_initializer("first.bias", hidden_dims, ONNX_INT32, words_of<std::int32_t>(graph.first_bias)),
-                                raw_initializer("second.weight", second_dims, ONNX_INT8, bytes_of(graph.second)),
+                                raw_initializer("second.weight", second_dims, ONNX_UINT8, second_stored),
                                 raw_initializer("second.weight.scale", output_dims, ONNX_FLOAT, words_of<float>(second_scales)),
-                                raw_initializer("second.weight.zero", output_dims, ONNX_INT8, zero),
+                                raw_initializer("second.weight.zero", output_dims, ONNX_UINT8, weight_zero),
                                 raw_initializer("quantized.scale", scalar, ONNX_FLOAT, words_of<float>(output_scale)),
                                 raw_initializer("quantized.zero", scalar, ONNX_UINT8, output_zero),
                                 initializer("corrections.scale", scalar, dequantization),   // binary16, so the output is binary16 as the contract's tensors are

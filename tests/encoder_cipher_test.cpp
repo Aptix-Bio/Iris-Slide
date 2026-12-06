@@ -672,7 +672,7 @@ TEST_CASE("With validation, the reference model runs in ONNX Runtime as its own 
     REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
 }
 
-TEST_CASE("The reference model's graph in ONNX Runtime agrees with its C++ inference within one 8-bit level", "[Encode_24]")
+TEST_CASE("The reference model's graph in ONNX Runtime agrees with its C++ inference within the bar validation keeps", "[Encode_24]")
 {
     namespace N = IrisSlide::Model;
     const ValidationTiles tiles = validation_tiles();
@@ -692,7 +692,7 @@ TEST_CASE("The reference model's graph in ONNX Runtime agrees with its C++ infer
     std::printf("ONNX Runtime against the C++ inference: largest difference %.6f (%.3f 8-bit levels) over %u tiles\n",
                 double(found.largest_difference), double(found.largest_difference) * 255.0, found.samples);
     CHECK(found.samples == 2);
-    CHECK(found.largest_difference < IrisSlide::MODEL_AGREEMENT);
+    CHECK(found.largest_difference < IrisSlide::ONNX_RUNTIME_AGREEMENT);   // two levels on Linux arm64, whose ONNX Runtime computes fp16 natively
 }
 
 TEST_CASE("The quantized model's graph in ONNX Runtime agrees with the encoder's integer inference within one 8-bit level", "[Encode_20][Encode_24]")

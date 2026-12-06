@@ -667,6 +667,69 @@ TEST_CASE("The AV1 golden encoded with the quantized model, read back, scores ag
     check_round_trip(round_trip(IrisSlide::TILE_ENCODING_AV1, IrisSlide::ModelPrecision::MODEL_UINT8, folder.path), "");
 }
 
+// RTM Api_04, Api_08
+// Q25 (ReadTileCorrected_37.3): a Z-stack's model trains on its in-focus plane alone (D36) and the
+// stack carries no codebook, so read_tile corrects its other planes only while the model lifts them
+// (decided 2026-12-06): each plane of the 5-plane golden's encode, read corrected and read decoded, is
+// scored against that plane's lossless pixels. Measured 2026-12-06 on macOS arm64: +2.08, +2.62,
+// +1.70, +2.36 and +2.41 dB, planes 0 to 4.
+TEST_CASE("Each focal plane of a Z-stack, read corrected by its model, scores above the plane as decoded against its lossless source", "[.goldens][golden_cipher_trip_z5][Encode_25][Testing_05]")
+{
+    encoder_test::ScratchFolder folder("cipher_trip_z5");
+    const std::vector<std::uint8_t> source = source_rgba(SOURCE_Z5, STACK_PLANES);
+    IrisSlide::EncoderDesc desc;
+    desc.source = (goldens_folder() / SOURCE_Z5).string();
+    desc.destination = folder.path.string();
+    desc.encoding = IrisSlide::TILE_ENCODING_AV1;
+    desc.subsampling = IrisSlide::SUBSAMPLE_420;
+    IrisSlide::Encoder encoder;
+    REQUIRE(IrisSlide::create_encoder(desc, IrisSlide::EncoderCipher {}, encoder).succeeded());
+    REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
+    const IrisSlide::EncoderProgress progress = encoder_test::wait_for(encoder);
+    INFO(progress.error);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    const IrisSlide::Slide slide = IrisSlide::open_slide({.filePath = progress.file.string()});
+    REQUIRE(slide);
+    IrisSlide::SlideInfo info;
+    REQUIRE(IrisSlide::get_slide_info(slide, info).succeeded());
+    const auto finest = static_cast<std::uint32_t>(info.extent.layers.size() - 1);
+    for (std::uint16_t plane = 0; plane < STACK_PLANES; ++plane) {
+        double corrected_error = 0.0, decoded_error = 0.0;
+        IrisSlide::TileCorrection returned = IrisSlide::TileCorrection::DECODED;
+        for (std::uint32_t t = 0; t < GRID * GRID; ++t) {
+            Iris::Buffer corrected, decoded;
+            IrisSlide::TileReadInfo corrected_read, decoded_read;
+            REQUIRE(IrisSlide::read_tile({.slide = slide, .layer = finest, .tile = t, .z_plane = plane, .format = Iris::FORMAT_R8G8B8},
+                                         corrected, corrected_read).succeeded());
+            REQUIRE(IrisSlide::read_tile({.slide = slide, .layer = finest, .tile = t, .z_plane = plane, .format = Iris::FORMAT_R8G8B8,
+                                          .correction = IrisSlide::TileCorrection::DECODED}, decoded, decoded_read).succeeded());
+            returned = corrected_read.correction;
+            const auto* fixed = static_cast<const std::uint8_t*>(corrected->data());
+            const auto* plain = static_cast<const std::uint8_t*>(decoded->data());
+            // The source's tile t holds its planes one after another, each RGBA.
+            const std::uint8_t* lossless = source.data() + (std::size_t{t} * STACK_PLANES + plane) * IrisSlide::TILE_BYTES;
+            for (std::size_t at = 0; at < RGB_TILE; ++at) {
+                const double truth = double(lossless[(at / RGB) * IrisSlide::RGBA_BYTES + at % RGB]);
+                corrected_error += (double(fixed[at]) - truth) * (double(fixed[at]) - truth);
+                decoded_error += (double(plain[at]) - truth) * (double(plain[at]) - truth);
+            }
+        }
+        const std::size_t values = std::size_t{GRID} * GRID * RGB_TILE;
+        const double corrected_psnr = psnr_of(corrected_error, values), decoded_psnr = psnr_of(decoded_error, values);
+        std::printf("plane %u: read as %s %.4f dB, decoded %.4f dB, gain %+.4f dB\n", unsigned(plane),
+                    returned == IrisSlide::TileCorrection::CIPHER ? "corrected" : "decoded", corrected_psnr, decoded_psnr,
+                    corrected_psnr - decoded_psnr);
+        INFO("plane " << plane << ": corrected " << corrected_psnr << " dB, decoded " << decoded_psnr << " dB");
+#if IRIS_SLIDE_ONNX_RUNTIME
+        CHECK(returned == IrisSlide::TileCorrection::CIPHER);
+        CHECK(corrected_psnr > decoded_psnr + MIN_ROUND_TRIP_GAIN_DB);
+#else
+        CHECK(returned == IrisSlide::TileCorrection::DECODED);
+        CHECK(std::abs(corrected_psnr - decoded_psnr) < LOG_PRECISION_DB);
+#endif
+    }
+}
+
 TEST_CASE("The goldens' hash is SHA-256: NIST's examples give their published digests", "[Testing_05]")
 {
     const auto digest = [](std::string_view text, std::size_t repeat = 1) {
