@@ -722,9 +722,9 @@ ModelTrainer trainer_of (const EncoderCipher& cipher)
     switch (cipher.model) {
         case EncoderModel::MODEL_CALLER: return cipher.trainer;
         case EncoderModel::MODEL_NONE:
-        case EncoderModel::MODEL_REFERENCE: return reference_trainer();
+        case EncoderModel::MODEL_REFERENCE: return reference_trainer(cipher.precision);
     }
-    return reference_trainer();   // unreachable: check_cipher refuses a value the enumeration does not hold
+    return reference_trainer(cipher.precision);   // unreachable: check_cipher refuses a value the enumeration does not hold
 }
 } // namespace
 
@@ -1190,6 +1190,9 @@ void Encoder_t::write_log () const
     };
     if (!_model.onnx.empty()) {
         lines.emplace_back("training_seconds", decimals(_training_seconds, SECONDS_DIGITS));
+        // The reference model's precision (D41); a caller's model brings its own, which the log does not know.
+        if (_cipher.model == EncoderModel::MODEL_REFERENCE)
+            lines.emplace_back("model_precision", _cipher.precision == ModelPrecision::MODEL_UINT8 ? "uint8" : "fp16");
         lines.emplace_back("held_out_decoded_psnr_db", decimals(Fidelity::psnr(_held_decoded), DB_DIGITS));
         lines.emplace_back("held_out_network_psnr_db", decimals(Fidelity::psnr(_held_model), DB_DIGITS));
     }

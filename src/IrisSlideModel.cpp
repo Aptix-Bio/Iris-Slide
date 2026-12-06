@@ -846,6 +846,9 @@ std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph)
     const std::array<std::int64_t, 4> first_dims {HIDDEN, OUTPUTS, CONV_SIDE, CONV_SIDE};
     const std::array<std::int64_t, 4> second_dims {OUTPUTS, HIDDEN, POINTWISE_SIDE, POINTWISE_SIDE};
     const std::span<const std::uint8_t> one_zero(zero.data(), 1);
+    // The output's levels -128 to 127 as uint8 at zero point 128: ONNX Runtime's CPU QLinearConv pairs a
+    // uint8 input with a uint8 output alone, and the hidden layer is uint8; DequantizeLinear subtracts it back.
+    const std::array<std::uint8_t, 1> output_zero {OUTPUT_ZERO_POINT};
     const std::array<float, 1> dequantization {dequantization_scale(graph)};
     for (const Proto& tensor : {initializer("tiles.scale", scalar, input_scale),   // binary16, as QuantizeLinear takes the tiles' type
                                 raw_initializer("tiles.zero", scalar, ONNX_UINT8, one_zero),
@@ -861,7 +864,7 @@ std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph)
                                 raw_initializer("second.weight.scale", output_dims, ONNX_FLOAT, words_of<float>(second_scales)),
                                 raw_initializer("second.weight.zero", output_dims, ONNX_INT8, zero),
                                 raw_initializer("quantized.scale", scalar, ONNX_FLOAT, words_of<float>(output_scale)),
-                                raw_initializer("quantized.zero", scalar, ONNX_INT8, one_zero),
+                                raw_initializer("quantized.zero", scalar, ONNX_UINT8, output_zero),
                                 initializer("corrections.scale", scalar, dequantization),   // binary16, so the output is
                                 raw_initializer("second.bias", output_dims, ONNX_INT32, words_of<std::int32_t>(graph.second_bias))})
         body.message(onnx_field::graph::INITIALIZER, tensor);

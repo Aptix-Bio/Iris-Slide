@@ -52,12 +52,14 @@ std::vector<std::uint8_t> rgb_of (std::span<const std::uint8_t> rgba);
 /// Iris-Slide's reference model as a ModelTrainer: trains on the samples (IrisSlideModel.hpp's
 /// recipe, `info.concurrency` threads), and completes with its ONNX model and its inference, before it
 /// returns.
-ModelTrainer reference_trainer ();
+ModelTrainer reference_trainer (ModelPrecision precision);
 
 /// Trained reference-model weights as the model a slide carries: the folded graph as ONNX, and its
 /// inference. What any trainer of the reference model hands back, the reference trainer's and a
 /// caller's (MODEL_CALLER) alike.
 TrainedModel model_of (const Model::Weights& weights);
+/// The quantized graph as the slide carries it, with its integer inference (D41).
+TrainedModel model_of (const Model::QuantizedGraph& graph);
 
 
 /// What the encoder keeps of a fitted codebook: the codebook and its rANS table.

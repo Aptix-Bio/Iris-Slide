@@ -183,8 +183,8 @@ std::vector<std::uint8_t> onnx_model (const ConvGraph& graph);
 
 /// The folded graph quantized to D41's integer profile, inside MODEL_CONTRACT_RGB_CORRECTIONS's
 /// binary16 tensors: QuantizeLinear of the tiles to their uint8 values at scale 1/255, QLinearConv,
-/// ReLU as the uint8 hidden layer's clamp, QLinearConv to int8, DequantizeLinear to the binary16
-/// corrections. Every zero point is 0 and every scale a power of two times the one before it, named
+/// ReLU as the uint8 hidden layer's clamp, QLinearConv to the output's levels -128 to 127 (uint8 at
+/// OUTPUT_ZERO_POINT), DequantizeLinear to the binary16 corrections. Every zero point is 0 and every scale a power of two times the one before it, named
 /// here by its exponent: a weight's scale is 2^exponent, the hidden layer's 1/255 x 2^hidden_exponent
 /// and the output's 1/255 x 2^output_exponent, so each layer requantizes its int32 sum by a rounding
 /// shift, hidden_shift() and output_shift(), and every sum stays below SUM_BOUND.
@@ -198,6 +198,11 @@ struct QuantizedGraph {
     std::array<std::int32_t, OUTPUTS> second_exponent {};
     std::int32_t                      output_exponent = 0;
 };
+
+/// The output layer's zero point: its levels -128 to 127 are stored as uint8 at 128, since ONNX
+/// Runtime's CPU QLinearConv pairs a uint8 input, the hidden layer, with a uint8 output alone (ONNX
+/// Runtime 1.32.0 refused uint8 in and int8 out, 2026-12-06). The values are int8's either way.
+constexpr std::uint8_t OUTPUT_ZERO_POINT = 128;
 
 /// The int32 sums D41 allows: below 2^24, so a runtime that converts a sum to float32 loses nothing.
 constexpr std::int64_t SUM_BOUND = std::int64_t{1} << 24;

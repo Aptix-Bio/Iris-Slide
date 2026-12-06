@@ -40,7 +40,7 @@ EncoderHandle create (const std::string& source, const std::string& destination,
                       std::uint64_t layer_step, const std::map<std::string, std::string>& i2s_attributes,
                       std::uint64_t i2s_version, const std::string& encoding, std::uint64_t effort,
                       const std::string& model, std::uint64_t codebook_entries, double codebook_lambda, std::uint64_t samples,
-                      bool validate)
+                      bool validate, const std::string& precision)
 {
     // Python's int is unbounded: each is range-checked before it narrows (raised as ValueError),
     // so a large number is refused instead of wrapped.
@@ -64,6 +64,10 @@ EncoderHandle create (const std::string& source, const std::string& destination,
     if (model == "reference") cipher.model = IrisSlide::EncoderModel::MODEL_REFERENCE;
     else if (model == "none") cipher.model = IrisSlide::EncoderModel::MODEL_NONE;
     else throw std::invalid_argument("model \"" + model + "\" is not 'reference' or 'none'");
+    // RTM Encode_20: the reference model's precision, 'fp16' (the default) or 'uint8' (D41).
+    if (precision == "fp16") cipher.precision = IrisSlide::ModelPrecision::MODEL_FP16;
+    else if (precision == "uint8") cipher.precision = IrisSlide::ModelPrecision::MODEL_UINT8;
+    else throw std::invalid_argument("precision \"" + precision + "\" is not 'fp16' or 'uint8'");
     cipher.codebook_entries = IrisSlide::narrowed<std::uint32_t>(codebook_entries, "codebook entries");
     cipher.codebook_lambda  = static_cast<float>(codebook_lambda);
     cipher.samples          = IrisSlide::narrowed<std::uint32_t>(samples, "samples");
@@ -121,7 +125,9 @@ PYBIND11_MODULE(encoder, m)
           py::arg("samples") = std::uint64_t{CIPHER_DEFAULTS.samples},
           // RTM Encode_24: appended likewise. Run the trained model through ONNX Runtime before it is
           // embedded; refused by the core in a build configured without IRIS_SLIDE_VALIDATION.
-          py::arg("validate") = CIPHER_DEFAULTS.validate);
+          py::arg("validate") = CIPHER_DEFAULTS.validate,
+          // RTM Encode_20: appended likewise. The reference model's precision, 'fp16' or 'uint8' (D41).
+          py::arg("precision") = std::string("fp16"));
     m.def("dispatch_encoder", [](const EncoderHandle& e) { raise_if_failed(IrisSlide::dispatch_encoder(e.encoder)); },
           "Starts the encode and returns; raises when the encoder was already dispatched", py::arg("encoder"));
     m.def("encoder_progress", [](const EncoderHandle& e) {

@@ -327,6 +327,8 @@ TEST_CASE("The reference model trains on the slide's tissue and is written with 
     CHECK(model[0] == 0x08);   // an ONNX ModelProto: ir_version first
     CHECK(model[1] == 10);
     CHECK(got.codebook.entries == IrisSlide::CODEBOOK_ENTRIES_DEFAULT);
+    // fp16 by default (D41): the graph holds Convs, no QLinearConv.
+    CHECK(std::string(reinterpret_cast<const char*>(model), got.model.serialized->size()).find("QLinearConv") == std::string::npos);
 }
 
 TEST_CASE("A slide encoded with its cipher is written once: FILE_REVISION 0, the cipher laid down before the slide is sealed",
@@ -402,6 +404,7 @@ TEST_CASE("Every encode writes a log beside the slide with its finest layer's fi
         const LogLines lines = read_log(folder.path / "tissue.av1.log");
         CHECK(value_of(lines, "slide") == "tissue.av1.iris");
         CHECK(value_of(lines, "trainer") == "cpu");
+        CHECK(value_of(lines, "model_precision") == "fp16");   // the default
         CHECK(value_of(lines, "finest_tiles") == "24");
         const double decoded = std::stod(value_of(lines, "decoded_psnr_db"));
         const double model = std::stod(value_of(lines, "network_psnr_db"));
@@ -416,6 +419,38 @@ TEST_CASE("Every encode writes a log beside the slide with its finest layer's fi
         scores.push_back(scores_of(lines));
     }
     CHECK(scores[0] == scores[1]);
+}
+
+// RTM Encode_20, Encode_22
+TEST_CASE("An encode asked for the uint8 reference model writes its quantized graph and names the precision in its log",
+          "[Encode_20][Encode_22]")
+{
+    // D41, amended 2026-12-06: the reference model is fp16 or quantized uint8, inside the contract's
+    // binary16 tensors, its codebook fitted against the encoder's integer inference.
+    const auto encoded_model = [](IrisSlide::ModelPrecision precision, std::string& log) {
+        ScratchFolder folder;
+        const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, {.precision = precision, .samples = 8});
+        const IrisSlide::EncoderProgress progress = wait_for(encoder);
+        INFO(progress.error);
+        REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+        const IrisSlide::Slide slide = open_written(folder.path);
+        IrisSlide::SlideInfo info;
+        REQUIRE(IrisSlide::get_slide_info(slide, info).succeeded());
+        IrisSlide::CipherGetInfo got;
+        REQUIRE(IrisSlide::get_cipher({.slide = slide, .layer = static_cast<std::uint32_t>(info.extent.layers.size() - 1)}, got).succeeded());
+        CHECK(got.model.contract == Iris::File::constants::ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS);
+        CHECK(got.codebook.entries == IrisSlide::CODEBOOK_ENTRIES_DEFAULT);
+        REQUIRE(got.model.serialized);
+        const auto* bytes = static_cast<const char*>(got.model.serialized->data());
+        for (const auto& entry : std::filesystem::directory_iterator(folder.path))
+            if (entry.path().extension() == ".log") log = value_of(read_log(entry.path()), "model_precision");
+        return std::string(bytes, got.model.serialized->size());
+    };
+    std::string log;
+    const std::string quantized = encoded_model(IrisSlide::ModelPrecision::MODEL_UINT8, log);
+    CHECK(log == "uint8");
+    for (const std::string_view op : {"QuantizeLinear", "QLinearConv", "DequantizeLinear"}) CHECK(quantized.find(op) != std::string::npos);
+    // fp16, the default, is checked where the reference model's encode and its log already are.
 }
 
 TEST_CASE("A Z-stack's log scores its in-focus plane, the one Iris-Slide shows", "[Encode_25]")
@@ -495,6 +530,7 @@ TEST_CASE("An encoder cipher the encoder cannot honour is refused by name before
     refused({.codebook_entries = 1}, "a codebook of 1 entries");
     refused({.codebook_lambda = -1.F}, "a codebook lambda of -1");
     refused({.samples = 0}, "0 samples");
+    refused({.model = EncoderModel::MODEL_NONE, .precision = IrisSlide::ModelPrecision::MODEL_UINT8}, "MODEL_UINT8 was asked for with a model other than MODEL_REFERENCE");
 
 }
 
@@ -645,6 +681,45 @@ TEST_CASE("The reference model's graph in ONNX Runtime agrees with its C++ infer
     const std::vector<IrisSlide::ModelSample> samples {{.decoded = decoded[1], .source = original[1]}, {.decoded = decoded[0], .source = original[0]}};
     const IrisSlide::ModelValidation found = IrisSlide::validate_model(model, samples, TILE);
     std::printf("ONNX Runtime against the C++ inference: largest difference %.6f (%.3f 8-bit levels) over %u tiles\n",
+                double(found.largest_difference), double(found.largest_difference) * 255.0, found.samples);
+    CHECK(found.samples == 2);
+    CHECK(found.largest_difference < IrisSlide::MODEL_AGREEMENT);
+}
+
+TEST_CASE("The quantized model's graph in ONNX Runtime agrees with the encoder's integer inference within one 8-bit level", "[Encode_20][Encode_24]")
+{
+    // D41: QuantizeLinear, QLinearConv, QLinearConv and DequantizeLinear inside the contract's binary16
+    // tensors, run by ONNX Runtime 1.32.0's CPU provider against Model::tile_corrections of the same
+    // QuantizedGraph; their gap is printed, since ONNX states no rounding rule for QLinearConv.
+    namespace N = IrisSlide::Model;
+    TissueSource source(SLIDE);
+    std::vector<std::vector<std::uint8_t>> decoded, original;
+    for (std::uint32_t x = 0; x < 2; ++x) {
+        std::vector<std::uint8_t> rgba(std::size_t{TILE} * TILE * 4);
+        source.read_tile(x, 0, rgba);
+        std::vector<std::uint8_t> rgb(std::size_t{TILE} * TILE * 3), shifted(rgb.size());
+        for (std::size_t p = 0; p < std::size_t{TILE} * TILE; ++p)
+            for (std::size_t ch = 0; ch < 3; ++ch) {
+                rgb[p * 3 + ch] = rgba[p * 4 + ch];
+                shifted[p * 3 + ch] = static_cast<std::uint8_t>(std::min(255, rgba[p * 4 + ch] * 9 / 10 + 10));
+            }
+        original.push_back(std::move(rgb));
+        decoded.push_back(std::move(shifted));
+    }
+    const std::vector<N::TrainingTile> train {{.decoded = decoded[0], .source = original[0]}};
+    const N::TrainResult result = N::train({.train = train, .tile_length = TILE, .recipe = {.steps = 100, .batch = 512}, .threads = 4});
+    const std::vector<std::span<const std::uint8_t>> calibration {decoded[0]};
+    const N::QuantizedGraph graph = N::quantize(N::fold(result.weights), calibration, TILE);
+    const auto onnx = N::onnx_model(graph);
+    const IrisSlide::TrainedModel model {
+        .onnx = {onnx.begin(), onnx.end()},
+        .correct = [graph](std::span<const std::uint8_t> tile, std::uint32_t length, std::span<float> corrections) {
+            N::tile_corrections(graph, tile, length, corrections);
+            return Iris::Result::success();
+        }};
+    const std::vector<IrisSlide::ModelSample> samples {{.decoded = decoded[1], .source = original[1]}, {.decoded = decoded[0], .source = original[0]}};
+    const IrisSlide::ModelValidation found = IrisSlide::validate_model(model, samples, TILE);
+    std::printf("ONNX Runtime against the integer inference: largest difference %.6f (%.3f 8-bit levels) over %u tiles\n",
                 double(found.largest_difference), double(found.largest_difference) * 255.0, found.samples);
     CHECK(found.samples == 2);
     CHECK(found.largest_difference < IrisSlide::MODEL_AGREEMENT);

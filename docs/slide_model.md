@@ -48,9 +48,7 @@ A GPU viewer next encodes the shown tile into its GPU's block format (ASTC 4 × 
 
 ### Integer inference
 
-The slide's model is planned to run as integer inference. It is a standard ONNX graph of `QLinearConv`, `QuantizeLinear` and `DequantizeLinear` under a profile that makes its result exact on every platform: every weight scale is a power of two, so each layer requantizes by a rounding shift, and every int32 sum stays below 2^24, so a runtime that converts it to float32 loses nothing. Any other runtime that draws a slide is accepted within one 8-bit level of the integer result (`MODEL_AGREEMENT`).
-
-**This is not yet built.** The graph the encoder writes today is the fp16 graph described under [The reference model](#the-reference-model).
+The reference model can also be written quantized, with `precision` `MODEL_UINT8` (`--precision uint8`, Python `precision='uint8'`); fp16 stays the default. The quantized model is a standard ONNX graph inside the contract's binary16 tensors: a `QuantizeLinear` takes each value to its uint8 at scale 1/255, two `QLinearConv` layers with int8 weights compute the model, and a `DequantizeLinear` returns the binary16 corrections. The output layer's levels, -128 to 127, are stored as uint8 at zero point 128, since ONNX Runtime's CPU `QLinearConv` pairs a uint8 input with a uint8 output alone. It follows a profile that makes its arithmetic exact: every weight scale is a power of two, so each layer requantizes by a rounding shift, and every int32 sum stays below 2^24, so a runtime that converts it to float32 loses nothing. The encoder fits the codebook against its own integer inference of that graph, and any runtime that draws the slide is accepted within one 8-bit level of it (`MODEL_AGREEMENT`), since conversions to and from floating point differ slightly between GPUs. Each output's weights take the smallest power-of-two scale that holds them, and the hidden and output scales are set from the largest values the model gives on the training tiles. A model of your own brings its own precision, so `MODEL_UINT8` is refused with any model but the reference one.
 
 ## Quick start
 
@@ -395,6 +393,7 @@ Validation needs a build configured with **`IRIS_SLIDE_VALIDATION=ON`**, which a
 | `EncoderCipher` | Command line | Python | Default | |
 |---|---|---|---|---|
 | `model` | `--model reference\|none` | `model='reference'\|'none'` | `MODEL_REFERENCE` | `MODEL_CALLER` (with `trainer`) is C++'s |
+| `precision` | `--precision fp16\|uint8` | `precision='fp16'\|'uint8'` | `MODEL_FP16` | the reference model's arithmetic; `MODEL_UINT8` quantized ([integer inference](#integer-inference)) |
 | `codebook_entries` | `--codebook N` | `codebook_entries=N` | 16 | 0 writes the model alone; 2 to 65,536 |
 | `codebook_lambda` | `--lambda X` | `codebook_lambda=X` | 30 | finite, at least 0 |
 | `samples` | `--samples N` | `samples=N` | 64 | tissue tiles trained on, a quarter held out |

@@ -26,7 +26,7 @@ def encode_slide_file(source: str, outdir: str = "", quality: int | None = None,
                       i2s_version: int = 0, show_progress: bool = True, encoding: str | None = None,
                       effort: int | None = None, model: str | None = None, codebook_entries: int | None = None,
                       codebook_lambda: float | None = None, samples: int | None = None,
-                      validate: bool | None = None) -> str:
+                      validate: bool | None = None, precision: str | None = None) -> str:
     """Encode source as an Iris slide in outdir (default: the source's folder); returns the file written.
 
     encoding is the tile encoding, 'jpeg' (the encoder's default) or 'av1'; an AV1 slide's tiles are 4:2:0 alone, the
@@ -40,7 +40,9 @@ def encode_slide_file(source: str, outdir: str = "", quality: int | None = None,
     runs the trained model through ONNX Runtime before it is embedded, in a build configured with
     IRIS_SLIDE_VALIDATION=ON (refused otherwise). A trainer of the caller's own is C++'s for now: the
     encoder calls a model's inference on all its workers at once, which a Python callable would
-    serialise on the interpreter lock.
+    serialise on the interpreter lock. precision is the reference model's arithmetic, 'fp16' (the
+    default) or 'uint8', quantized as the Iris File Extension's contract allows; any other model
+    refuses 'uint8'.
 
     An option left as None takes the encoder's own default (create_encoder's), so the defaults are
     written once, in the core.
@@ -53,7 +55,7 @@ def encode_slide_file(source: str, outdir: str = "", quality: int | None = None,
     given = {"encoding": encoding, "quality": quality, "subsampling": subsampling, "layer_step": layer_step, "effort": effort,
              "memory_budget": memory_budget, "concurrency": concurrency, "model": model,
              "codebook_entries": codebook_entries, "codebook_lambda": codebook_lambda, "samples": samples,
-             "validate": validate}
+             "validate": validate, "precision": precision}
     options = {name: value for name, value in given.items() if value is not None}
     encoder = create_encoder(source, outdir or os.path.dirname(os.path.abspath(source)),
                              i2s_attributes=i2s_attributes or {}, i2s_version=i2s_version, **options)

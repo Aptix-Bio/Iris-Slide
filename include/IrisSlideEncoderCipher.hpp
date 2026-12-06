@@ -91,6 +91,13 @@ enum class EncoderModel : std::uint8_t {
     MODEL_CALLER,      ///< the caller's, from EncoderCipher::trainer
 };
 
+/// The precision of the reference model's arithmetic (D41): its graph's tensors are the IFE
+/// contract's binary16 either way.
+enum class ModelPrecision : std::uint8_t {
+    MODEL_FP16,    ///< fp16 Convs, as the model trains (the default)
+    MODEL_UINT8,   ///< quantized: QuantizeLinear to uint8, QLinearConv with int8 weights, DequantizeLinear
+};
+
 /// The codebook size and rate an encode's cipher takes when the caller names none (decided
 /// 2026-12-02: 16 entries at lambda 30, about half a bit a cell on the test slide), and the tissue
 /// tiles it trains on, a quarter held out.
@@ -101,6 +108,9 @@ constexpr std::uint32_t MODEL_SAMPLES_DEFAULT  = 64;
 /// The cipher an encode lays down in the slide before the tile table that points at it.
 struct EncoderCipher {
     EncoderModel     model            = EncoderModel::MODEL_REFERENCE;
+    /// The reference model's precision; MODEL_UINT8 with any other model is refused, since a caller's
+    /// model brings its own.
+    ModelPrecision   precision        = ModelPrecision::MODEL_FP16;
     /// Codebook entries, entry 0 the zero correction; 0 writes the model alone.
     std::uint32_t    codebook_entries = CODEBOOK_ENTRIES_DEFAULT;
     /// The rate's weight: a cell takes the entry least in squared error (8-bit units, over its 48
@@ -117,7 +127,8 @@ struct EncoderCipher {
 // RTM Encode_22
 /// create_encoder with the slide's cipher: as create_encoder(desc, encoder), which writes the
 /// reference model's cipher, with @p cipher in its place. Refuses, naming the value, a cipher the
-/// encoder cannot honour: MODEL_CALLER with no trainer, or a trainer with another model; a
+/// encoder cannot honour: MODEL_CALLER with no trainer, or a trainer with another model;
+/// MODEL_UINT8 with a model other than the reference one; a
 /// codebook of 1 entry or more than 65,536; a lambda not finite and at least 0; no samples; `validate`
 /// in a build without ONNX Runtime.
 [[nodiscard]] IRIS_EXPORT Result create_encoder (const EncoderDesc& desc, const EncoderCipher& cipher, Encoder& encoder) noexcept;
