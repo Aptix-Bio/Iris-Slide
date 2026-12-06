@@ -455,27 +455,34 @@ std::int32_t exponent_holding (double value) noexcept
 
 /// The largest hidden value and the largest correction's magnitude @p graph gives on @p calibration,
 /// in float in a fixed order, for quantize() to scale its layers by.
+/// One cell's largest hidden value and largest correction's magnitude in @p graph, the cell's patch
+/// @p levels, folded into @p largest_hidden and @p largest_output.
+void cell_ranges (const ConvGraph& graph, const Patch& levels, double& largest_hidden, double& largest_output) noexcept
+{
+    std::array<double, HIDDEN> hidden {};
+    for (std::uint32_t j = 0; j < HIDDEN; ++j) {
+        double sum = graph.first_bias[j];
+        for (std::uint32_t k = 0; k < PATCH_INPUTS; ++k) sum += double{graph.first[first_at(j, k)]} * levels[k] / EIGHT_BIT;
+        hidden[j] = std::max(sum, 0.0);
+        largest_hidden = std::max(largest_hidden, hidden[j]);
+    }
+    for (std::uint32_t k = 0; k < OUTPUTS; ++k) {
+        double sum = graph.second_bias[k];
+        for (std::uint32_t j = 0; j < HIDDEN; ++j) sum += double{graph.second[std::size_t{k} * HIDDEN + j]} * hidden[j];
+        largest_output = std::max(largest_output, std::abs(sum));
+    }
+}
+
 std::pair<double, double> calibrated_ranges (const ConvGraph& graph, std::span<const std::span<const std::uint8_t>> calibration,
                                              std::uint32_t tile_length)
 {
     double largest_hidden = 0.0, largest_output = 0.0;
     Patch levels {};
-    std::array<double, HIDDEN> hidden {};
     const std::uint32_t across = cells_across(tile_length);
     for (const std::span<const std::uint8_t> tile : calibration) {
         for (std::uint32_t cell = 0; cell < cells_of(tile_length); ++cell) {
             patch_levels(tile, tile_length, cell / across, cell % across, levels);
-            for (std::uint32_t j = 0; j < HIDDEN; ++j) {
-                double sum = graph.first_bias[j];
-                for (std::uint32_t k = 0; k < PATCH_INPUTS; ++k) sum += double{graph.first[first_at(j, k)]} * levels[k] / EIGHT_BIT;
-                hidden[j] = std::max(sum, 0.0);
-                largest_hidden = std::max(largest_hidden, hidden[j]);
-            }
-            for (std::uint32_t k = 0; k < OUTPUTS; ++k) {
-                double sum = graph.second_bias[k];
-                for (std::uint32_t j = 0; j < HIDDEN; ++j) sum += double{graph.second[std::size_t{k} * HIDDEN + j]} * hidden[j];
-                largest_output = std::max(largest_output, std::abs(sum));
-            }
+            cell_ranges(graph, levels, largest_hidden, largest_output);
         }
     }
     return {largest_hidden, largest_output};
@@ -490,19 +497,19 @@ void quantize_layer (std::span<const float> weights, std::span<const float> bias
                      std::array<std::int8_t, Count>& levels, std::array<std::int32_t, Outputs>& bias_levels,
                      std::array<std::int32_t, Outputs>& exponents, const char* which)
 {
-    constexpr double INT8_LEVEL = 127.0;
+    constexpr auto LEVEL = static_cast<double>(INT8_LEVEL);
     const std::size_t inputs = Count / Outputs;
     for (std::size_t o = 0; o < Outputs; ++o) {
         const std::span<const float> row = weights.subspan(o * inputs, inputs);
         double largest = 0.0;
         for (const float w : row) largest = std::max(largest, std::abs(double{w}));
-        const std::int32_t e = largest > 0.0 ? std::clamp(exponent_holding(largest / INT8_LEVEL), lowest, highest) : highest;
+        const std::int32_t e = largest > 0.0 ? std::clamp(exponent_holding(largest / LEVEL), lowest, highest) : highest;
         exponents[o] = e;
         std::int64_t bound = 0;
         for (std::size_t i = 0; i < inputs; ++i) {
-            const double level = std::clamp(std::nearbyint(std::ldexp(double{row[i]}, -e)), -INT8_LEVEL, INT8_LEVEL);
+            const double level = std::clamp(std::nearbyint(std::ldexp(double{row[i]}, -e)), -LEVEL, LEVEL);
             levels[o * inputs + i] = static_cast<std::int8_t>(level);
-            bound += static_cast<std::int64_t>(std::abs(level)) * static_cast<std::int64_t>(EIGHT_BIT);
+            bound += static_cast<std::int64_t>(std::abs(level)) * HIDDEN_LEVEL_MAX;   // every input at most 255, uint8
         }
         const double bias = std::nearbyint(double{biases[o]} / std::ldexp(x_scale, e));
         bound += static_cast<std::int64_t>(std::abs(bias));
@@ -764,12 +771,11 @@ QuantizedGraph quantize (const ConvGraph& graph, std::span<const std::span<const
                                         " for a tile of " + std::to_string(tile_length) + " pixels");
     // The hidden layer's uint8 levels reach 255 x 1/255 x 2^e = 2^e, and the output's int8 levels
     // 127 x 1/255 x 2^e, each the smallest power of two that holds the calibration's largest.
-    constexpr double INT8_LEVEL = 127.0, SMALLEST = 1e-6;
+    constexpr double SMALLEST = 1e-6;
     const auto [largest_hidden, largest_output] = calibrated_ranges(graph, calibration, tile_length);
     QuantizedGraph q {};
     q.hidden_exponent = exponent_holding(std::max(largest_hidden, SMALLEST));
-    q.output_exponent = exponent_holding(std::max(largest_output * EIGHT_BIT / INT8_LEVEL, SMALLEST));
-    constexpr std::int32_t MAX_SHIFT = 31;
+    q.output_exponent = exponent_holding(std::max(largest_output * EIGHT_BIT / OUTPUT_LEVEL_MAX, SMALLEST));
     quantize_layer(graph.first, graph.first_bias, double{INPUT_SCALE}, q.hidden_exponent - MAX_SHIFT, q.hidden_exponent, q.first, q.first_bias,
                    q.first_exponent, "first");
     const std::int32_t second_highest = q.output_exponent - q.hidden_exponent;
@@ -799,12 +805,12 @@ void tile_corrections (const QuantizedGraph& graph, std::span<const std::uint8_t
         for (std::uint32_t j = 0; j < HIDDEN; ++j) {
             std::int64_t sum = graph.first_bias[j];
             for (std::uint32_t k = 0; k < PATCH_INPUTS; ++k) sum += std::int64_t{patch_weights[j][k]} * levels[k];
-            hidden[j] = std::clamp<std::int64_t>(round_shift(sum, hidden_shift(graph, j)), 0, 255);
+            hidden[j] = std::clamp<std::int64_t>(round_shift(sum, hidden_shift(graph, j)), 0, HIDDEN_LEVEL_MAX);
         }
         for (std::uint32_t k = 0; k < OUTPUTS; ++k) {
             std::int64_t sum = graph.second_bias[k];
             for (std::uint32_t j = 0; j < HIDDEN; ++j) sum += std::int64_t{graph.second[std::size_t{k} * HIDDEN + j]} * hidden[j];
-            const std::int64_t level = std::clamp<std::int64_t>(round_shift(sum, output_shift(graph, k)), -128, 127);
+            const std::int64_t level = std::clamp<std::int64_t>(round_shift(sum, output_shift(graph, k)), OUTPUT_LEVEL_MIN, OUTPUT_LEVEL_MAX);
             // Output k is pixel (r, c)'s channel ch of the cell: k = (r * 4 + c) * 3 + ch.
             const std::uint32_t pixel = k / CHANNELS, r = pixel / CELL_SIDE, c = pixel % CELL_SIDE, ch = k % CHANNELS;
             // The product is exact in float32 (8 bits times binary16's 11); the graph's output rounds it to binary16.

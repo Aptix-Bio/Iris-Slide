@@ -185,11 +185,17 @@ endfunction()
 iris_slide_optimise_kernels()
 # RTM Encode_19, Encode_23 (AcrossPlatforms_32.11, ARCHITECTURE D40): the model and the codebook fit to the same bits on every
 # platform only if no product is fused into an add, so their files are compiled without contraction:
-# Clang and GCC contract by default, MSVC's /fp:precise does not since Visual Studio 2022.
-set_source_files_properties(
-    ${PROJECT_SOURCE_DIR}/src/IrisSlideModel.cpp
-    ${PROJECT_SOURCE_DIR}/src/IrisSlideCodebook.cpp
-    PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/fp:precise,-ffp-contract=off>")
+# Clang and GCC contract by default, MSVC's /fp:precise does not since Visual Studio 2022. A source
+# file's properties hold only for the targets of the directory that sets them, so every directory
+# compiling these files calls this: tests/ too, whose Release trainer otherwise fused them and fitted
+# other weights than the encoder's (QuantizedModel_32.28, 2026-12-06).
+function(iris_slide_model_without_contraction)
+    set_source_files_properties(
+        ${PROJECT_SOURCE_DIR}/src/IrisSlideModel.cpp
+        ${PROJECT_SOURCE_DIR}/src/IrisSlideCodebook.cpp
+        PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/fp:precise,-ffp-contract=off>")
+endfunction()
+iris_slide_model_without_contraction()
 set (
     IrisSlideEncoderSources
     ${irisheaders_SOURCE_DIR}/src/IrisAsync.cpp

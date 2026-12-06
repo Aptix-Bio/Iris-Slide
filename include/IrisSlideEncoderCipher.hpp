@@ -127,7 +127,7 @@ struct EncoderCipher {
 // RTM Encode_22
 /// create_encoder with the slide's cipher: as create_encoder(desc, encoder), which writes the
 /// reference model's cipher, with @p cipher in its place. Refuses, naming the value, a cipher the
-/// encoder cannot honour: MODEL_CALLER with no trainer, or a trainer with another model;
+/// encoder cannot honor: MODEL_CALLER with no trainer, or a trainer with another model;
 /// MODEL_UINT8 with a model other than the reference one; a
 /// codebook of 1 entry or more than 65,536; a lambda not finite and at least 0; no samples; `validate`
 /// in a build without ONNX Runtime.

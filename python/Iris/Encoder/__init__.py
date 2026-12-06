@@ -40,7 +40,7 @@ def encode_slide_file(source: str, outdir: str = "", quality: int | None = None,
     runs the trained model through ONNX Runtime before it is embedded, in a build configured with
     IRIS_SLIDE_VALIDATION=ON (refused otherwise). A trainer of the caller's own is C++'s for now: the
     encoder calls a model's inference on all its workers at once, which a Python callable would
-    serialise on the interpreter lock. precision is the reference model's arithmetic, 'fp16' (the
+    serialize on the interpreter lock. precision is the reference model's arithmetic, 'fp16' (the
     default) or 'uint8', quantized as the Iris File Extension's contract allows; any other model
     refuses 'uint8'.
 

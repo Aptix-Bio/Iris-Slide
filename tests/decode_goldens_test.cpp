@@ -39,6 +39,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <future>
 #include <memory>
@@ -60,6 +61,11 @@
 #include "decode_goldens_pins.hpp"
 #include "encoder_test_support.hpp"
 #include "sha256.hpp"
+#if IRIS_SLIDE_VALIDATION
+#include "IrisSlideModelValidation.hpp"
+#endif
+#include <IFE_Bytes.hpp>
+#include <IrisMemory.hpp>
 
 namespace {
 constexpr std::size_t SIDE = IrisSlide::RECUT_TILE;
@@ -516,6 +522,168 @@ TEST_CASE("The cipher goldens carry their model, codebook, I2S pairs and test pa
         const std::string key = std::string(path) + "|";
         CHECK(std::ranges::any_of(DECODE_GOLDEN_CIPHER_SCORES, [&key](std::string_view pin) { return pin.starts_with(key); }));
     }
+}
+
+// RTM Encode_20, Encode_24, Testing_05
+// QuantizedModel_32.28: the cipher's round trip on the decode goldens' single-plane source, scored
+// against its lossless pixels as a reader would see them. The source is encoded with the reference
+// model as the cipher goldens were made; the encoder's own scores (its log) are held to the cipher
+// goldens' pins (fp16) or to the read below (uint8); each finest tile is read back through read_tile
+// and scored against the source, which must give the decoded score the encoder logged; and, in a
+// build with ONNX Runtime, each tile is corrected by the slide's own model, read back through
+// get_cipher, and each cell's codebook entry from read_tile_indices, which must give the encoder's
+// final score and lift the tile above its decode. read_tile does not apply the cipher itself yet
+// (GpuInference_37), so the correction here is the reader's own.
+namespace {
+/// The least the model must lift the goldens' tiles above their decode, in dB: the cipher goldens'
+/// models give 1.71 (JPEG) and 1.69 (AV1).
+constexpr double MIN_ROUND_TRIP_GAIN_DB = 1.0;
+/// How far the corrected read may lie from the encoder's final score, in dB: ONNX Runtime runs the
+/// fp16 graph within 0.022 of an 8-bit level of the encoder's inference, and the quantized graph
+/// equal to it.
+constexpr double ROUND_TRIP_TOLERANCE_DB = 0.01;
+/// The log's score keys, in the order a DECODE_GOLDEN_CIPHER_SCORES row holds their values.
+constexpr std::array<std::string_view, 4> SCORE_KEYS {"final_psnr_db", "final_ssim", "network_psnr_db", "decoded_psnr_db"};
+
+/// The value of @p key in the encoder's log at @p path, empty when it has none.
+std::string log_value(const std::filesystem::path& path, std::string_view key)
+{
+    Iris::Memory memory;
+    REQUIRE(Iris::create_memory({.capacity = std::filesystem::file_size(path), .filepath = path, .read_only = true}, memory).succeeded());
+    const std::string_view text(reinterpret_cast<const char*>(memory.base()), std::filesystem::file_size(path));
+    const std::string prefix = std::string(key) + " = ";
+    for (std::size_t at = 0; at < text.size();) {
+        const std::size_t end = std::min(text.find('\n', at), text.size());
+        const std::string_view line = text.substr(at, end - at);
+        if (line.starts_with(prefix)) return std::string(line.substr(prefix.size()));
+        at = end + 1;
+    }
+    return {};
+}
+
+/// The PSNR of @p squared_error summed over @p values 8-bit values.
+double psnr_of(double squared_error, std::size_t values)
+{
+    return encoder_test::psnr_db(squared_error, static_cast<double>(values));
+}
+
+struct RoundTrip {
+    double decoded_psnr = 0.0;   ///< the tiles read back, against the source
+    double corrected_psnr = 0.0; ///< the tiles corrected by the slide's own model and codebook; 0 without ONNX Runtime
+    std::filesystem::path log;
+};
+
+/// Encodes the single-plane source as @p encoding at @p precision into @p folder and reads it back.
+RoundTrip round_trip(IrisSlide::Encoding encoding, IrisSlide::ModelPrecision precision, const std::filesystem::path& folder)
+{
+    const std::vector<std::uint8_t> source = source_rgba("src/grid_8x8/grid_8x8.dcm", 1);
+    IrisSlide::EncoderDesc desc;
+    desc.source = (goldens_folder() / "src/grid_8x8/grid_8x8.dcm").string();
+    desc.destination = folder.string();
+    desc.encoding = encoding;
+    if (encoding == IrisSlide::TILE_ENCODING_AV1) desc.subsampling = IrisSlide::SUBSAMPLE_420;   // AV1 tiles are 4:2:0 alone
+    IrisSlide::EncoderCipher cipher;
+    cipher.precision = precision;
+    IrisSlide::Encoder encoder;
+    REQUIRE(IrisSlide::create_encoder(desc, cipher, encoder).succeeded());
+    REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
+    const IrisSlide::EncoderProgress progress = encoder_test::wait_for(encoder);
+    INFO(progress.error);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    RoundTrip trip {.log = std::filesystem::path(progress.file).replace_extension(".log")};
+
+    const IrisSlide::Slide slide = IrisSlide::open_slide({.filePath = progress.file});
+    REQUIRE(slide);
+    IrisSlide::SlideInfo info;
+    REQUIRE(IrisSlide::get_slide_info(slide, info).succeeded());
+    const auto finest = static_cast<std::uint32_t>(info.extent.layers.size() - 1);
+    IrisSlide::CipherGetInfo cipher_info;
+    REQUIRE(IrisSlide::get_cipher({.slide = slide, .layer = finest}, cipher_info).succeeded());
+    REQUIRE(cipher_info.model.serialized);
+    REQUIRE(cipher_info.codebook.dtype == Iris::File::constants::CodebookDtypes::CODEBOOK_FP16);
+    const auto* entries = static_cast<const std::uint8_t*>(cipher_info.codebook.stored->data());
+    double decoded_error = 0.0, corrected_error = 0.0;
+    std::vector<std::uint16_t> indices(std::size_t{SIDE / 4} * (SIDE / 4));
+    std::vector<float> corrections(RGB_TILE);
+    for (std::uint32_t t = 0; t < GRID * GRID; ++t) {
+        Iris::Buffer pixels;
+        IrisSlide::TileReadInfo read;
+        REQUIRE(IrisSlide::read_tile({.slide = slide, .layer = finest, .tile = t, .format = Iris::FORMAT_R8G8B8}, pixels, read).succeeded());
+        const std::span<const std::uint8_t> decoded(static_cast<const std::uint8_t*>(pixels->data()), RGB_TILE);
+        const std::uint8_t* lossless = source.data() + std::size_t{t} * IrisSlide::TILE_BYTES;   // RGBA, the source's tile t
+        for (std::size_t at = 0; at < RGB_TILE; ++at) {
+            const double d = double(decoded[at]) - double(lossless[(at / RGB) * IrisSlide::RGBA_BYTES + at % RGB]);
+            decoded_error += d * d;
+        }
+#if IRIS_SLIDE_VALIDATION
+        IrisSlide::TileIndicesInfo indices_info;
+        REQUIRE(IrisSlide::read_tile_indices({.slide = slide, .layer = finest, .tile = t}, indices, indices_info).succeeded());
+        const auto* model = static_cast<const std::uint8_t*>(cipher_info.model.serialized->data());
+        IrisSlide::onnx_corrections(std::span(model, cipher_info.model.serialized->size()), decoded, SIDE, corrections);
+        for (std::size_t at = 0; at < RGB_TILE; ++at) {
+            // A viewer's corrected value (docs/slide_model.md): decoded + its correction + its cell's codebook entry, clamped.
+            const std::size_t pixel = at / RGB, x = pixel % SIDE, y = pixel / SIDE;
+            const std::size_t cell = (y / 4) * (SIDE / 4) + x / 4, k = ((y % 4) * 4 + x % 4) * RGB + at % RGB;
+            std::uint16_t half = 0;
+            std::memcpy(&half, entries + (std::size_t{indices[cell]} * cipher_info.codebook.values + k) * sizeof(half), sizeof(half));
+            const double value = std::clamp(double(decoded[at]) + 255.0 * corrections[at] + Iris::File::half_to_float(half), 0.0, 255.0);
+            const double d = std::nearbyint(value) - double(lossless[(at / RGB) * IrisSlide::RGBA_BYTES + at % RGB]);
+            corrected_error += d * d;
+        }
+#endif
+    }
+    trip.decoded_psnr = psnr_of(decoded_error, std::size_t{GRID} * GRID * RGB_TILE);
+#if IRIS_SLIDE_VALIDATION
+    trip.corrected_psnr = psnr_of(corrected_error, std::size_t{GRID} * GRID * RGB_TILE);
+#endif
+    return trip;
+}
+
+/// Checks @p trip against the encoder's log and, for a cipher golden, the log against its pins.
+void check_round_trip(const RoundTrip& trip, std::string_view golden)
+{
+    const double logged_decoded = std::stod(log_value(trip.log, "decoded_psnr_db"));
+    const double logged_model = std::stod(log_value(trip.log, "network_psnr_db"));
+    const double logged_final = std::stod(log_value(trip.log, "final_psnr_db"));
+    INFO("against the lossless source: read back " << trip.decoded_psnr << " dB, logged decoded " << logged_decoded << ", model " << logged_model
+                                                    << ", final " << logged_final << ", the read corrected " << trip.corrected_psnr);
+    CHECK(std::abs(trip.decoded_psnr - logged_decoded) < 0.0001);   // the log's four decimals
+    CHECK(logged_model > logged_decoded + MIN_ROUND_TRIP_GAIN_DB);
+    if (!golden.empty()) {
+        const std::string key = std::string(golden) + "|";
+        const auto pin = std::ranges::find_if(DECODE_GOLDEN_CIPHER_SCORES, [&key](std::string_view row) { return row.starts_with(key); });
+        REQUIRE(pin != DECODE_GOLDEN_CIPHER_SCORES.end());
+        std::string_view rest = std::string_view(*pin).substr(key.size());
+        for (const std::string_view score : SCORE_KEYS) {
+            const std::size_t bar = rest.find('|');
+            INFO(score);
+            CHECK(log_value(trip.log, score) == rest.substr(0, bar));
+            rest = bar == std::string_view::npos ? std::string_view() : rest.substr(bar + 1);
+        }
+    }
+#if IRIS_SLIDE_VALIDATION
+    CHECK(std::abs(trip.corrected_psnr - logged_final) < ROUND_TRIP_TOLERANCE_DB);
+    CHECK(trip.corrected_psnr > trip.decoded_psnr + MIN_ROUND_TRIP_GAIN_DB);
+#endif
+}
+} // namespace
+
+TEST_CASE("The AV1 cipher golden's encode, read back, scores against the lossless source as the encoder logged and pinned", "[.goldens][golden_cipher_trip_av1][Encode_20][Encode_24][Testing_05]")
+{
+    encoder_test::ScratchFolder folder("cipher_trip");
+    check_round_trip(round_trip(IrisSlide::TILE_ENCODING_AV1, IrisSlide::ModelPrecision::MODEL_FP16, folder.path), "cipher/grid_8x8.av1.cpu.iris");
+}
+
+TEST_CASE("The JPEG cipher golden's encode, read back, scores against the lossless source as the encoder logged and pinned", "[.goldens][golden_cipher_trip_jpeg][Encode_20][Encode_24][Testing_05]")
+{
+    encoder_test::ScratchFolder folder("cipher_trip");
+    check_round_trip(round_trip(IrisSlide::TILE_ENCODING_JPEG, IrisSlide::ModelPrecision::MODEL_FP16, folder.path), "cipher/grid_8x8.jpeg.cpu.iris");
+}
+
+TEST_CASE("The AV1 golden encoded with the quantized model, read back, scores against the lossless source as the encoder logged", "[.goldens][golden_cipher_trip_uint8][Encode_20][Encode_24][Testing_05]")
+{
+    encoder_test::ScratchFolder folder("cipher_trip");
+    check_round_trip(round_trip(IrisSlide::TILE_ENCODING_AV1, IrisSlide::ModelPrecision::MODEL_UINT8, folder.path), "");
 }
 
 TEST_CASE("The goldens' hash is SHA-256: NIST's examples give their published digests", "[Testing_05]")

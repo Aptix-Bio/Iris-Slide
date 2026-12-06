@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -355,6 +356,10 @@ TEST_CASE("A slide encoded with its cipher is written once: FILE_REVISION 0, the
 namespace {
 using LogLines = std::vector<std::pair<std::string, std::string>>;
 /// The `key = value` lines of an encode's log, in order.
+/// The least the reference model must lift the tissue source's tiles above their decode, in dB,
+/// against the lossless source, so an encode whose model corrects nothing fails the log's check.
+constexpr double MIN_MODEL_GAIN_DB = 0.25;
+
 LogLines read_log(const std::filesystem::path& path)
 {
     std::ifstream file(path);
@@ -411,7 +416,8 @@ TEST_CASE("Every encode writes a log beside the slide with its finest layer's fi
         const double final_psnr = std::stod(value_of(lines, "final_psnr_db"));
         const double final_ssim = std::stod(value_of(lines, "final_ssim"));
         CHECK(std::isfinite(decoded));
-        CHECK(model > 0.0);
+        INFO("against the lossless source: decoded " << decoded << " dB, the model " << model << " dB, final " << final_psnr << " dB");
+        CHECK(model > decoded + MIN_MODEL_GAIN_DB);   // the model corrects the tiles toward their source
         CHECK(final_psnr >= model - 0.01);   // the codebook's entry 0 leaves a cell as the model made it
         CHECK(final_ssim > 0.0);
         CHECK(final_ssim <= 1.0);
@@ -442,8 +448,14 @@ TEST_CASE("An encode asked for the uint8 reference model writes its quantized gr
         CHECK(got.codebook.entries == IrisSlide::CODEBOOK_ENTRIES_DEFAULT);
         REQUIRE(got.model.serialized);
         const auto* bytes = static_cast<const char*>(got.model.serialized->data());
-        for (const auto& entry : std::filesystem::directory_iterator(folder.path))
-            if (entry.path().extension() == ".log") log = value_of(read_log(entry.path()), "model_precision");
+        for (const auto& entry : std::filesystem::directory_iterator(folder.path)) {
+            if (entry.path().extension() != ".log") continue;
+            const LogLines lines = read_log(entry.path());
+            log = value_of(lines, "model_precision");
+            const double decoded = std::stod(value_of(lines, "decoded_psnr_db")), model = std::stod(value_of(lines, "network_psnr_db"));
+            INFO("against the lossless source: decoded " << decoded << " dB, the quantized model " << model << " dB");
+            CHECK(model > decoded + MIN_MODEL_GAIN_DB);   // the quantized model corrects the tiles toward their source too
+        }
         return std::string(bytes, got.model.serialized->size());
     };
     std::string log;
@@ -642,6 +654,35 @@ TEST_CASE("A late completion whose model's inference holds the encoder's last ha
 #include "IrisSlideModelValidation.hpp"
 #include "IrisSlideModel.hpp"
 
+namespace {
+/// Two of the tissue source's tiles as its source holds them and as a coarse decode would give
+/// them back, each value scaled by 9/10 and raised by 10 (saturated at 8 bits), the pairs the
+/// validation cases train and check a model on.
+struct ValidationTiles {
+    std::vector<std::vector<std::uint8_t>> decoded, original;
+};
+ValidationTiles validation_tiles()
+{
+    constexpr int EIGHT_BIT_MAX = std::numeric_limits<std::uint8_t>::max();
+    constexpr int SCALE_NUMERATOR = 9, SCALE_DENOMINATOR = 10, LIFT = 10;
+    TissueSource source(SLIDE);
+    ValidationTiles tiles;
+    for (std::uint32_t x = 0; x < 2; ++x) {
+        std::vector<std::uint8_t> rgba(std::size_t{TILE} * TILE * 4);
+        source.read_tile(x, 0, rgba);
+        std::vector<std::uint8_t> rgb(std::size_t{TILE} * TILE * 3), shifted(rgb.size());
+        for (std::size_t p = 0; p < std::size_t{TILE} * TILE; ++p)
+            for (std::size_t ch = 0; ch < 3; ++ch) {
+                rgb[p * 3 + ch] = rgba[p * 4 + ch];
+                shifted[p * 3 + ch] = static_cast<std::uint8_t>(std::min(EIGHT_BIT_MAX, rgba[p * 4 + ch] * SCALE_NUMERATOR / SCALE_DENOMINATOR + LIFT));
+            }
+        tiles.original.push_back(std::move(rgb));
+        tiles.decoded.push_back(std::move(shifted));
+    }
+    return tiles;
+}
+} // namespace
+
 // RTM Encode_24: the trained model run through ONNX Runtime before it is embedded.
 TEST_CASE("With validation, the reference model runs in ONNX Runtime as its own inference does, and is embedded", "[Encode_24]")
 {
@@ -655,20 +696,9 @@ TEST_CASE("With validation, the reference model runs in ONNX Runtime as its own 
 TEST_CASE("The reference model's graph in ONNX Runtime agrees with its C++ inference within one 8-bit level", "[Encode_24]")
 {
     namespace N = IrisSlide::Model;
-    TissueSource source(SLIDE);
-    std::vector<std::vector<std::uint8_t>> decoded, original;
-    for (std::uint32_t x = 0; x < 2; ++x) {
-        std::vector<std::uint8_t> rgba(std::size_t{TILE} * TILE * 4);
-        source.read_tile(x, 0, rgba);
-        std::vector<std::uint8_t> rgb(std::size_t{TILE} * TILE * 3), shifted(rgb.size());
-        for (std::size_t p = 0; p < std::size_t{TILE} * TILE; ++p)
-            for (std::size_t ch = 0; ch < 3; ++ch) {
-                rgb[p * 3 + ch] = rgba[p * 4 + ch];
-                shifted[p * 3 + ch] = static_cast<std::uint8_t>(std::min(255, rgba[p * 4 + ch] * 9 / 10 + 10));
-            }
-        original.push_back(std::move(rgb));
-        decoded.push_back(std::move(shifted));
-    }
+    const ValidationTiles tiles = validation_tiles();
+    const auto& decoded = tiles.decoded;
+    const auto& original = tiles.original;
     const std::vector<N::TrainingTile> train {{.decoded = decoded[0], .source = original[0]}};
     const N::TrainResult result = N::train({.train = train, .tile_length = TILE, .recipe = {.steps = 100, .batch = 512}, .threads = 4});
     const auto onnx = N::onnx_model(N::fold(result.weights));
@@ -692,20 +722,9 @@ TEST_CASE("The quantized model's graph in ONNX Runtime agrees with the encoder's
     // tensors, run by ONNX Runtime 1.32.0's CPU provider against Model::tile_corrections of the same
     // QuantizedGraph; their gap is printed, since ONNX states no rounding rule for QLinearConv.
     namespace N = IrisSlide::Model;
-    TissueSource source(SLIDE);
-    std::vector<std::vector<std::uint8_t>> decoded, original;
-    for (std::uint32_t x = 0; x < 2; ++x) {
-        std::vector<std::uint8_t> rgba(std::size_t{TILE} * TILE * 4);
-        source.read_tile(x, 0, rgba);
-        std::vector<std::uint8_t> rgb(std::size_t{TILE} * TILE * 3), shifted(rgb.size());
-        for (std::size_t p = 0; p < std::size_t{TILE} * TILE; ++p)
-            for (std::size_t ch = 0; ch < 3; ++ch) {
-                rgb[p * 3 + ch] = rgba[p * 4 + ch];
-                shifted[p * 3 + ch] = static_cast<std::uint8_t>(std::min(255, rgba[p * 4 + ch] * 9 / 10 + 10));
-            }
-        original.push_back(std::move(rgb));
-        decoded.push_back(std::move(shifted));
-    }
+    const ValidationTiles tiles = validation_tiles();
+    const auto& decoded = tiles.decoded;
+    const auto& original = tiles.original;
     const std::vector<N::TrainingTile> train {{.decoded = decoded[0], .source = original[0]}};
     const N::TrainResult result = N::train({.train = train, .tile_length = TILE, .recipe = {.steps = 100, .batch = 512}, .threads = 4});
     const std::vector<std::span<const std::uint8_t>> calibration {decoded[0]};

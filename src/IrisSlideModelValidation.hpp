@@ -43,5 +43,11 @@ struct ModelValidation {
 /// std::runtime_error naming what failed.
 ModelValidation validate_model (const TrainedModel& model, std::span<const ModelSample> samples, std::uint32_t tile_length);
 
+/// The corrections the model @p onnx (a serialized ModelProto under MODEL_CONTRACT_RGB_CORRECTIONS)
+/// gives the tile @p decoded (RGB8 in row order, @p tile_length a side) in ONNX Runtime, into @p
+/// corrections (RGB in row order, in 0..1): a slide's own model run as a reader runs it, which the
+/// round-trip tests score against the lossless source. Throws std::runtime_error naming what failed.
+void onnx_corrections (std::span<const std::uint8_t> onnx, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections);
+
 } // namespace IrisSlide
 #endif /* IrisSlideModelValidation_hpp */

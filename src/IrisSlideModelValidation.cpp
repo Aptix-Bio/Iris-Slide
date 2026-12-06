@@ -75,75 +75,97 @@ std::vector<Ort::Float16_t> input_of (std::span<const std::uint8_t> decoded, std
     return input;
 }
 
-/// The largest difference between ONNX Runtime's @p corrections, in the contract's layout, and the
-/// model's own inference @p own (RGB in row order, empty when the model came without one), refusing
-/// a correction that is not finite.
-float largest_difference (const Ort::Float16_t* corrections, std::span<const float> own, std::uint32_t length)
-{
-    float largest = 0.F;
-    for (std::size_t at = 0; at < Model::tile_bytes(length); ++at) {
-        const float value = Iris::File::half_to_float(corrections[contract_index(at, length)].val);
-        if (!std::isfinite(value)) refuse("a correction it gives is not finite");
-        if (!own.empty()) largest = std::max(largest, std::abs(value - own[at]));
+} // namespace
+
+namespace {
+/// A model's ONNX loaded in ONNX Runtime and checked against MODEL_CONTRACT_RGB_CORRECTIONS for a
+/// tile of @p tile_length, run one tile at a time.
+class OrtModel {
+public:
+    OrtModel (std::span<const std::uint8_t> onnx, std::uint32_t tile_length)
+        : _length(tile_length), _cells(static_cast<std::int64_t>(Model::cells_across(tile_length)))
+    {
+        if (onnx.empty()) refuse("it has no bytes");
+        if (tile_length == 0 || tile_length % CELL_SIDE != 0) refuse("a tile length of " + std::to_string(tile_length) + ", which 4 x 4 cells do not divide");
+        try {
+            Ort::SessionOptions options;
+            options.SetIntraOpNumThreads(1);
+            _session.emplace(environment(), onnx.data(), onnx.size(), options);
+        } catch (const Ort::Exception& e) {
+            refuse(std::string("it does not load: ") + e.what());
+        }
+        Ort::AllocatorWithDefaultOptions allocator;
+        if (_session->GetInputCount() != 1 || _session->GetOutputCount() != 1)
+            refuse("it has " + std::to_string(_session->GetInputCount()) + " inputs and " + std::to_string(_session->GetOutputCount()) +
+                   " outputs; the contract's are one each");
+        _input = _session->GetInputNameAllocated(0, allocator).get();
+        _output = _session->GetOutputNameAllocated(0, allocator).get();
+        check_tensor("input", "tiles", _input, _session->GetInputTypeInfo(0), _cells);
+        check_tensor("output", "corrections", _output, _session->GetOutputTypeInfo(0), _cells);
     }
-    return largest;
-}
+
+    /// The model's corrections for @p decoded (RGB8 in row order) into @p corrections (RGB in row
+    /// order, in 0..1), refusing a correction that is not finite.
+    void run (std::span<const std::uint8_t> decoded, std::span<float> corrections)
+    {
+        const Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+        const std::array<std::int64_t, 4> shape {1, CONTRACT_CHANNELS, _cells, _cells};
+        const char* inputs[] = {_input.c_str()};
+        const char* outputs[] = {_output.c_str()};
+        std::vector<Ort::Float16_t> input = input_of(decoded, _length);
+        Ort::Value tensor = Ort::Value::CreateTensor<Ort::Float16_t>(memory, input.data(), input.size(), shape.data(), shape.size());
+        std::vector<Ort::Value> ran;
+        try {
+            ran = _session->Run(Ort::RunOptions {nullptr}, inputs, &tensor, 1, outputs, 1);
+        } catch (const Ort::Exception& e) {
+            refuse(std::string("it does not run on a ") + std::to_string(_length) + "-pixel tile: " + e.what());
+        }
+        if (ran.front().GetTensorTypeAndShapeInfo().GetShape() != std::vector<std::int64_t>(shape.begin(), shape.end()))
+            refuse("its corrections for a tile of " + std::to_string(_cells) + " x " + std::to_string(_cells) + " cells are not [1, 48, " +
+                   std::to_string(_cells) + ", " + std::to_string(_cells) + "]");
+        const Ort::Float16_t* values = ran.front().GetTensorData<Ort::Float16_t>();
+        for (std::size_t at = 0; at < Model::tile_bytes(_length); ++at) {
+            corrections[at] = Iris::File::half_to_float(values[contract_index(at, _length)].val);
+            if (!std::isfinite(corrections[at])) refuse("a correction it gives is not finite");
+        }
+    }
+
+private:
+    std::uint32_t                _length;
+    std::int64_t                 _cells;
+    std::optional<Ort::Session>  _session;
+    std::string                  _input, _output;
+};
 } // namespace
 
 ModelValidation validate_model (const TrainedModel& model, std::span<const ModelSample> samples, std::uint32_t tile_length)
 {
-    if (model.onnx.empty()) refuse("it has no bytes");
-    if (tile_length == 0 || tile_length % CELL_SIDE != 0) refuse("a tile length of " + std::to_string(tile_length) + ", which 4 x 4 cells do not divide");
-    const auto cells = static_cast<std::int64_t>(Model::cells_across(tile_length));
-    std::optional<Ort::Session> session;
-    try {
-        Ort::SessionOptions options;
-        options.SetIntraOpNumThreads(1);
-        session.emplace(environment(), model.onnx.data(), model.onnx.size(), options);
-    } catch (const Ort::Exception& e) {
-        refuse(std::string("it does not load: ") + e.what());
-    }
-    Ort::AllocatorWithDefaultOptions allocator;
-    if (session->GetInputCount() != 1 || session->GetOutputCount() != 1)
-        refuse("it has " + std::to_string(session->GetInputCount()) + " inputs and " + std::to_string(session->GetOutputCount()) +
-               " outputs; the contract's are one each");
-    const std::string input_name = session->GetInputNameAllocated(0, allocator).get();
-    const std::string output_name = session->GetOutputNameAllocated(0, allocator).get();
-    check_tensor("input", "tiles", input_name, session->GetInputTypeInfo(0), cells);
-    check_tensor("output", "corrections", output_name, session->GetOutputTypeInfo(0), cells);
-
+    OrtModel ort(model.onnx, tile_length);
     ModelValidation found;
-    const Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-    const std::array<std::int64_t, 4> shape {1, CONTRACT_CHANNELS, cells, cells};
-    const char* inputs[] = {input_name.c_str()};
-    const char* outputs[] = {output_name.c_str()};
-    std::vector<float> own(Model::tile_bytes(tile_length));
+    std::vector<float> ran(Model::tile_bytes(tile_length)), own(ran.size());
     for (std::size_t at = 0; at < std::min(samples.size(), SAMPLES_RUN); ++at) {
-        std::vector<Ort::Float16_t> input = input_of(samples[at].decoded, tile_length);
-        Ort::Value tensor = Ort::Value::CreateTensor<Ort::Float16_t>(memory, input.data(), input.size(), shape.data(), shape.size());
-        std::vector<Ort::Value> ran;
-        try {
-            ran = session->Run(Ort::RunOptions {nullptr}, inputs, &tensor, 1, outputs, 1);
-        } catch (const Ort::Exception& e) {
-            refuse(std::string("it does not run on a ") + std::to_string(tile_length) + "-pixel tile: " + e.what());
-        }
-        const auto shape_out = ran.front().GetTensorTypeAndShapeInfo().GetShape();
-        if (shape_out != std::vector<std::int64_t>(shape.begin(), shape.end()))
-            refuse("its corrections for a tile of " + std::to_string(cells) + " x " + std::to_string(cells) + " cells are not [1, 48, " +
-                   std::to_string(cells) + ", " + std::to_string(cells) + "]");
+        ort.run(samples[at].decoded, ran);
         if (model.correct) {
             const Result inferred = model.correct(samples[at].decoded, tile_length, own);
             if (inferred.failed()) refuse("its own inference failed: " + inferred.message);
+            for (std::size_t value = 0; value < ran.size(); ++value)
+                found.largest_difference = std::max(found.largest_difference, std::abs(ran[value] - own[value]));
         }
-        const std::span<const float> own_view = model.correct ? std::span<const float>(own) : std::span<const float>();
-        found.largest_difference = std::max(found.largest_difference,
-                                            largest_difference(ran.front().GetTensorData<Ort::Float16_t>(), own_view, tile_length));
         ++found.samples;
     }
     if (found.largest_difference > MODEL_AGREEMENT)
         refuse("its corrections differ from its own inference by up to " + std::to_string(found.largest_difference) + ", more than " +
                std::to_string(MODEL_AGREEMENT) + " (one 8-bit level)");
     return found;
+}
+
+void onnx_corrections (std::span<const std::uint8_t> onnx, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections)
+{
+    if (decoded.size() != Model::tile_bytes(tile_length) || corrections.size() != decoded.size())
+        refuse("a tile of " + std::to_string(decoded.size()) + " bytes into " + std::to_string(corrections.size()) + " corrections; " +
+               std::to_string(Model::tile_bytes(tile_length)) + " each");
+    OrtModel ort(onnx, tile_length);
+    ort.run(decoded, corrections);
 }
 
 } // namespace IrisSlide

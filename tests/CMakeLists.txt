@@ -25,6 +25,8 @@ if (IRIS_BUILD_ENCODER)
     set(test_dependencies ${IrisSlideEncoderDependencies})
 endif()
 iris_slide_compile_settings(IrisSlideTests)
+# The model and codebook without contraction here too, as the encoder compiles them (D40).
+iris_slide_model_without_contraction()
 iris_slide_optimise_kernels()
 target_link_libraries(
     IrisSlideTests
@@ -133,7 +135,7 @@ if (IRIS_BUILD_ENCODER)
              COMMAND ${CMAKE_COMMAND} -DDEST=${IRIS_SLIDE_GOLDENS} -P ${PROJECT_SOURCE_DIR}/scripts/fetch_decode_goldens.cmake)
     set_tests_properties(decode_goldens_fetch PROPERTIES FIXTURES_SETUP decode_goldens)
     # One test per check, so a parallel ctest runs them side by side.
-    foreach(check source_single source_z5 jpeg_s2 av1_s2 z5_s2 jpeg_s4 av1_s4 z5_s4 av1_tiles z5_tiles cipher)
+    foreach(check source_single source_z5 jpeg_s2 av1_s2 z5_s2 jpeg_s4 av1_s4 z5_s4 av1_tiles z5_tiles cipher cipher_trip_av1 cipher_trip_jpeg cipher_trip_uint8)
         add_test(NAME decode_golden_${check} COMMAND IrisSlideTests "[golden_${check}]")
         set_tests_properties(decode_golden_${check} PROPERTIES FIXTURES_REQUIRED decode_goldens LABELS Testing_05)
     endforeach()

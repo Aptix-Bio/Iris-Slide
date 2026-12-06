@@ -352,6 +352,20 @@ double requantized(double sum, double x_scale, double w_scale, double y_scale, d
     return std::clamp(std::nearbyint(sum * x_scale * w_scale / y_scale), low, high);
 }
 
+/// Hidden unit @p j's int32 sum at cell (@p row, @p column) of the quantized graph: its bias and
+/// every tap of the 3 x 3 kernel over the cells' uint8 values, zero beyond the tile.
+double quantized_first_sum(const N::QuantizedGraph& g, std::span<const std::uint8_t> decoded, std::uint32_t length, std::int64_t across,
+                           std::uint32_t j, std::int64_t row, std::int64_t column)
+{
+    double sum = g.first_bias[j];
+    for (std::uint32_t channel = 0; channel < N::OUTPUTS; ++channel)
+        for (std::int64_t a = 0; a < N::CONV_SIDE; ++a)
+            for (std::int64_t b = 0; b < N::CONV_SIDE; ++b)
+                sum += g.first[((std::size_t{j} * N::OUTPUTS + channel) * N::CONV_SIDE + static_cast<std::size_t>(a)) * N::CONV_SIDE + static_cast<std::size_t>(b)] *
+                       std::nearbyint(N::EIGHT_BIT * cell_input(decoded, length, across, channel, row + a - CONV_REACH, column + b - CONV_REACH));
+    return sum;
+}
+
 /// The quantized graph's corrections on @p decoded, as ONNX defines QuantizeLinear of the binary16
 /// tiles (each recovered as its uint8 value), QLinearConv over the 3 x 3 graph (every tap, the ones
 /// outside the patch included) and DequantizeLinear to binary16, cells row-major, a cell's 48 outputs
@@ -365,19 +379,14 @@ std::vector<double> quantized_graph_outputs(const N::QuantizedGraph& g, std::spa
         const std::int64_t row = cell / across, column = cell % across;
         std::array<double, N::HIDDEN> hidden {};
         for (std::uint32_t j = 0; j < N::HIDDEN; ++j) {
-            double sum = g.first_bias[j];
-            for (std::uint32_t channel = 0; channel < N::OUTPUTS; ++channel)
-                for (std::int64_t a = 0; a < N::CONV_SIDE; ++a)
-                    for (std::int64_t b = 0; b < N::CONV_SIDE; ++b)
-                        sum += g.first[((std::size_t{j} * N::OUTPUTS + channel) * N::CONV_SIDE + static_cast<std::size_t>(a)) * N::CONV_SIDE + static_cast<std::size_t>(b)] *
-                               std::nearbyint(N::EIGHT_BIT * cell_input(decoded, length, across, channel, row + a - CONV_REACH, column + b - CONV_REACH));
-            hidden[j] = requantized(sum, x_scale, std::ldexp(1.0, g.first_exponent[j]), hidden_scale, 0.0, 255.0);
+            const double sum = quantized_first_sum(g, decoded, length, across, j, row, column);
+            hidden[j] = requantized(sum, x_scale, std::ldexp(1.0, g.first_exponent[j]), hidden_scale, 0.0, N::HIDDEN_LEVEL_MAX);
         }
         for (std::uint32_t k = 0; k < N::OUTPUTS; ++k) {
             double sum = g.second_bias[k];
             for (std::uint32_t j = 0; j < N::HIDDEN; ++j) sum += g.second[std::size_t{k} * N::HIDDEN + j] * hidden[j];
             // DequantizeLinear at the graph's binary16 scale, its output binary16 (IFE's contract).
-            const double level = requantized(sum, hidden_scale, std::ldexp(1.0, g.second_exponent[k]), output_scale, -128.0, 127.0);
+            const double level = requantized(sum, hidden_scale, std::ldexp(1.0, g.second_exponent[k]), output_scale, N::OUTPUT_LEVEL_MIN, N::OUTPUT_LEVEL_MAX);
             out[static_cast<std::size_t>(cell) * N::OUTPUTS + k] =
                 Iris::File::half_to_float(Iris::File::float_to_half(static_cast<float>(level * double{N::dequantization_scale(g)})));
         }
@@ -415,18 +424,18 @@ TEST_CASE("The quantized graph keeps D41's profile: int8 weights, every shift 0 
     for (std::uint32_t j = 0; j < N::HIDDEN; ++j) {
         INFO("hidden unit " << j);
         CHECK(N::hidden_shift(g, j) >= 0);
-        CHECK(N::hidden_shift(g, j) <= 31);
+        CHECK(N::hidden_shift(g, j) <= N::MAX_SHIFT);
         std::int64_t bound = std::abs(std::int64_t{g.first_bias[j]});
         for (std::size_t at = 0; at < std::size_t{N::OUTPUTS} * N::CONV_SIDE * N::CONV_SIDE; ++at) {
             const std::int8_t w = g.first[std::size_t{j} * N::OUTPUTS * N::CONV_SIDE * N::CONV_SIDE + at];
-            CHECK(w >= -127);
-            bound += std::abs(std::int64_t{w}) * 255;
+            CHECK(w >= -N::INT8_LEVEL);
+            bound += std::abs(std::int64_t{w}) * N::HIDDEN_LEVEL_MAX;
         }
         CHECK(bound < N::SUM_BOUND);
     }
     for (std::uint32_t k = 0; k < N::OUTPUTS; ++k) {
         CHECK(N::output_shift(g, k) >= 0);
-        CHECK(N::output_shift(g, k) <= 31);
+        CHECK(N::output_shift(g, k) <= N::MAX_SHIFT);
     }
     // The folded graph's 3 x 3 kernel reads only each cell's 8 x 8 patch: its other taps stay zero.
     const N::ConvGraph folded = N::fold(quantized_on(tiles).trained.weights);
@@ -489,13 +498,12 @@ TEST_CASE("The quantized model is written as ONNX inside the contract's binary16
                                         "hidden.zero", "quantized.scale", "corrections.scale", "second.bias", "kernel_shape", "pads"})
         CHECK(text.find(name) != std::string::npos);
     CHECK(text.find("Relu") == std::string::npos);   // the hidden layer's uint8 clamp is its ReLU
-    // The int8 weights, the int32 biases and the float32 scales, and little more.
-    const std::size_t values = std::size_t{N::HIDDEN} * N::OUTPUTS * 9 + std::size_t{N::OUTPUTS} * N::HIDDEN + (N::HIDDEN + N::OUTPUTS) * 8;
+    // The int8 weights, each output's int32 bias and float32 scale, and the graph's nodes, names and
+    // scalar initializers around them, which take under GRAPH_FRAMING bytes.
+    constexpr std::size_t WEIGHT_TAPS = std::size_t{N::CONV_SIDE} * N::CONV_SIDE, OUTPUT_WORDS = 2 * sizeof(std::int32_t), GRAPH_FRAMING = 1536;
+    const std::size_t values = std::size_t{N::HIDDEN} * N::OUTPUTS * WEIGHT_TAPS + std::size_t{N::OUTPUTS} * N::HIDDEN + (N::HIDDEN + N::OUTPUTS) * OUTPUT_WORDS;
     CHECK(model.size() > values);
-    CHECK(model.size() < values + 1536);
-    if (const char* out = std::getenv("IRIS_SLIDE_QUANTIZED_ONNX_OUT")) {   // NOLINT(concurrency-mt-unsafe): read before any thread
-        std::ofstream(out, std::ios::binary).write(reinterpret_cast<const char*>(model.data()), static_cast<std::streamsize>(model.size()));
-    }
+    CHECK(model.size() < values + GRAPH_FRAMING);
 }
 
 // Opt-in (hidden): the C++ trainer on a real slide's training window against a reference PyTorch

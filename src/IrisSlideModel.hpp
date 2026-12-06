@@ -204,6 +204,16 @@ struct QuantizedGraph {
 /// Runtime 1.32.0 refused uint8 in and int8 out, 2026-12-06). The values are int8's either way.
 constexpr std::uint8_t OUTPUT_ZERO_POINT = 128;
 
+/// int8's levels a weight takes, -INT8_LEVEL to INT8_LEVEL, symmetric so zero is a level.
+constexpr std::int32_t INT8_LEVEL = 127;
+/// The hidden layer's uint8 levels, 0 to HIDDEN_LEVEL_MAX: its clamp at 0 is the ReLU.
+constexpr std::int32_t HIDDEN_LEVEL_MAX = 255;
+/// The output's levels, OUTPUT_LEVEL_MIN to OUTPUT_LEVEL_MAX, int8's range.
+constexpr std::int32_t OUTPUT_LEVEL_MIN = -128;
+constexpr std::int32_t OUTPUT_LEVEL_MAX = 127;
+/// The largest requantization shift D41 allows, 2^0 to 2^-31.
+constexpr std::int32_t MAX_SHIFT = 31;
+
 /// The int32 sums D41 allows: below 2^24, so a runtime that converts a sum to float32 loses nothing.
 constexpr std::int64_t SUM_BOUND = std::int64_t{1} << 24;
 /// The input's scale, 1/255 in float32: a uint8 value u stands for u / 255.
