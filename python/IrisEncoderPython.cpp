@@ -65,9 +65,7 @@ EncoderHandle create (const std::string& source, const std::string& destination,
     else if (model == "none") cipher.model = IrisSlide::EncoderModel::MODEL_NONE;
     else throw std::invalid_argument("model \"" + model + "\" is not 'reference' or 'none'");
     // RTM Encode_20: the reference model's precision, 'fp16' (the default) or 'uint8' (D41).
-    if (precision == "fp16") cipher.precision = IrisSlide::ModelPrecision::MODEL_FP16;
-    else if (precision == "uint8") cipher.precision = IrisSlide::ModelPrecision::MODEL_UINT8;
-    else throw std::invalid_argument("precision \"" + precision + "\" is not 'fp16' or 'uint8'");
+    cipher.precision = IrisSlide::precision_of(precision);
     cipher.codebook_entries = IrisSlide::narrowed<std::uint32_t>(codebook_entries, "codebook entries");
     cipher.codebook_lambda  = static_cast<float>(codebook_lambda);
     cipher.samples          = IrisSlide::narrowed<std::uint32_t>(samples, "samples");
@@ -127,7 +125,7 @@ PYBIND11_MODULE(encoder, m)
           // embedded; refused by the core in a build configured without IRIS_SLIDE_ONNX_RUNTIME.
           py::arg("validate") = CIPHER_DEFAULTS.validate,
           // RTM Encode_20: appended likewise. The reference model's precision, 'fp16' or 'uint8' (D41).
-          py::arg("precision") = std::string("fp16"));
+          py::arg("precision") = std::string(IrisSlide::PRECISION_NAMES.front().name));
     m.def("dispatch_encoder", [](const EncoderHandle& e) { raise_if_failed(IrisSlide::dispatch_encoder(e.encoder)); },
           "Starts the encode and returns; raises when the encoder was already dispatched", py::arg("encoder"));
     m.def("encoder_progress", [](const EncoderHandle& e) {

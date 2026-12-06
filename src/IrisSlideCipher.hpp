@@ -9,7 +9,7 @@
 // call refuses naming the field and its value. In a build with ONNX Runtime (IRIS_SLIDE_ONNX_RUNTIME)
 // each entry's model is also loaded into a session when the slide opens, shared by the layers the
 // entry serves, and read_tile corrects each tile with it and its cells' codebook entries
-// (correct_tile; GpuInference_37, amended 2026-12-06); a model ONNX Runtime refuses leaves its layers
+// (correct_tile; ReadTileCorrected_37.3, amended 2026-12-06); a model ONNX Runtime refuses leaves its layers
 // read as decoded.
 #ifndef IrisSlideCipher_hpp
 #define IrisSlideCipher_hpp

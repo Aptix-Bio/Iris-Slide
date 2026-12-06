@@ -7,7 +7,7 @@
  * A model under MODEL_CONTRACT_RGB_CORRECTIONS (binary16 `tiles` in, binary16 `corrections` out,
  * [N, 48, H, W]) loaded once into an ONNX Runtime session and run one tile at a time. ONNX Runtime
  * chooses the device a read runs on, by its own selection policy over the execution providers this
- * build of it has, the CPU among them (GpuInference_37, amended 2026-12-06): Iris-Slide carries no
+ * build of it has, the CPU among them (ReadTileCorrected_37.3, amended 2026-12-06): Iris-Slide carries no
  * provider code of its own. Compiled only into a build with ONNX Runtime (IRIS_SLIDE_ONNX_RUNTIME).
  *
  * The Iris Slide Encoder is licensed under the MIT software license.

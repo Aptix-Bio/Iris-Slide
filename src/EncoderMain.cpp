@@ -94,13 +94,6 @@ IrisSlide::EncoderModel model_of (std::string_view name)
     if (name == "none") return IrisSlide::EncoderModel::MODEL_NONE;
     throw std::invalid_argument("model \"" + std::string(name) + "\" is not reference or none");
 }
-/// The reference model's precision named on the command line (RTM Encode_20, D41).
-IrisSlide::ModelPrecision precision_of (std::string_view name)
-{
-    if (name == "fp16") return IrisSlide::ModelPrecision::MODEL_FP16;
-    if (name == "uint8") return IrisSlide::ModelPrecision::MODEL_UINT8;
-    throw std::invalid_argument("precision \"" + std::string(name) + "\" is not fp16 or uint8");
-}
 /// An I2S version, MAJOR.MINOR, each 0 to 255, packed as the file stores it: major << 8 | minor
 /// (RTM Identity_07).
 std::uint16_t i2s_version_of (std::string_view text)
@@ -165,7 +158,7 @@ Request request_of (int argc, char const* argv[])
         else if (flag == "-c" || flag == "--concurrency")
             desc.concurrency = IrisSlide::narrowed<std::uint32_t>(number_of(flag, value), "concurrency");
         else if (flag == "--model") cipher.model = model_of(value);   // RTM Encode_22
-        else if (flag == "--precision") cipher.precision = precision_of(value);   // RTM Encode_20
+        else if (flag == "--precision") cipher.precision = IrisSlide::precision_of(value);   // RTM Encode_20
         else if (flag == "--codebook")
             cipher.codebook_entries = IrisSlide::narrowed<std::uint32_t>(number_of(flag, value), "codebook entries");
         else if (flag == "--lambda") cipher.codebook_lambda = lambda_of(value);

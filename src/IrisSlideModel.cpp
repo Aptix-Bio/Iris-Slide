@@ -453,8 +453,6 @@ std::int32_t exponent_holding (double value) noexcept
     return std::ldexp(1.0, e) < value ? e + 1 : e;
 }
 
-/// The largest hidden value and the largest correction's magnitude @p graph gives on @p calibration,
-/// in float in a fixed order, for quantize() to scale its layers by.
 /// One cell's largest hidden value and largest correction's magnitude in @p graph, the cell's patch
 /// @p levels, folded into @p largest_hidden and @p largest_output.
 void cell_ranges (const ConvGraph& graph, const Patch& levels, double& largest_hidden, double& largest_output) noexcept
@@ -473,6 +471,9 @@ void cell_ranges (const ConvGraph& graph, const Patch& levels, double& largest_h
     }
 }
 
+// RTM Encode_20
+/// The largest hidden value and the largest correction's magnitude @p graph gives on @p calibration,
+/// in float in a fixed order, for quantize() to scale its layers by.
 std::pair<double, double> calibrated_ranges (const ConvGraph& graph, std::span<const std::span<const std::uint8_t>> calibration,
                                              std::uint32_t tile_length)
 {
@@ -871,7 +872,7 @@ std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph)
                                 raw_initializer("second.weight.zero", output_dims, ONNX_INT8, zero),
                                 raw_initializer("quantized.scale", scalar, ONNX_FLOAT, words_of<float>(output_scale)),
                                 raw_initializer("quantized.zero", scalar, ONNX_UINT8, output_zero),
-                                initializer("corrections.scale", scalar, dequantization),   // binary16, so the output is
+                                initializer("corrections.scale", scalar, dequantization),   // binary16, so the output is binary16 as the contract's tensors are
                                 raw_initializer("second.bias", output_dims, ONNX_INT32, words_of<std::int32_t>(graph.second_bias))})
         body.message(onnx_field::graph::INITIALIZER, tensor);
     body.message(onnx_field::graph::INPUT, value_info("tiles"));

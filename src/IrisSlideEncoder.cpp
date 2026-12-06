@@ -1192,7 +1192,7 @@ void Encoder_t::write_log () const
         lines.emplace_back("training_seconds", decimals(_training_seconds, SECONDS_DIGITS));
         // The reference model's precision (D41); a caller's model brings its own, which the log does not know.
         if (_cipher.model == EncoderModel::MODEL_REFERENCE)
-            lines.emplace_back("model_precision", _cipher.precision == ModelPrecision::MODEL_UINT8 ? "uint8" : "fp16");
+            lines.emplace_back("model_precision", std::string(precision_name(_cipher.precision)));
         lines.emplace_back("held_out_decoded_psnr_db", decimals(Fidelity::psnr(_held_decoded), DB_DIGITS));
         lines.emplace_back("held_out_network_psnr_db", decimals(Fidelity::psnr(_held_model), DB_DIGITS));
     }

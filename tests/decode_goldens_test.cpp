@@ -59,9 +59,9 @@
 #include "IrisSlideTiles.hpp"
 #include "dav1d_support.hpp"
 #include "decode_goldens_pins.hpp"
+#include "encoder_log.hpp"
 #include "encoder_test_support.hpp"
 #include "sha256.hpp"
-#include <IrisMemory.hpp>
 
 namespace {
 constexpr std::size_t SIDE = IrisSlide::RECUT_TILE;
@@ -526,7 +526,7 @@ TEST_CASE("The cipher goldens carry their model, codebook, I2S pairs and test pa
 // model as the cipher goldens were made; the encoder's own scores (its log) are held to the cipher
 // goldens' pins (fp16); and each finest tile is read back through read_tile as a caller reads it,
 // asking for nothing but the tile, and scored against the source: with ONNX Runtime in the build,
-// read_tile applies the slide's model and codebook itself (GpuInference_37), which must give the
+// read_tile applies the slide's model and codebook itself (ReadTileCorrected_37.3), which must give the
 // encoder's final score; without it, the tile as decoded, the encoder's decoded score.
 namespace {
 /// The least the model must lift the goldens' tiles above their decode, in dB: the cipher goldens'
@@ -536,23 +536,16 @@ constexpr double MIN_ROUND_TRIP_GAIN_DB = 1.0;
 /// fp16 graph within 0.022 of an 8-bit level of the encoder's inference, and the quantized graph
 /// equal to it.
 constexpr double ROUND_TRIP_TOLERANCE_DB = 0.01;
+/// The log's precision: its scores are written to four decimals, so a read equal to the logged
+/// tiles lies within this of the logged score.
+constexpr double LOG_PRECISION_DB = 0.0001;
 /// The log's score keys, in the order a DECODE_GOLDEN_CIPHER_SCORES row holds their values.
 constexpr std::array<std::string_view, 4> SCORE_KEYS {"final_psnr_db", "final_ssim", "network_psnr_db", "decoded_psnr_db"};
 
-/// The value of @p key in the encoder's log at @p path, empty when it has none.
+/// The value of @p key in the encoder's log at @p path.
 std::string log_value(const std::filesystem::path& path, std::string_view key)
 {
-    Iris::Memory memory;
-    REQUIRE(Iris::create_memory({.capacity = std::filesystem::file_size(path), .filepath = path, .read_only = true}, memory).succeeded());
-    const std::string_view text(reinterpret_cast<const char*>(memory.base()), std::filesystem::file_size(path));
-    const std::string prefix = std::string(key) + " = ";
-    for (std::size_t at = 0; at < text.size();) {
-        const std::size_t end = std::min(text.find('\n', at), text.size());
-        const std::string_view line = text.substr(at, end - at);
-        if (line.starts_with(prefix)) return std::string(line.substr(prefix.size()));
-        at = end + 1;
-    }
-    return {};
+    return encoder_test::value_of(encoder_test::read_log(path), key);
 }
 
 /// The PSNR of @p squared_error summed over @p values 8-bit values.
@@ -644,14 +637,14 @@ void check_round_trip(const RoundTrip& trip, std::string_view golden)
             rest = bar == std::string_view::npos ? std::string_view() : rest.substr(bar + 1);
         }
     }
-    CHECK(std::abs(trip.decoded_psnr - logged_decoded) < 0.0001);   // DECODED asked for: the log's four decimals
+    CHECK(std::abs(trip.decoded_psnr - logged_decoded) < LOG_PRECISION_DB);   // DECODED asked for: the log's four decimals
     CHECK(trip.formats_agree);
 #if IRIS_SLIDE_ONNX_RUNTIME
     CHECK(trip.returned == IrisSlide::TileCorrection::CIPHER);
     CHECK(std::abs(trip.read_psnr - logged_final) < ROUND_TRIP_TOLERANCE_DB);
 #else
     CHECK(trip.returned == IrisSlide::TileCorrection::DECODED);
-    CHECK(std::abs(trip.read_psnr - logged_decoded) < 0.0001);
+    CHECK(std::abs(trip.read_psnr - logged_decoded) < LOG_PRECISION_DB);
 #endif
 }
 } // namespace

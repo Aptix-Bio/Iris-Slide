@@ -209,6 +209,7 @@ TileCorrection read_correction (const Slide_t& slide, const TileReadDesc& desc) 
     return desc.correction == TileCorrection::CIPHER && has_model ? TileCorrection::CIPHER : TileCorrection::DECODED;
 }
 
+// RTM Api_04, Api_08
 void correct_tile (const Slide_t& slide, const TileReadDesc& desc, const TileReadInfo& info, Buffer& pixels)
 {
 #if IRIS_SLIDE_ONNX_RUNTIME

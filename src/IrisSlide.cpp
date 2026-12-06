@@ -152,7 +152,7 @@ static Result tile_boundary(const TileReadDesc& desc, Read&& read) noexcept
     }
 }
 /// What a read of @p desc writes: the slide's info, and the form it returns, the corrected tile where
-/// the slide's cipher applies to an encoded tile (RTM Api_08; GpuInference_37).
+/// the slide's cipher applies to an encoded tile (RTM Api_08; ReadTileCorrected_37.3).
 static TileReadInfo read_info(const Slide_t& slide, const TileReadDesc& desc)
 {
     TileReadInfo info = slide.tile_read_info(desc);

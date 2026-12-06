@@ -13,7 +13,6 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <limits>
 #include <memory>
 #include <span>
@@ -31,6 +30,7 @@
 #include "IrisSlideTiles.hpp"
 #include "IFE_Parser.hpp"
 #include "IFE_Primitives.hpp"
+#include "encoder_log.hpp"
 #include "encoder_test_support.hpp"
 
 using Catch::Matchers::ContainsSubstring;
@@ -354,33 +354,12 @@ TEST_CASE("A slide encoded with its cipher is written once: FILE_REVISION 0, the
 }
 
 namespace {
-using LogLines = std::vector<std::pair<std::string, std::string>>;
-/// The `key = value` lines of an encode's log, in order.
+using encoder_test::LogLines;
+using encoder_test::read_log;
+using encoder_test::value_of;
 /// The least the reference model must lift the tissue source's tiles above their decode, in dB,
 /// against the lossless source, so an encode whose model corrects nothing fails the log's check.
 constexpr double MIN_MODEL_GAIN_DB = 0.25;
-
-LogLines read_log(const std::filesystem::path& path)
-{
-    std::ifstream file(path);
-    INFO(path.string());
-    REQUIRE(file.is_open());
-    LogLines lines;
-    for (std::string line; std::getline(file, line);) {
-        const auto equals = line.find(" = ");
-        INFO(line);
-        REQUIRE(equals != std::string::npos);
-        lines.emplace_back(line.substr(0, equals), line.substr(equals + 3));
-    }
-    return lines;
-}
-std::string value_of(const LogLines& lines, const std::string& key)
-{
-    const auto line = std::ranges::find(lines, key, &LogLines::value_type::first);
-    INFO(key);
-    REQUIRE(line != lines.end());
-    return line->second;
-}
 /// The log's scores: the lines that do not depend on time.
 LogLines scores_of(const LogLines& lines)
 {

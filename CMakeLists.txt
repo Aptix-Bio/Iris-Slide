@@ -14,7 +14,7 @@ option(IRIS_BUILD_ENCODER "Build the IrisSlide Encoder executable" ON)
 option(IRIS_BUILD_PYTHON "Build IrisSlide Python modules" OFF)
 option(IRIS_SYSTEM_DEPENDENCIES "Find the third-party libraries installed on the system instead of through vcpkg" OFF)
 option(IRIS_SLIDE_BUILD_TESTS "Build the Catch2 tests in tests/ (vcpkg.json's tests feature)" OFF)
-# RTM Api_08, Encode_24 (GpuInference_37, ModelValidation_32.12): ONNX Runtime runs a slide's model:
+# RTM Api_08, Encode_24 (ReadTileCorrected_37.3, ModelValidation_32.12): ONNX Runtime runs a slide's model:
 # read_tile corrects each tile with the slide's cipher by default, and the encoder checks a trained
 # model before it embeds it when a caller asks (EncoderCipher::validate). On by default where
 # Iris-Slide is the project built (decided 2026-12-06), so the open Iris-Slide applies a slide's cipher
@@ -372,7 +372,7 @@ if (${PROJECT_IS_TOP_LEVEL} AND (IRIS_BUILD_SHARED OR IRIS_BUILD_STATIC))
     )
 endif(${PROJECT_IS_TOP_LEVEL} AND (IRIS_BUILD_SHARED OR IRIS_BUILD_STATIC))
 
-# RTM Api_08, Build_03 (GpuInference_37): ONNX Runtime is a shared library, so an install carries it
+# RTM Api_08, Build_03 (ReadTileCorrected_37.3): ONNX Runtime is a shared library, so an install carries it
 # beside what loads it, with Microsoft's license and third-party notices (the port's copyright file),
 # and each binary looks for it there: the library beside itself, the tools in ../lib. Windows
 # finds a DLL in the directory of the executable, so the tools' bin/ holds it there.
@@ -442,7 +442,7 @@ if(IRIS_BUILD_PYTHON)
         TARGETS IrisSlidePython
         DESTINATION ${IRIS_INSTALL_PYTHON_LIBDIR}/Iris
     )
-    # RTM Api_08 (GpuInference_37): the package carries ONNX Runtime beside its modules, found
+    # RTM Api_08 (ReadTileCorrected_37.3): the package carries ONNX Runtime beside its modules, found
     # through their rpath (Iris/Encoder's one level up); Windows loads a module's DLLs from its own
     # directory, so the encoder's directory holds a copy there. A wheel's repair step (auditwheel,
     # delocate) finds it through the same rpath.
@@ -486,6 +486,7 @@ if(IRIS_BUILD_PYTHON)
                     RUNTIME DESTINATION ${IRIS_INSTALL_PYTHON_LIBDIR}/Iris/Encoder)
             endif()
         endif()
+        # RTM Bindings_02
         # EncoderStubs_25.2 (toward RTM Bindings_02, which also needs mypy --strict over the stubs):
         # python/Iris/Encoder/encoder.pyi is generated from the installed module, so it states what
         # the binding declares; this target overwrites any edit to it (cmake --install, then

@@ -180,11 +180,12 @@ ConvGraph fold (const Weights& weights) noexcept;
 std::vector<std::uint8_t> onnx_model (const ConvGraph& graph);
 
 // MARK: - Integer inference (D41)
+// RTM Encode_20
 
 /// The folded graph quantized to D41's integer profile, inside MODEL_CONTRACT_RGB_CORRECTIONS's
 /// binary16 tensors: QuantizeLinear of the tiles to their uint8 values at scale 1/255, QLinearConv,
 /// ReLU as the uint8 hidden layer's clamp, QLinearConv to the output's levels -128 to 127 (uint8 at
-/// OUTPUT_ZERO_POINT), DequantizeLinear to the binary16 corrections. Every zero point is 0 and every scale a power of two times the one before it, named
+/// OUTPUT_ZERO_POINT), DequantizeLinear to the binary16 corrections. Every zero point but the output's is 0, and every scale a power of two times the one before it, named
 /// here by its exponent: a weight's scale is 2^exponent, the hidden layer's 1/255 x 2^hidden_exponent
 /// and the output's 1/255 x 2^output_exponent, so each layer requantizes its int32 sum by a rounding
 /// shift, hidden_shift() and output_shift(), and every sum stays below SUM_BOUND.

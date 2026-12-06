@@ -53,7 +53,7 @@ class TileReadTest(unittest.TestCase):
 
     # RTM Api_08
     def test_a_cipher_golden_reads_corrected_by_default_and_decoded_when_asked(self) -> None:
-        # GpuInference_37 (amended 2026-12-06): read_tile applies the slide's cipher through ONNX Runtime
+        # ReadTileCorrected_37.3 (amended 2026-12-06): read_tile applies the slide's cipher through ONNX Runtime
         # by default, and says so; DECODED returns the tile as its codec decodes it.
         slide = self.open("cipher/grid_8x8.av1.cpu.iris")
         corrected, info = slide.read_tile(TOP_LAYER, 0)

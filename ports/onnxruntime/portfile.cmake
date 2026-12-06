@@ -1,4 +1,4 @@
-# ModelValidation_32.12, GpuInference_37 (RTM Api_08, Encode_24): ONNX Runtime from Microsoft's NuGet
+# ModelValidation_32.12, ReadTileCorrected_37.3 (RTM Api_08, Encode_24): ONNX Runtime from Microsoft's NuGet
 # package, which runs a slide's model for read_tile's cipher and the encoder's check of a trained
 # model (IRIS_SLIDE_ONNX_RUNTIME). The package holds every platform's
 # shared library and one set of headers; its SHA-512 equals the packageHash NuGet's catalog

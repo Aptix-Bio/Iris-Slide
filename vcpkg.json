@@ -50,7 +50,7 @@
       ]
     },
     "onnxruntime": {
-      "description": "ONNX Runtime's prebuilt library (ports/onnxruntime), on by default where Iris-Slide is the project built (IRIS_SLIDE_ONNX_RUNTIME): read_tile corrects each tile with a slide's cipher through it, and the encoder checks a trained model with it when asked (ModelValidation_32.12, GpuInference_37)",
+      "description": "ONNX Runtime's prebuilt library (ports/onnxruntime), on by default where Iris-Slide is the project built (IRIS_SLIDE_ONNX_RUNTIME): read_tile corrects each tile with a slide's cipher through it, and the encoder checks a trained model with it when asked (ModelValidation_32.12, ReadTileCorrected_37.3)",
       "dependencies": [
         {
           "name": "onnxruntime",
