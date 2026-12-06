@@ -30,7 +30,7 @@ Both live in the slide's **CIPHER** block, defined by the [Iris File Extension 1
 
 Compression discards detail. Some of the loss leaves a trace in the decoded tile: blocking along the edges of the codec's blocks, ringing beside sharp edges, colours pulled toward their neighbours. The **model** is trained on the slide's own tiles to recognise these traces and undo them. It needs nothing stored for each tile: it looks at the decoded tile and predicts a correction for every value.
 
-Other detail leaves no trace, typically the finest, high-frequency texture. Nothing in the decoded tile says what was there, so no model can infer it. The encoder still has the original, so it measures what the model missed and stores it through the **codebook**, a vector-quantisation (VQ) codebook: a short list of correction patterns, each covering one 4 × 4 cell (16 pixels × 3 channels, 48 values). For every cell the encoder picks the pattern that best matches what the model missed, weighing each pattern's fit against the bits its number costs to store, and stores only that number, the cell's index. Most cells take entry 0, which adds nothing, so a tile's indices compress to a fraction of a bit per cell.
+Other detail leaves no trace, typically the finest, high-frequency texture. Nothing in the decoded tile says what was there, so no model can infer it. The encoder still has the original, so it measures what the model missed and stores it through the **codebook**, a vector-quantization (VQ) codebook: a short list of correction patterns, each covering one 4 × 4 cell (16 pixels × 3 channels, 48 values). For every cell the encoder picks the pattern that best matches what the model missed, weighing each pattern's fit against the bits its number costs to store, and stores only that number, the cell's index. Most cells take entry 0, which adds nothing, so a tile's indices compress to a fraction of a bit per cell.
 
 A viewer then computes, for every value of a tile:
 
@@ -48,7 +48,7 @@ A GPU viewer next encodes the shown tile into its GPU's block format (ASTC 4 × 
 
 ### Integer inference
 
-The slide's model is planned to run as integer inference. It is a standard ONNX graph of `QLinearConv`, `QuantizeLinear` and `DequantizeLinear` under a profile that makes its result exact on every platform: every weight scale is a power of two, so each layer requantises by a rounding shift, and every int32 sum stays below 2^24, so a runtime that converts it to float32 loses nothing. Any other runtime that draws a slide is accepted within one 8-bit level of the integer result (`MODEL_AGREEMENT`).
+The slide's model is planned to run as integer inference. It is a standard ONNX graph of `QLinearConv`, `QuantizeLinear` and `DequantizeLinear` under a profile that makes its result exact on every platform: every weight scale is a power of two, so each layer requantizes by a rounding shift, and every int32 sum stays below 2^24, so a runtime that converts it to float32 loses nothing. Any other runtime that draws a slide is accepted within one 8-bit level of the integer result (`MODEL_AGREEMENT`).
 
 **This is not yet built.** The graph the encoder writes today is the fp16 graph described under [The reference model](#the-reference-model).
 
@@ -218,7 +218,7 @@ Open marks are the tiles as decoded; filled marks add the slide's model without 
 
 ## The codebook
 
-The codebook is a vector-quantisation (VQ) codebook for what the model cannot infer from the decoded tile, typically fine, high-frequency texture (see [What the model and the codebook each correct](#what-the-model-and-the-codebook-each-correct)). It holds `codebook_entries` (16 by default) correction patterns, each covering one 4 × 4 cell with 48 values in 8-bit units, stored as fp16 at multiplier 1. **Entry 0 is all zeros**: a cell that takes it is left as the model corrected it.
+The codebook is a vector-quantization (VQ) codebook for what the model cannot infer from the decoded tile, typically fine, high-frequency texture (see [What the model and the codebook each correct](#what-the-model-and-the-codebook-each-correct)). It holds `codebook_entries` (16 by default) correction patterns, each covering one 4 × 4 cell with 48 values in 8-bit units, stored as fp16 at multiplier 1. **Entry 0 is all zeros**: a cell that takes it is left as the model corrected it.
 
 **How the encoder fits the patterns.** On the training tiles, the encoder takes what the model missed in each cell: the source less the model's corrected cell (clamped to 0..255), the cell's *residual*. It then groups cells with similar residuals. Entry 0 stays fixed at zero. The other entries start from k-means++ seeds (each next seed a cell drawn in proportion to its squared distance from the seeds so far), and 30 Lloyd iterations move each entry to the mean of the cells that choose it. The fit gives the same bits on every platform.
 

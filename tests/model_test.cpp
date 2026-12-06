@@ -219,7 +219,7 @@ TEST_CASE("The trained weights are the same bits for any thread count, and on ev
     CHECK(hash_of(one.weights) == 0xF83955F06215E4F5ULL);
 }
 
-TEST_CASE("The trained model is quantised as it ships: each weight column on the int8 levels of an fp16 scale, each bias fp16", "[Encode_20]")
+TEST_CASE("The trained model is quantized as it ships: each weight column on the int8 levels of an fp16 scale, each bias fp16", "[Encode_20]")
 {
     const Tiles tiles(2, 0);
     const N::TrainResult result = N::train({.train = tiles.train, .recipe = {.steps = 40, .batch = 256}, .threads = 4});
@@ -288,7 +288,7 @@ TEST_CASE("A fit's join waits on every share and answers the first that did not 
 
 TEST_CASE("fp16 rounding is to nearest, ties to even, and the same on every platform", "[Encode_20]")
 {
-    // The quantised weights round through IFE's float_to_half, so the pinned weights' hash holds on
+    // The quantized weights round through IFE's float_to_half, so the pinned weights' hash holds on
     // every platform only while it rounds as below: Iris-Slide pins the rounding it depends on.
     using Iris::File::float_to_half;
     using Iris::File::half_to_float;
@@ -321,6 +321,175 @@ TEST_CASE("The model is written as ONNX: IR 10, opset 21, Conv, Relu, Conv, fp16
     CHECK(model.size() > values * 2);
     CHECK(model.size() < values * 2 + 1024);
     if (const char* out = std::getenv("IRIS_SLIDE_MODEL_ONNX_OUT")) {   // NOLINT(concurrency-mt-unsafe): read before any thread
+        std::ofstream(out, std::ios::binary).write(reinterpret_cast<const char*>(model.data()), static_cast<std::streamsize>(model.size()));
+    }
+}
+
+// RTM Encode_20
+// D41: the folded graph quantized to the integer profile, its integer forward pass and its ONNX.
+namespace {
+
+/// A trained model's folded graph quantized on its training tiles, as the encoder quantizes it.
+struct Quantized {
+    N::TrainResult trained;
+    N::QuantizedGraph graph;
+};
+
+Quantized quantized_on(const Tiles& tiles, std::uint32_t length = TILE_SIDE)
+{
+    Quantized made {.trained = N::train({.train = tiles.train, .held_out = tiles.held_out, .tile_length = length, .recipe = short_recipe(), .threads = 4})};
+    std::vector<std::span<const std::uint8_t>> calibration;
+    for (const N::TrainingTile& tile : tiles.train) calibration.push_back(tile.decoded);
+    made.graph = N::quantize(N::fold(made.trained.weights), calibration, length);
+    return made;
+}
+
+/// ONNX's QLinearConv output for an int32 @p sum: sum x x_scale x w_scale / y_scale, rounded to the
+/// nearest, ties to even (the default rounding mode, which std::nearbyint uses), saturated to
+/// [@p low, @p high]; computed in real arithmetic from the scales, apart from the encoder's shifts.
+double requantized(double sum, double x_scale, double w_scale, double y_scale, double low, double high)
+{
+    return std::clamp(std::nearbyint(sum * x_scale * w_scale / y_scale), low, high);
+}
+
+/// The quantized graph's corrections on @p decoded, as ONNX defines QLinearConv over the 3 x 3
+/// graph (every tap, the ones outside the patch included) and DequantizeLinear, cells row-major, a
+/// cell's 48 outputs together.
+std::vector<double> quantized_graph_outputs(const N::QuantizedGraph& g, std::span<const std::uint8_t> decoded, std::uint32_t length)
+{
+    const double x_scale = N::INPUT_SCALE, hidden_scale = std::ldexp(x_scale, g.hidden_exponent), output_scale = std::ldexp(x_scale, g.output_exponent);
+    const std::int64_t across = N::cells_across(length);
+    std::vector<double> out(std::size_t{N::cells_of(length)} * N::OUTPUTS);
+    for (std::int64_t cell = 0; cell < across * across; ++cell) {
+        const std::int64_t row = cell / across, column = cell % across;
+        std::array<double, N::HIDDEN> hidden {};
+        for (std::uint32_t j = 0; j < N::HIDDEN; ++j) {
+            double sum = g.first_bias[j];
+            for (std::uint32_t channel = 0; channel < N::OUTPUTS; ++channel)
+                for (std::int64_t a = 0; a < N::CONV_SIDE; ++a)
+                    for (std::int64_t b = 0; b < N::CONV_SIDE; ++b)
+                        sum += g.first[((std::size_t{j} * N::OUTPUTS + channel) * N::CONV_SIDE + static_cast<std::size_t>(a)) * N::CONV_SIDE + static_cast<std::size_t>(b)] *
+                               std::nearbyint(N::EIGHT_BIT * cell_input(decoded, length, across, channel, row + a - CONV_REACH, column + b - CONV_REACH));
+            hidden[j] = requantized(sum, x_scale, std::ldexp(1.0, g.first_exponent[j]), hidden_scale, 0.0, 255.0);
+        }
+        for (std::uint32_t k = 0; k < N::OUTPUTS; ++k) {
+            double sum = g.second_bias[k];
+            for (std::uint32_t j = 0; j < N::HIDDEN; ++j) sum += g.second[std::size_t{k} * N::HIDDEN + j] * hidden[j];
+            out[static_cast<std::size_t>(cell) * N::OUTPUTS + k] =
+                requantized(sum, hidden_scale, std::ldexp(1.0, g.second_exponent[k]), output_scale, -128.0, 127.0) * output_scale;
+        }
+    }
+    return out;
+}
+
+/// @p decoded corrected by @p corrections, 0..255, as a viewer adds them before it clamps.
+std::vector<float> corrected_by(std::span<const std::uint8_t> decoded, std::span<const float> corrections)
+{
+    std::vector<float> corrected(decoded.size());
+    for (std::size_t at = 0; at < decoded.size(); ++at)
+        corrected[at] = std::clamp(static_cast<float>(decoded[at]) + N::EIGHT_BIT * corrections[at], 0.0F, N::EIGHT_BIT);
+    return corrected;
+}
+
+/// The PSNR of @p corrected against @p source, each value rounded as a viewer rounds it.
+double psnr_of(std::span<const float> corrected, std::span<const std::uint8_t> source)
+{
+    double squared = 0.0;
+    for (std::size_t at = 0; at < source.size(); ++at) {
+        const double d = std::nearbyint(double{corrected[at]}) - static_cast<double>(source[at]);
+        squared += d * d;
+    }
+    return 10.0 * std::log10(255.0 * 255.0 * static_cast<double>(source.size()) / squared);
+}
+
+} // namespace
+
+TEST_CASE("The quantized graph keeps D41's profile: int8 weights, every shift 0 to 31, every sum below 2^24, nothing outside the patch",
+          "[Encode_20]")
+{
+    const Tiles tiles(2, 1);
+    const N::QuantizedGraph g = quantized_on(tiles).graph;
+    for (std::uint32_t j = 0; j < N::HIDDEN; ++j) {
+        INFO("hidden unit " << j);
+        CHECK(N::hidden_shift(g, j) >= 0);
+        CHECK(N::hidden_shift(g, j) <= 31);
+        std::int64_t bound = std::abs(std::int64_t{g.first_bias[j]});
+        for (std::size_t at = 0; at < std::size_t{N::OUTPUTS} * N::CONV_SIDE * N::CONV_SIDE; ++at) {
+            const std::int8_t w = g.first[std::size_t{j} * N::OUTPUTS * N::CONV_SIDE * N::CONV_SIDE + at];
+            CHECK(w >= -127);
+            bound += std::abs(std::int64_t{w}) * 255;
+        }
+        CHECK(bound < N::SUM_BOUND);
+    }
+    for (std::uint32_t k = 0; k < N::OUTPUTS; ++k) {
+        CHECK(N::output_shift(g, k) >= 0);
+        CHECK(N::output_shift(g, k) <= 31);
+    }
+    // The folded graph's 3 x 3 kernel reads only each cell's 8 x 8 patch: its other taps stay zero.
+    const N::ConvGraph folded = N::fold(quantized_on(tiles).trained.weights);
+    for (std::size_t at = 0; at < folded.first.size(); ++at)
+        if (folded.first[at] == 0.0F) CHECK(g.first[at] == 0);
+}
+
+TEST_CASE("The encoder's integer inference is ONNX's QLinearConv, QLinearConv and DequantizeLinear on the quantized graph, value for value",
+          "[Encode_20]")
+{
+    // The encoder fits the codebook against these corrections, so a cell's entry is chosen against
+    // the correction a viewer computes from the same graph (D41); the reference here is ONNX's real
+    // arithmetic over the 3 x 3 graph, written apart from the encoder's shifts and patch gather.
+    const std::uint32_t length = GENERATE(TILE_SIDE, 36U);
+    const Tiles tiles(2, 1, length);
+    const N::QuantizedGraph g = quantized_on(tiles, length).graph;
+    const auto& tile = tiles.decoded.back();
+    std::vector<float> corrections(tile.size());
+    N::tile_corrections(g, tile, length, corrections);
+    const std::vector<double> expected = quantized_graph_outputs(g, tile, length);
+    const std::uint32_t across = N::cells_across(length);
+    std::size_t differing = 0;
+    for (std::size_t at = 0; at < corrections.size(); ++at) {
+        const std::size_t pixel = at / N::CHANNELS, x = pixel % length, y = pixel / length;
+        const std::size_t cell = (y / N::CELL_SIDE) * across + x / N::CELL_SIDE;
+        const std::size_t k = ((y % N::CELL_SIDE) * N::CELL_SIDE + x % N::CELL_SIDE) * N::CHANNELS + at % N::CHANNELS;
+        if (double{corrections[at]} != static_cast<double>(static_cast<float>(expected[cell * N::OUTPUTS + k]))) ++differing;
+    }
+    INFO("tile length " << length);
+    CHECK(differing == 0);
+}
+
+TEST_CASE("The quantized model corrects held-out tiles about as well as the fp16 model it was made from", "[Encode_20]")
+{
+    const Tiles tiles(3, 1);
+    const Quantized q = quantized_on(tiles);
+    const N::TrainingTile& held = tiles.held_out.front();
+    std::vector<float> fp16(held.decoded.size()), integer(held.decoded.size());
+    N::tile_corrections(q.trained.weights, held.decoded, TILE_SIDE, fp16);
+    N::tile_corrections(q.graph, held.decoded, TILE_SIDE, integer);
+    const double decoded = psnr_of(corrected_by(held.decoded, std::vector<float>(held.decoded.size())), held.source);
+    const double fp16_psnr = psnr_of(corrected_by(held.decoded, fp16), held.source);
+    const double integer_psnr = psnr_of(corrected_by(held.decoded, integer), held.source);
+    INFO("held out: decoded " << decoded << " dB, fp16 model " << fp16_psnr << " dB, quantized " << integer_psnr << " dB");
+    CHECK(fp16_psnr > decoded + 3.0);
+    CHECK(integer_psnr > fp16_psnr - 0.25);
+}
+
+TEST_CASE("The quantized model is written as ONNX: QLinearConv, QLinearConv, DequantizeLinear, uint8 tiles in and float corrections out",
+          "[Encode_20]")
+{
+    const Tiles tiles(2, 0);
+    const std::vector<std::uint8_t> model = N::onnx_model(quantized_on(tiles).graph);
+    REQUIRE(model.size() > 2);
+    CHECK(model[0] == 0x08);   // field 1, ir_version
+    CHECK(model[1] == 10);
+    const std::string text(model.begin(), model.end());
+    for (const std::string_view name : {"QLinearConv", "DequantizeLinear", "tiles", "corrections", "first.weight.scale", "hidden.zero",
+                                        "quantized.scale", "second.bias", "kernel_shape", "pads"})
+        CHECK(text.find(name) != std::string::npos);
+    CHECK(text.find("Relu") == std::string::npos);   // the hidden layer's uint8 clamp is its ReLU
+    // The int8 weights, the int32 biases and the float32 scales, and little more.
+    const std::size_t values = std::size_t{N::HIDDEN} * N::OUTPUTS * 9 + std::size_t{N::OUTPUTS} * N::HIDDEN + (N::HIDDEN + N::OUTPUTS) * 8;
+    CHECK(model.size() > values);
+    CHECK(model.size() < values + 1536);
+    if (const char* out = std::getenv("IRIS_SLIDE_QUANTIZED_ONNX_OUT")) {   // NOLINT(concurrency-mt-unsafe): read before any thread
         std::ofstream(out, std::ios::binary).write(reinterpret_cast<const char*>(model.data()), static_cast<std::streamsize>(model.size()));
     }
 }

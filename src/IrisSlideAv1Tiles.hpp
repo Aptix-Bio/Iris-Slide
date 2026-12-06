@@ -23,9 +23,9 @@ constexpr std::size_t I420_TILE_BYTES = std::size_t{RECUT_TILE} * RECUT_TILE * 3
 /// 6.4.1, seq_profile 0), and the bit depth they are coded at (D22).
 constexpr unsigned AV1_PROFILE_MAIN = 0;
 constexpr unsigned AV1_BIT_DEPTH    = 8;
-/// The quality scale callers pass (QUALITY_MIN to QUALITY_MAX) and libaom's quantiser range
+/// The quality scale callers pass (QUALITY_MIN to QUALITY_MAX) and libaom's quantizer range
 /// (0, the finest, to 63), between which encode_av1_tile maps linearly.
-constexpr std::uint32_t AV1_QUANTISER_MAX = 63;
+constexpr std::uint32_t AV1_QUANTIZER_MAX = 63;
 // RTM Encode_16
 /// libaom's fastest speed setting in good-quality mode (0 is its slowest). An encode's effort
 /// counts down from it, so EFFORT_MIN is libaom's 6 and EFFORT_MAX its 0 (decided 2026-11-27):
@@ -46,7 +46,7 @@ std::vector<std::uint8_t> tile_to_i420 (std::span<const std::uint8_t> rgba);
 /// BT.601 matrix coefficients at full range; for one plane the full still-picture header, which
 /// every decoder reads), then the frame, each OBU with its size field. The first plane is
 /// the key frame and every later plane an inter frame predicted from the ones before it. @p
-/// quality is QUALITY_MIN to QUALITY_MAX, mapped onto libaom's quantiser range, and @p effort
+/// quality is QUALITY_MIN to QUALITY_MAX, mapped onto libaom's quantizer range, and @p effort
 /// EFFORT_MIN to EFFORT_MAX, libaom's speed AV1_FASTEST_CPU_USED - effort. Throws
 /// std::invalid_argument for no planes, a wrong-sized plane, or a quality or effort outside its
 /// range, and std::runtime_error naming libaom's error when an encode fails.

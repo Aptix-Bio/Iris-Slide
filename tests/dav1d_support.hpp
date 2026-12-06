@@ -24,7 +24,7 @@ struct DecodedPlane {
     Dav1dSequenceHeader  sequence {};
     Dav1dFrameType       frame_type {};
     Dav1dPixelLayout     layout {};
-    int                  q_index = 0;   // the frame's base quantiser index (AV1 specification 5.9.12)
+    int                  q_index = 0;   // the frame's base quantizer index (AV1 specification 5.9.12)
     std::vector<std::uint8_t> luma;   // SIDE × SIDE
     std::vector<std::uint8_t> cb, cr;   // CHROMA_SIDE × CHROMA_SIDE each, under 4:2:0; empty otherwise
 };

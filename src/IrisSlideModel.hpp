@@ -13,7 +13,7 @@
  * and writes 48 corrections, the cell's 16 pixels' RGB in row order, which divided by
  * CELL_FEATURE_SCALE are added to the decoded cell in 0..1. It trains with Adam on a cosine rate
  * from 2e-3 to 1e-5 over 3,000 steps of 8,192 cells drawn from the training tiles, the loss the mean
- * squared error in 8-bit units, then is quantised as it ships (int8 weights by output column with
+ * squared error in 8-bit units, then is quantized as it ships (int8 weights by output column with
  * fp16 scales, fp16 biases) and folded into the graph a viewer runs: Conv 3 x 3 over 48-channel
  * cells (48 to 32, padding 1), ReLU, Conv 1 x 1 (32 to 48).
  *
@@ -96,7 +96,7 @@ struct TrainDesc {
     std::uint32_t                 threads = 1;   ///< workers; the weights do not depend on it
 };
 
-/// The trained model, quantised as it ships, and its score on the held-out tiles: PSNR against
+/// The trained model, quantized as it ships, and its score on the held-out tiles: PSNR against
 /// the source in dB, decoded and corrected (0 with none held out).
 struct TrainResult {
     Weights weights {};
@@ -110,7 +110,7 @@ struct TrainResult {
 /// other sizes.
 void cell_features (std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> features);
 
-/// Trains to @p desc.recipe and quantises. Throws std::invalid_argument for no training tiles, a tile
+/// Trains to @p desc.recipe and quantizes. Throws std::invalid_argument for no training tiles, a tile
 /// length that is not a positive multiple of CELL_SIDE, a tile of other than its bytes, a batch of 0 or
 /// a recipe whose rates or betas are not finite and positive.
 TrainResult train (const TrainDesc& desc);
@@ -142,12 +142,12 @@ struct AdamStep {
     float root_correction2 = 0.F;
 };
 AdamStep adam_step (const Recipe& recipe, std::uint32_t step, AdamPowers& powers) noexcept;
-/// @p weights, quantised as they ship, scored on @p desc's held-out tiles.
+/// @p weights, quantized as they ship, scored on @p desc's held-out tiles.
 TrainResult scored (const TrainDesc& desc, const Weights& weights);
 
-/// @p weights quantised in place as they ship: each output column's weights to the int8 levels of
+/// @p weights quantized in place as they ship: each output column's weights to the int8 levels of
 /// an fp16 scale (the column's largest magnitude / 127), each bias to fp16.
-void quantise (Weights& weights) noexcept;
+void quantize (Weights& weights) noexcept;
 
 /// The corrections @p weights makes to the tile @p decoded, of edge @p tile_length: for each value, the
 /// amount in 0..1 a viewer adds to the value / 255 before it clamps, into @p corrections (tile_bytes
@@ -177,6 +177,56 @@ ConvGraph fold (const Weights& weights) noexcept;
 /// [N, 48, H, W] fp16, H and W the tile's edge in cells, so one model serves any tile length; its
 /// weights fp16; the model contract RGB_CORRECTIONS.
 std::vector<std::uint8_t> onnx_model (const ConvGraph& graph);
+
+// MARK: - Integer inference (D41)
+
+/// The folded graph quantized to D41's integer profile: QLinearConv over the tile's uint8 values at
+/// scale 1/255, ReLU as the uint8 hidden layer's clamp, QLinearConv to int8, DequantizeLinear to the
+/// corrections. Every zero point is 0 and every scale a power of two times the one before it, named
+/// here by its exponent: a weight's scale is 2^exponent, the hidden layer's 1/255 x 2^hidden_exponent
+/// and the output's 1/255 x 2^output_exponent, so each layer requantizes its int32 sum by a rounding
+/// shift, hidden_shift() and output_shift(), and every sum stays below SUM_BOUND.
+struct QuantizedGraph {
+    std::array<std::int8_t, HIDDEN * OUTPUTS * CONV_SIDE * CONV_SIDE> first {};   ///< [HIDDEN][48][3][3]
+    std::array<std::int32_t, HIDDEN>  first_bias {};       ///< at scale 1/255 x 2^first_exponent
+    std::array<std::int32_t, HIDDEN>  first_exponent {};   ///< each hidden unit's weight scale, 2^exponent
+    std::int32_t                      hidden_exponent = 0;
+    std::array<std::int8_t, OUTPUTS * HIDDEN> second {};   ///< [48][HIDDEN][1][1]
+    std::array<std::int32_t, OUTPUTS> second_bias {};      ///< at the hidden scale x 2^second_exponent
+    std::array<std::int32_t, OUTPUTS> second_exponent {};
+    std::int32_t                      output_exponent = 0;
+};
+
+/// The int32 sums D41 allows: below 2^24, so a runtime that converts a sum to float32 loses nothing.
+constexpr std::int64_t SUM_BOUND = std::int64_t{1} << 24;
+/// The input's scale, 1/255 in float32: a uint8 value u stands for u / 255.
+constexpr float INPUT_SCALE = 1.0F / EIGHT_BIT;
+
+/// Hidden unit @p j's requantization: x_scale x w_scale / y_scale = 2^-hidden_shift.
+constexpr std::int32_t hidden_shift (const QuantizedGraph& g, std::uint32_t j) noexcept { return g.hidden_exponent - g.first_exponent[j]; }
+/// Output @p k's requantization: x_scale x w_scale / y_scale = 2^-output_shift.
+constexpr std::int32_t output_shift (const QuantizedGraph& g, std::uint32_t k) noexcept
+{
+    return g.output_exponent - g.hidden_exponent - g.second_exponent[k];
+}
+
+/// @p graph quantized to D41's profile, its hidden and output scales the smallest powers of two that
+/// hold the largest hidden value and correction @p graph gives on @p calibration (each tile_bytes(@p
+/// tile_length) of decoded RGB8), each weight's the smallest that holds its output's largest weight
+/// on int8's levels -127 to 127. Throws std::invalid_argument naming the output whose sum could reach
+/// SUM_BOUND, or for no calibration tile.
+QuantizedGraph quantize (const ConvGraph& graph, std::span<const std::span<const std::uint8_t>> calibration, std::uint32_t tile_length);
+
+/// The corrections @p graph makes to the tile @p decoded, of edge @p tile_length, computed as D41's
+/// profile defines them, in integers: each layer's int32 sum requantized by a rounding shift, ties to
+/// even, as ONNX's QuantizeLinear rounds, the hidden layer clamped to 0..255 and the output to int8,
+/// then the output dequantized; into @p corrections, tile_bytes floats in 0..1, pixels in row order, as
+/// tile_corrections writes them. What the encoder fits the codebook against.
+void tile_corrections (const QuantizedGraph& graph, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections);
+
+/// @p graph as an ONNX model (IR 10, opset 21): input `tiles` [N, 48, H, W] uint8, QLinearConv,
+/// QLinearConv, DequantizeLinear to output `corrections` [N, 48, H, W] float32.
+std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph);
 
 /// SplitMix64 of @p key: a counter-based generator, the model's initialisation and the codebook's
 /// seeding drawing from it, so both are plain integer arithmetic and the same on every platform.

@@ -21,7 +21,7 @@
 namespace IrisSlide {
 // RTM Encode_09, Bindings_01
 /// The quality range every tile encoding takes: JPEG's own scale, and AV1's mapped onto libaom's
-/// quantiser (IrisSlideAv1Tiles.hpp).
+/// quantizer (IrisSlideAv1Tiles.hpp).
 constexpr int QUALITY_MIN = 1, QUALITY_MAX = 100;
 /// A tile encoding the encoder writes and the word callers type for it, which is also the
 /// encoding's word in the file name <source stem>.<word>.iris.
