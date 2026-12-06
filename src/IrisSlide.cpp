@@ -7,6 +7,7 @@
 #include <assert.h>
 #include <concepts>
 #include "IrisSlidePriv.hpp"
+#include "IrisSlideCipher.hpp"
 
 namespace IrisSlide {
 Iris::Result is_iris_slide_file(const std::string &file_path) noexcept
@@ -150,15 +151,24 @@ static Result tile_boundary(const TileReadDesc& desc, Read&& read) noexcept
         return unreadable("an exception of an unknown type");
     }
 }
+/// What a read of @p desc writes: the slide's info, and the form it returns, the corrected tile where
+/// the slide's cipher applies to an encoded tile (RTM Api_08; GpuInference_37).
+static TileReadInfo read_info(const Slide_t& slide, const TileReadDesc& desc)
+{
+    TileReadInfo info = slide.tile_read_info(desc);
+    info.correction = info.z_planes != 0 ? read_correction(slide, desc) : TileCorrection::DECODED;
+    return info;
+}
 Result get_tile_read_info(const TileReadDesc& desc, TileReadInfo& info) noexcept
 {
-    return tile_boundary(desc, [&desc, &info](const Slide_t& slide) { info = slide.tile_read_info(desc); });
+    return tile_boundary(desc, [&desc, &info](const Slide_t& slide) { info = read_info(slide, desc); });
 }
 Result read_tile(const TileReadDesc& desc, Buffer& pixels, TileReadInfo& info) noexcept
 {
     return tile_boundary(desc, [&desc, &pixels, &info](const Slide_t& slide) {
-        info = slide.tile_read_info(desc);
+        info = read_info(slide, desc);
         slide.read_tile(desc, info, pixels);
+        if (info.correction == TileCorrection::CIPHER) correct_tile(slide, desc, info, pixels);
     });
 }
 // RTM Api_07

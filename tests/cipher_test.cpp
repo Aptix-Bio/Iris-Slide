@@ -21,9 +21,11 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include "IFE_Builder.hpp"
+#include "IFE_Bytes.hpp"
 #include "IrisBuffer.hpp"
 #include "IrisCore.hpp"
 #include "IrisMemory.hpp"
+#include "IrisSlideCipher.hpp"
 #include "IrisSlideCipherAppend.hpp"
 #include "IrisSlideIndexFile.hpp"
 #include "IrisSlideCipherRollback.hpp"
@@ -340,6 +342,53 @@ TEST_CASE("A slide with no cipher is a value: every field empty, and every tile'
     CHECK_FALSE(read.stored);
     CHECK(read.cells == CELLS);
     CHECK(std::ranges::all_of(indices, [](std::uint16_t index) { return index == 0; }));
+}
+
+TEST_CASE("A model ONNX Runtime refuses leaves its tiles read as decoded, and get_cipher says why", "[Api_04][Api_08]")
+{
+    // MODEL is four bytes of a ModelProto, no graph: the slide carries it, ONNX Runtime cannot load it.
+    const encoder_test::ScratchFolder folder("cipher");
+    const auto path = write_slide(folder.path);
+    const Cipher cipher;
+    appended_to(cipher.desc(path));
+    const auto slide = open(path);
+    IrisSlide::TileReadInfo read;
+    REQUIRE(IrisSlide::get_tile_read_info({.slide = slide, .layer = 0, .tile = 0}, read).succeeded());
+    CHECK(read.correction == IrisSlide::TileCorrection::DECODED);
+    IrisSlide::CipherGetInfo info;
+    REQUIRE(IrisSlide::get_cipher({.slide = slide, .layer = 0}, info).succeeded());
+    CHECK(std::ranges::equal(bytes_of(info.model.serialized), MODEL));   // the model is still handed out as stored
+#if IRIS_SLIDE_ONNX_RUNTIME
+    INFO(info.model_refusal);
+    CHECK_FALSE(info.model_refusal.empty());
+#else
+    CHECK(info.model_refusal.empty());   // nothing tried to load it
+#endif
+}
+
+TEST_CASE("An INT8 codebook's entries are applied times its multiplier, as the same values stored as FP16", "[Api_04][Api_08]")
+{
+    // The test codebook's INT8 values at MULTIPLIER, and the same values in 8-bit units as binary16,
+    // which halves of small integers are exactly.
+    const std::vector<std::uint8_t> int8 = codebook_bytes();
+    std::vector<std::uint8_t> fp16;
+    for (std::uint32_t entry = 0; entry < ENTRIES; ++entry)
+        for (std::uint32_t value = 0; value < VALUES; ++value) {
+            const std::uint16_t half = Iris::File::float_to_half(float(value_of(entry, value)) * MULTIPLIER);
+            fp16.push_back(std::uint8_t(half & 0xFFU));
+            fp16.push_back(std::uint8_t(half >> 8U));
+        }
+    using View = Iris::File::CipherEntryView::Codebook;
+    const View as_int8 {.k = ENTRIES, .d = VALUES, .role = CodebookRoles::CODEBOOK_ROLE_ADDED_AFTER_MODEL,
+                        .dtype = CodebookDtypes::CODEBOOK_INT8, .multiplier = MULTIPLIER, .values = int8};
+    const View as_fp16 {.k = ENTRIES, .d = VALUES, .role = CodebookRoles::CODEBOOK_ROLE_ADDED_AFTER_MODEL,
+                        .dtype = CodebookDtypes::CODEBOOK_FP16, .multiplier = 1.F, .values = fp16};
+    for (std::uint16_t entry = 0; entry < ENTRIES; ++entry)
+        for (std::size_t value = 0; value < VALUES; ++value) {
+            INFO("entry " << entry << ", value " << value);
+            CHECK(IrisSlide::codebook_value(as_int8, entry, value) == double(value_of(entry, std::uint32_t(value))) * MULTIPLIER);
+            CHECK(IrisSlide::codebook_value(as_int8, entry, value) == IrisSlide::codebook_value(as_fp16, entry, value));
+        }
 }
 
 TEST_CASE("A model appended alone is handed back alone", "[Api_08][Encode_18]")

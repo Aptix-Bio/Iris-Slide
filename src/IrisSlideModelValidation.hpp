@@ -5,7 +5,7 @@
  * RTM Encode_24
  *
  * ARCHITECTURE D39 (decided 2026-12-02): when a caller
- * asks (EncoderCipher::validate) in a build configured with IRIS_SLIDE_VALIDATION=ON, the model a
+ * asks (EncoderCipher::validate) in a build configured with IRIS_SLIDE_ONNX_RUNTIME=ON, the model a
  * trainer hands back, the reference model's or the caller's, is loaded by ONNX Runtime and run on
  * the held-out samples before the encoder fits the codebook to it and embeds it, so a slide never
  * carries a model a reader cannot run. ONNX Runtime, a widely deployed runtime, is the check's
@@ -43,11 +43,6 @@ struct ModelValidation {
 /// std::runtime_error naming what failed.
 ModelValidation validate_model (const TrainedModel& model, std::span<const ModelSample> samples, std::uint32_t tile_length);
 
-/// The corrections the model @p onnx (a serialized ModelProto under MODEL_CONTRACT_RGB_CORRECTIONS)
-/// gives the tile @p decoded (RGB8 in row order, @p tile_length a side) in ONNX Runtime, into @p
-/// corrections (RGB in row order, in 0..1): a slide's own model run as a reader runs it, which the
-/// round-trip tests score against the lossless source. Throws std::runtime_error naming what failed.
-void onnx_corrections (std::span<const std::uint8_t> onnx, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections);
 
 } // namespace IrisSlide
 #endif /* IrisSlideModelValidation_hpp */

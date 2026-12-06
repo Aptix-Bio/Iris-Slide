@@ -57,7 +57,7 @@ std::string help ()
         "      --codebook N         the codebook's entries, added after the model; 0 for none (default {})\n"
         "      --lambda X           the codebook's rate weight: a cell's entry costs its squared error plus X times its bits (default {})\n"
         "      --samples N          the tiles the model trains on, a quarter held out (default {})\n"
-        "      --validate on|off    run the trained model through ONNX Runtime before embedding it (default off; needs a build with IRIS_SLIDE_VALIDATION=ON)\n"
+        "      --validate on|off    run the trained model through ONNX Runtime before embedding it (default off; needs a build with IRIS_SLIDE_ONNX_RUNTIME=ON)\n"
         "      --i2s KEY=VALUE      one of the slide's I2S attributes, the scanner's; repeat for each (needs --i2s-version)\n"
         "      --i2s-version M.N    the I2S version the attributes follow, such as 0.1\n"
         "  -h, --help               this text\n",

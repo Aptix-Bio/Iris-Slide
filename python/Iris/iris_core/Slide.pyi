@@ -7,7 +7,7 @@ import collections.abc
 import numpy
 import numpy.typing
 import typing
-__all__: list[str] = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'CipherAppendInfo', 'CipherInfo', 'CipherStream', 'ClinicalEncoding', 'ClinicalStreamInfo', 'CodebookDtype', 'CodebookRole', 'Context', 'Encoding', 'Metadata', 'MetadataType', 'ModelContract', 'Slide', 'SlideInfo', 'TileGetInfo', 'TileIndicesInfo', 'TileReadInfo', 'append_cipher', 'get_codec_version', 'open_slide', 'validate_slide_path']
+__all__: list[str] = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'CipherAppendInfo', 'CipherInfo', 'CipherStream', 'ClinicalEncoding', 'ClinicalStreamInfo', 'CodebookDtype', 'CodebookRole', 'Context', 'Encoding', 'Metadata', 'MetadataType', 'ModelContract', 'Slide', 'SlideInfo', 'TileCorrection', 'TileGetInfo', 'TileIndicesInfo', 'TileReadInfo', 'append_cipher', 'get_codec_version', 'open_slide', 'validate_slide_path']
 class Encoding:
     """
     Members:
@@ -275,6 +275,51 @@ class AssociatedImageInfo:
     @property
     def width(self) -> int:
         ...
+class TileCorrection:
+    """
+    Members:
+    
+      CIPHER
+    
+      DECODED
+    """
+    CIPHER: typing.ClassVar[TileCorrection]
+    DECODED: typing.ClassVar[TileCorrection]
+    __members__: typing.ClassVar[dict[str, TileCorrection]]
+    @typing.overload
+    def __eq__(self, other: TileCorrection) -> bool:
+        ...
+    @typing.overload
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    @typing.overload
+    def __ne__(self, other: TileCorrection) -> bool:
+        ...
+    @typing.overload
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
 class TileReadInfo:
     """
     What a read of one tile wrote
@@ -283,6 +328,11 @@ class TileReadInfo:
     def bytes(self) -> int:
         """
         The bytes of the pixels; 0 for a tile that is not encoded
+        """
+    @property
+    def correction(self) -> TileCorrection:
+        """
+        Which form the read returns: CIPHER where it applied the slide's cipher, DECODED otherwise
         """
     @property
     def encoding(self) -> Encoding:
@@ -591,6 +641,11 @@ class CipherInfo:
         The contract the model's tensors follow
         """
     @property
+    def model_refusal(self) -> str:
+        """
+        Why ONNX Runtime refused the layer's model, so read_tile returns its tiles as decoded; empty when it was loaded or there is none
+        """
+    @property
     def tile_streams(self) -> CipherStream:
         """
         What read_tile_indices reads; undefined for none
@@ -729,7 +784,7 @@ class Slide:
         """
         The tile's stream as the file stores it, still encoded, as bytes (a copy), and what get_tile says of it (TileGetInfo); a Z-stacked tile's focal planes are all in its one stream. A tile that is not encoded gives empty bytes and z_planes 0. Raises RuntimeError when the tile cannot be got.
         """
-    def get_tile_read_info(self, layer: typing.SupportsInt | typing.SupportsIndex = 0, tile: typing.SupportsInt | typing.SupportsIndex = 0, z_plane: typing.SupportsInt | typing.SupportsIndex | None = None) -> TileReadInfo:
+    def get_tile_read_info(self, layer: typing.SupportsInt | typing.SupportsIndex = 0, tile: typing.SupportsInt | typing.SupportsIndex = 0, z_plane: typing.SupportsInt | typing.SupportsIndex | None = None, correction: TileCorrection = ...) -> TileReadInfo:
         """
         What read_tile would write, with nothing decoded
         """
@@ -747,9 +802,9 @@ class Slide:
         """
         The tile's red, green and blue as a [3, length, length] numpy array, length the slide's tile length
         """
-    def read_tile(self, layer: typing.SupportsInt | typing.SupportsIndex = 0, tile: typing.SupportsInt | typing.SupportsIndex = 0, z_plane: typing.SupportsInt | typing.SupportsIndex | None = None) -> tuple[numpy.typing.NDArray[numpy.uint8], TileReadInfo]:
+    def read_tile(self, layer: typing.SupportsInt | typing.SupportsIndex = 0, tile: typing.SupportsInt | typing.SupportsIndex = 0, z_plane: typing.SupportsInt | typing.SupportsIndex | None = None, correction: TileCorrection = ...) -> tuple[numpy.typing.NDArray[numpy.uint8], TileReadInfo]:
         """
-        Decode one tile: its [length, length, 4] RGBA array and what the read wrote (TileReadInfo). z_plane names the focal plane, the AV1 stream's shown frame from 0 (Iris-Slide's encoder writes them in Z order); left out, the plane Iris-Slide shows. A tile that is not encoded gives an empty array and z_planes 0. Raises RuntimeError when the tile cannot be read.
+        Decode one tile: its [length, length, 4] RGBA array and what the read wrote (TileReadInfo). z_plane names the focal plane, the AV1 stream's shown frame from 0 (Iris-Slide's encoder writes them in Z order); left out, the plane Iris-Slide shows. correction CIPHER, the default, returns the tile corrected by the slide's model and codebook where the slide carries them and this build has ONNX Runtime, DECODED the tile as decoded; TileReadInfo.correction says which it returned. A tile that is not encoded gives an empty array and z_planes 0. Raises RuntimeError when the tile cannot be read.
         """
     def read_tile_indices(self, layer: typing.SupportsInt | typing.SupportsIndex, tile: typing.SupportsInt | typing.SupportsIndex) -> tuple[numpy.typing.NDArray[numpy.uint16], TileIndicesInfo]:
         """

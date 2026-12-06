@@ -124,7 +124,7 @@ PYBIND11_MODULE(encoder, m)
           py::arg("codebook_lambda") = double{CIPHER_DEFAULTS.codebook_lambda},
           py::arg("samples") = std::uint64_t{CIPHER_DEFAULTS.samples},
           // RTM Encode_24: appended likewise. Run the trained model through ONNX Runtime before it is
-          // embedded; refused by the core in a build configured without IRIS_SLIDE_VALIDATION.
+          // embedded; refused by the core in a build configured without IRIS_SLIDE_ONNX_RUNTIME.
           py::arg("validate") = CIPHER_DEFAULTS.validate,
           // RTM Encode_20: appended likewise. The reference model's precision, 'fp16' or 'uint8' (D41).
           py::arg("precision") = std::string("fp16"));

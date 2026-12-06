@@ -120,7 +120,7 @@ struct EncoderCipher {
     ModelTrainer     trainer          = nullptr;                   ///< required with MODEL_CALLER, null otherwise
     /// Run the trained model through ONNX Runtime before it is embedded: it must load, take and give
     /// the contract's tensors, and agree with its `correct` on the held-out samples. Needs a build
-    /// configured with IRIS_SLIDE_VALIDATION=ON; refused otherwise.
+    /// configured with IRIS_SLIDE_ONNX_RUNTIME=ON; refused otherwise.
     bool             validate         = false;
 };
 

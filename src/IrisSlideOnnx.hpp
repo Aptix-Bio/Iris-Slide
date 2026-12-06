@@ -1,0 +1,50 @@
+/**
+ * @file IrisSlideOnnx.hpp
+ * @brief A slide's model run through ONNX Runtime: the encoder's validation and read_tile's cipher.
+ *
+ * RTM Api_04, Api_08, Encode_24
+ *
+ * A model under MODEL_CONTRACT_RGB_CORRECTIONS (binary16 `tiles` in, binary16 `corrections` out,
+ * [N, 48, H, W]) loaded once into an ONNX Runtime session and run one tile at a time. ONNX Runtime
+ * chooses the device a read runs on, by its own selection policy over the execution providers this
+ * build of it has, the CPU among them (GpuInference_37, amended 2026-12-06): Iris-Slide carries no
+ * provider code of its own. Compiled only into a build with ONNX Runtime (IRIS_SLIDE_ONNX_RUNTIME).
+ *
+ * The Iris Slide Encoder is licensed under the MIT software license.
+ */
+#ifndef IrisSlideOnnx_hpp
+#define IrisSlideOnnx_hpp
+#include <cstdint>
+#include <memory>
+#include <span>
+
+namespace IrisSlide {
+/// Where a session runs: on the device ONNX Runtime prefers, a GPU where it has one (a read), or on
+/// its CPU provider alone, the reference the encoder's validation holds a model to.
+enum class OnnxDevice : std::uint8_t {
+    CHOSEN_BY_RUNTIME,
+    CPU,
+};
+
+/// A model's ONNX loaded in ONNX Runtime and checked against MODEL_CONTRACT_RGB_CORRECTIONS for tiles
+/// of one length. read_tile runs it from whichever thread reads, with no lock, each call with its own
+/// input and output tensors: ONNX Runtime supports concurrent Run calls on one session
+/// (github.com/microsoft/onnxruntime/issues/20599; ARCHITECTURE D46).
+class OnnxModel {
+public:
+    /// Loads @p onnx for tiles @p tile_length a side; throws std::runtime_error naming what the model
+    /// lacks or ONNX Runtime refused.
+    OnnxModel (std::span<const std::uint8_t> onnx, std::uint32_t tile_length, OnnxDevice device);
+    ~OnnxModel ();
+    OnnxModel (const OnnxModel&) = delete;
+    OnnxModel& operator= (const OnnxModel&) = delete;
+    /// The model's corrections for @p decoded (RGB8 in row order) into @p corrections (RGB in row
+    /// order, in 0..1); throws std::runtime_error naming a run that failed or a correction not finite.
+    void run (std::span<const std::uint8_t> decoded, std::span<float> corrections) const;
+
+private:
+    struct Session;
+    std::unique_ptr<Session> _session;
+};
+} // namespace IrisSlide
+#endif /* IrisSlideOnnx_hpp */

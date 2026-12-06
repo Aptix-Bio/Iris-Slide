@@ -76,12 +76,12 @@ std::vector<std::uint8_t> drawn_tile (std::span<const std::uint8_t> decoded, std
     std::vector<std::uint8_t> drawn(bytes);
     for (std::size_t at = 0; at < bytes; ++at) {
         const std::size_t pixel = at / Model::CHANNELS, x = pixel % tile_length, y = pixel / tile_length;
-        double value = static_cast<double>(decoded[at]) + Fidelity::PEAK * static_cast<double>(corrections[at]);
+        double entry = 0.0;
         if (codebook) {
             const std::size_t cell = (y / CELL_SIDE) * across + x / CELL_SIDE, place = ((y % CELL_SIDE) * CELL_SIDE + x % CELL_SIDE) * Model::CHANNELS + at % Model::CHANNELS;
-            value += codebook->applied[std::size_t{indices[cell]} * Codebook::VALUES + place];
+            entry = codebook->applied[std::size_t{indices[cell]} * Codebook::VALUES + place];
         }
-        drawn[at] = static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0, Fidelity::PEAK)));
+        drawn[at] = Model::drawn_value(decoded[at], static_cast<double>(corrections[at]), entry);
     }
     return drawn;
 }
@@ -111,12 +111,12 @@ void check_cipher (const EncoderCipher& cipher)
         throw std::runtime_error("a codebook lambda of " + std::to_string(cipher.codebook_lambda) + "; finite and at least 0");
     if (cipher.samples == 0) throw std::runtime_error("0 samples to train the slide's model on");
     if (cipher.validate && !is_validation_built())
-        throw std::runtime_error("validate was asked for in a build without ONNX Runtime; configure with IRIS_SLIDE_VALIDATION=ON");
+        throw std::runtime_error("validate was asked for in a build without ONNX Runtime; configure with IRIS_SLIDE_ONNX_RUNTIME=ON");
 }
 
 bool is_validation_built () noexcept
 {
-#if IRIS_SLIDE_VALIDATION
+#if IRIS_SLIDE_ONNX_RUNTIME
     return true;
 #else
     return false;

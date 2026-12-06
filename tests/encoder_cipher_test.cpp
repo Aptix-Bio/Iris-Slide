@@ -650,7 +650,7 @@ TEST_CASE("A late completion whose model's inference holds the encoder's last ha
     CHECK(held.expired());
 }
 
-#if IRIS_SLIDE_VALIDATION
+#if IRIS_SLIDE_ONNX_RUNTIME
 #include "IrisSlideModelValidation.hpp"
 #include "IrisSlideModel.hpp"
 
@@ -776,6 +776,6 @@ TEST_CASE("Validation asked for in a build without ONNX Runtime is refused, nami
     const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path};
     const Iris::Result created = IrisSlide::create_encoder(desc, {.validate = true}, std::make_unique<TissueSource>(SLIDE), encoder);
     CHECK(created.failed());
-    CHECK_THAT(created.message, ContainsSubstring("IRIS_SLIDE_VALIDATION=ON"));
+    CHECK_THAT(created.message, ContainsSubstring("IRIS_SLIDE_ONNX_RUNTIME=ON"));
 }
 #endif

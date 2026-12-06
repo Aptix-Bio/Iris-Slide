@@ -37,7 +37,7 @@ constexpr std::uint32_t CIPHER_CANDIDATES_ACROSS = 16;
 /// entry or more than 65,536; a lambda not finite and at least 0; no samples.
 void check_cipher (const EncoderCipher& cipher);
 
-/// Whether this build runs a trained model through ONNX Runtime (IRIS_SLIDE_VALIDATION).
+/// Whether this build runs a trained model through ONNX Runtime (IRIS_SLIDE_ONNX_RUNTIME).
 bool is_validation_built () noexcept;
 
 

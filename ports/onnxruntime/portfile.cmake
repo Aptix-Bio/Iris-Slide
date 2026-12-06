@@ -1,5 +1,6 @@
-# ModelValidation_32.12 (RTM Encode_24): ONNX Runtime from Microsoft's NuGet package, for the encoder's
-# opt-in check of a trained model (IRIS_SLIDE_VALIDATION). The package holds every platform's
+# ModelValidation_32.12, GpuInference_37 (RTM Api_08, Encode_24): ONNX Runtime from Microsoft's NuGet
+# package, which runs a slide's model for read_tile's cipher and the encoder's check of a trained
+# model (IRIS_SLIDE_ONNX_RUNTIME). The package holds every platform's
 # shared library and one set of headers; its SHA-512 equals the packageHash NuGet's catalog
 # publishes for 1.32.0 (https://api.nuget.org/v3/registration5-gz-semver2/microsoft.ml.onnxruntime/1.32.0.json,
 # published 2026-11-13), the version Iris-Slide validates a slide's model with. Each library is
@@ -12,18 +13,25 @@ vcpkg_download_distfile(archive
 )
 vcpkg_extract_source_archive(package ARCHIVE "${archive}" NO_REMOVE_ONE_LEVEL)
 
+# The package's runtimes: osx-arm64, linux-x64, linux-arm64, win-x64 and win-arm64 (read from the
+# package, 2026-12-06), so every 64-bit target Iris-Slide builds for but Intel macOS.
+if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm64")
+    set(cpu "arm64")
+else()
+    set(cpu "x64")
+endif()
 if(VCPKG_TARGET_IS_OSX)
     set(runtime "osx-arm64")
     set(shared "libonnxruntime.dylib")
     set(installed "libonnxruntime.1.dylib")
     set(soname "@rpath/libonnxruntime.1.dylib")
 elseif(VCPKG_TARGET_IS_LINUX)
-    set(runtime "linux-x64")
+    set(runtime "linux-${cpu}")
     set(shared "libonnxruntime.so")
     set(installed "libonnxruntime.so.1")
     set(soname "libonnxruntime.so.1")
 elseif(VCPKG_TARGET_IS_WINDOWS)
-    set(runtime "win-x64")
+    set(runtime "win-${cpu}")
     set(shared "onnxruntime.dll")
     set(installed "onnxruntime.dll")
     set(soname "")

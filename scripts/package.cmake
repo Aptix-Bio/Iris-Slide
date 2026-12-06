@@ -10,7 +10,7 @@ execute_process(COMMAND "${CMAKE_COMMAND}" --install "${BUILD}" --prefix "${stag
 if(NOT result EQUAL 0)
     message(FATAL_ERROR "package: cmake --install ${BUILD} failed (${result})")
 endif()
-file(COPY "${root}/LICENSE" "${root}/README.md" DESTINATION "${stage}")
+file(COPY "${root}/LICENSE" "${root}/README.md" "${root}/licenses" DESTINATION "${stage}")
 file(GLOB contents RELATIVE "${stage}" "${stage}/*")
 execute_process(COMMAND "${CMAKE_COMMAND}" -E tar czf "${ARCHIVE}" -- ${contents}
                 WORKING_DIRECTORY "${stage}" RESULT_VARIABLE result)

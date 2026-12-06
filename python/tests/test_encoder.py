@@ -72,9 +72,9 @@ class EncoderBindingTest(unittest.TestCase):
         # The source is absent, so a validate the core took is refused naming it; a validate the core
         # refused (a build without ONNX Runtime) names the build option instead.
         with tempfile.TemporaryDirectory() as folder:
-            with self.assertRaisesRegex(RuntimeError, "absent.dcm|IRIS_SLIDE_VALIDATION"):
+            with self.assertRaisesRegex(RuntimeError, "absent.dcm|IRIS_SLIDE_ONNX_RUNTIME"):
                 create_encoder(str(Path(folder) / "absent.dcm"), folder, validate=True)
-            with self.assertRaisesRegex(RuntimeError, "absent.dcm|IRIS_SLIDE_VALIDATION"):
+            with self.assertRaisesRegex(RuntimeError, "absent.dcm|IRIS_SLIDE_ONNX_RUNTIME"):
                 encode_slide_file(str(Path(folder) / "absent.dcm"), folder, show_progress=False, validate=True)
 
     # RTM Encode_22

@@ -76,6 +76,8 @@ Each stored quality of the test slide by its size in MB (smaller to the right) a
 
 **One encode writes all of it, by default.** The encoder chooses tissue tiles, trains the model on them, fits the codebook to what the model leaves, picks and codes each finest-layer tile's corrections as it compresses the tile, and lays the cipher down before the tile table that points at it, so the slide is sealed once. On the test slide at AV1 quality 80 this adds about 1 MB to a 49 MB slide and raises two held-out windows from 35.16 and 35.03 dB to 35.76 and 35.57 dB after the GPU's ASTC 4 × 4 encode.
 
+**Reading applies it.** `read_tile` returns each tile corrected by the slide's model and codebook wherever the slide carries them, through ONNX Runtime, which picks the device it runs on; `TileReadInfo::correction` says which form a read returned, and `TileCorrection::DECODED` asks for the tile as decoded ([reading a slide's cipher](docs/slide_model.md#reading-a-slides-cipher)).
+
 **The reference model** is Iris Slide's default: a small model trained by Iris Slide's own C++, which gives the same model on every CPU platform ([details](docs/slide_model.md#the-reference-model)).
 
 ![The reference model](docs/reference_model.svg)
@@ -123,7 +125,7 @@ The build system provides several configurable options to customize your build:
 | `IRIS_BUILD_ENCODER` | `ON` | Build the encoder executable for converting WSI files |
 | `IRIS_BUILD_PYTHON` | `OFF` | Build Python bindings |
 | `IRIS_SYSTEM_DEPENDENCIES` | `OFF` | Find the dependencies installed on the system instead of through vcpkg |
-| `IRIS_SLIDE_VALIDATION` | `OFF` | Link ONNX Runtime so the encoder can run a trained model through it before embedding it (`--validate on`; [validation](docs/slide_model.md#validation-in-onnx-runtime)) |
+| `IRIS_SLIDE_ONNX_RUNTIME` | `ON` (where Iris Slide is the project built) | Link ONNX Runtime, so `read_tile` returns each tile corrected by the slide's cipher ([reading a slide's cipher](docs/slide_model.md#reading-a-slides-cipher)) and the encoder can check a trained model before embedding it (`--validate on`; [validation](docs/slide_model.md#validation-in-onnx-runtime)). Off, tiles read as decoded |
 
 ## Python
 [![Conda Version](https://img.shields.io/conda/vn/conda-forge/iris-slide.svg?style=for-the-badge&logo=anaconda)](https://anaconda.org/conda-forge/iris-slide) 
@@ -189,7 +191,7 @@ const irisSlide = await createModule();
 - `--codebook`: the codebook's entries, added after the model; `0` for the model alone (default 16)
 - `--lambda`: the codebook's rate weight, a cell's entry costing its squared error plus λ times its bits (default 30)
 - `--samples`: the tissue tiles the model trains on, a quarter held out (default 64)
-- `--validate`: `on` to run the trained model through ONNX Runtime before it is embedded (default `off`; needs a build with `IRIS_SLIDE_VALIDATION=ON`)
+- `--validate`: `on` to run the trained model through ONNX Runtime before it is embedded (default `off`; needs a build with `IRIS_SLIDE_ONNX_RUNTIME=ON`)
 
 The cipher's options are described in full in [docs/slide_model.md](docs/slide_model.md#options).
 
@@ -528,7 +530,7 @@ written = Encoder.encode_slide_file(
 )                           # an option left out takes the encoder's default (every core for concurrency)
 ```
 
-**Parameters:** `source`, `outdir` (default: the source's folder), `encoding` (`'jpeg'`, the default, or `'av1'`), `quality`, `subsampling` (left out, the encoding's default: `'422'` for JPEG, `'420'` for AV1, its only chroma), `effort` (AV1 only: `0`, the fastest and the default, to `6`, the slowest and usually the smallest), `layer_step`, `memory_budget` (bytes; 0 is half of physical memory, held lower while the system reports memory pressure), `concurrency` (at least 1; left out, every core), `i2s_attributes` (the slide's Iris Interoperability Specification attributes as key and value text, written as its `METADATA_I2S` attributes; a key that is not ASCII or a value that is not UTF-8 is refused naming it), `i2s_version` (the I2S version, `major << 8 | minor`, so I2S 0.1 is 1; required with `i2s_attributes`), `model` (`'reference'`, the default, or `'none'`), `codebook_entries` (16; 0 for the model alone), `codebook_lambda` (30), `samples` (64), `validate` (run the trained model through ONNX Runtime first; needs a build with `IRIS_SLIDE_VALIDATION=ON`), `show_progress`. A trainer of the caller's own is C++'s for now ([why](docs/slide_model.md#options)). The lower-level calls are `create_encoder`, `dispatch_encoder`, `encoder_progress` and `interrupt_encoder`.
+**Parameters:** `source`, `outdir` (default: the source's folder), `encoding` (`'jpeg'`, the default, or `'av1'`), `quality`, `subsampling` (left out, the encoding's default: `'422'` for JPEG, `'420'` for AV1, its only chroma), `effort` (AV1 only: `0`, the fastest and the default, to `6`, the slowest and usually the smallest), `layer_step`, `memory_budget` (bytes; 0 is half of physical memory, held lower while the system reports memory pressure), `concurrency` (at least 1; left out, every core), `i2s_attributes` (the slide's Iris Interoperability Specification attributes as key and value text, written as its `METADATA_I2S` attributes; a key that is not ASCII or a value that is not UTF-8 is refused naming it), `i2s_version` (the I2S version, `major << 8 | minor`, so I2S 0.1 is 1; required with `i2s_attributes`), `model` (`'reference'`, the default, or `'none'`), `codebook_entries` (16; 0 for the model alone), `codebook_lambda` (30), `samples` (64), `validate` (run the trained model through ONNX Runtime first; needs a build with `IRIS_SLIDE_ONNX_RUNTIME=ON`), `show_progress`. A trainer of the caller's own is C++'s for now ([why](docs/slide_model.md#options)). The lower-level calls are `create_encoder`, `dispatch_encoder`, `encoder_progress` and `interrupt_encoder`.
 
 ## JavaScript Detailed Examples
 

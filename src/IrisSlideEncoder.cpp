@@ -54,7 +54,7 @@
 #include "IrisSlideEncoderFit.hpp"
 #include "IrisSlideFidelity.hpp"
 #include "IrisSlideModel.hpp"
-#if IRIS_SLIDE_VALIDATION
+#if IRIS_SLIDE_ONNX_RUNTIME
 #include "IrisSlideModelValidation.hpp"
 #endif
 
@@ -781,7 +781,7 @@ void Encoder_t::fit_codebook () noexcept
         // RTM Encode_22: the caller's inference is called under a claim, none once the encode has stopped.
         const InferenceClaim claim(*this);
         if (!claim.held()) return;
-#if IRIS_SLIDE_VALIDATION
+#if IRIS_SLIDE_ONNX_RUNTIME
         // RTM Encode_24: the model run through ONNX Runtime before anything is fitted to it or embedded.
         if (_cipher.validate) (void)validate_model(_model, _held_samples.empty() ? _train_samples : _held_samples, RECUT_TILE);
 #endif

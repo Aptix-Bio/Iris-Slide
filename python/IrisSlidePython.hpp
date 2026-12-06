@@ -53,23 +53,26 @@ inline void raise_if_failed (const Iris::Result& result)
 {
     if (result.failed()) throw std::runtime_error(result.message);
 }
-inline TileReadDesc tile_read_desc (const Slide& slide, unsigned layer, unsigned tile, std::optional<std::uint16_t> z_plane)
+inline TileReadDesc tile_read_desc (const Slide& slide, unsigned layer, unsigned tile, std::optional<std::uint16_t> z_plane,
+                                    TileCorrection correction = TileCorrection::CIPHER)
 {
-    return {.slide = slide, .layer = layer, .tile = tile, .z_plane = z_plane.value_or(Z_PLANE_SHOWN)};
+    return {.slide = slide, .layer = layer, .tile = tile, .z_plane = z_plane.value_or(Z_PLANE_SHOWN), .correction = correction};
 }
-inline TileReadInfo _get_tile_read_info (const Slide& slide, unsigned layer, unsigned tile, std::optional<std::uint16_t> z_plane)
+inline TileReadInfo _get_tile_read_info (const Slide& slide, unsigned layer, unsigned tile, std::optional<std::uint16_t> z_plane,
+                                         TileCorrection correction = TileCorrection::CIPHER)
 {
     TileReadInfo info;
-    raise_if_failed(get_tile_read_info(tile_read_desc(slide, layer, tile, z_plane), info));
+    raise_if_failed(get_tile_read_info(tile_read_desc(slide, layer, tile, z_plane, correction), info));
     return info;
 }
 /// The tile as a [length, length, 4] RGBA array, and what the read wrote; a tile that is not encoded
 /// (NULL_TILE) gives an empty array. The interpreter lock is released while the tile decodes.
 inline std::pair<py::array_t<uint8_t>, TileReadInfo> _read_tile (const Slide& slide, unsigned layer, unsigned tile,
-                                                                std::optional<std::uint16_t> z_plane)
+                                                                std::optional<std::uint16_t> z_plane,
+                                                                TileCorrection correction = TileCorrection::CIPHER)
 {
-    const TileReadDesc desc = tile_read_desc(slide, layer, tile, z_plane);
-    TileReadInfo info = _get_tile_read_info(slide, layer, tile, z_plane);
+    const TileReadDesc desc = tile_read_desc(slide, layer, tile, z_plane, correction);
+    TileReadInfo info = _get_tile_read_info(slide, layer, tile, z_plane, correction);
     if (!info.z_planes) return {py::array_t<uint8_t>(), info};
     auto array  = py::array_t<uint8_t>(std::vector<size_t>{info.length, info.length, RGBA_BYTES});
     auto pixels = Iris::Wrap_weak_buffer_fom_data(array.mutable_data(0), array.size());
@@ -146,6 +149,7 @@ struct CipherReadInfo {
     float                                 codebook_multiplier = 0.f;
     py::bytes                             codebook;
     Iris::File::constants::CipherStreams  tile_streams        = Iris::File::constants::CipherStreams::CIPHER_STREAM_UNDEFINED;
+    std::string                           model_refusal;
 };
 /// The bytes of @p buffer, copied; empty bytes for none.
 inline py::bytes copied (const Iris::Buffer& buffer)
@@ -162,7 +166,7 @@ inline CipherReadInfo _get_cipher (const Slide& slide, std::uint32_t layer)
             .codebook_role = got.codebook.role, .codebook_entries = got.codebook.entries,
             .codebook_values = got.codebook.values, .codebook_dtype = got.codebook.dtype,
             .codebook_multiplier = got.codebook.multiplier, .codebook = copied(got.codebook.stored),
-            .tile_streams = got.tile_streams};
+            .tile_streams = got.tile_streams, .model_refusal = std::string(got.model_refusal)};
 }
 // RTM Api_10
 /// What get_clinical_stream hands back, the stream as bytes, copied, since a Python object can outlive
@@ -451,6 +455,11 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .def_readonly("source_format",      &AssociatedImageInfo::sourceFormat);
 //        .def_readonly("orientation",        &AssociatedImageInfo::orientation);
     
+    // RTM Api_04, Api_08
+    py::enum_<TileCorrection>                               (m, "TileCorrection")
+        .value("CIPHER",                    TileCorrection::CIPHER)
+        .value("DECODED",                   TileCorrection::DECODED);
+
     py::class_<TileReadInfo>                                (m, "TileReadInfo")
         .def_readonly("length",             &TileReadInfo::length,       "The tile length: pixels across and down")
         .def_readonly("bytes",              &TileReadInfo::bytes,        "The bytes of the pixels; 0 for a tile that is not encoded")
@@ -460,6 +469,7 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .def_readonly("z_planes",           &TileReadInfo::z_planes,     "The focal planes the tile carries; 0 for a tile that is not encoded")
         .def_readonly("scale",              &TileReadInfo::scale,        "The layer's SCALE as the file records it")
         .def_readonly("global_index",       &TileReadInfo::global_index, "The global tile index")
+        .def_readonly("correction",         &TileReadInfo::correction,   "Which form the read returns: CIPHER where it applied the slide's cipher, DECODED otherwise")
         .doc() = "What a read of one tile wrote";
 
     py::class_<TileGetInfo>                                 (m, "TileGetInfo")
@@ -500,6 +510,7 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .def_readonly("codebook_multiplier", &CipherReadInfo::codebook_multiplier, "A value times this is a correction in 8-bit units")
         .def_readonly("codebook",           &CipherReadInfo::codebook,         "The entries one after another, copied; empty for none")
         .def_readonly("tile_streams",       &CipherReadInfo::tile_streams,     "What read_tile_indices reads; undefined for none")
+        .def_readonly("model_refusal",      &CipherReadInfo::model_refusal,    "Why ONNX Runtime refused the layer's model, so read_tile returns its tiles as decoded; empty when it was loaded or there is none")
         .doc() = "The cipher entry serving a layer, as get_cipher reads it";
     py::class_<TileIndicesInfo>                             (m, "TileIndicesInfo")
         .def_readonly("cells",              &TileIndicesInfo::cells,           "The indices written: (tile length / 4) squared")
@@ -538,10 +549,11 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
              py::arg("x_tile_index")= 0,
              py::arg("y_tile_index")= 0)
         .def("read_tile",                   &_read_tile,
-             "Decode one tile: its [length, length, 4] RGBA array and what the read wrote (TileReadInfo). z_plane names the focal plane, the AV1 stream's shown frame from 0 (Iris-Slide's encoder writes them in Z order); left out, the plane Iris-Slide shows. A tile that is not encoded gives an empty array and z_planes 0. Raises RuntimeError when the tile cannot be read.",
+             "Decode one tile: its [length, length, 4] RGBA array and what the read wrote (TileReadInfo). z_plane names the focal plane, the AV1 stream's shown frame from 0 (Iris-Slide's encoder writes them in Z order); left out, the plane Iris-Slide shows. correction CIPHER, the default, returns the tile corrected by the slide's model and codebook where the slide carries them and this build has ONNX Runtime, DECODED the tile as decoded; TileReadInfo.correction says which it returned. A tile that is not encoded gives an empty array and z_planes 0. Raises RuntimeError when the tile cannot be read.",
              py::arg("layer") = 0,
              py::arg("tile") = 0,
-             py::arg("z_plane") = py::none())
+             py::arg("z_plane") = py::none(),
+             py::arg("correction") = TileCorrection::CIPHER)
         .def("get_tile",                    &_get_tile,
              "The tile's stream as the file stores it, still encoded, as bytes (a copy), and what get_tile says of it (TileGetInfo); a Z-stacked tile's focal planes are all in its one stream. A tile that is not encoded gives empty bytes and z_planes 0. Raises RuntimeError when the tile cannot be got.",
              py::arg("layer") = 0,
@@ -558,7 +570,8 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
              "What read_tile would write, with nothing decoded",
              py::arg("layer") = 0,
              py::arg("tile") = 0,
-             py::arg("z_plane") = py::none())
+             py::arg("z_plane") = py::none(),
+             py::arg("correction") = TileCorrection::CIPHER)
         .def("read_slide_tile_channels",    &_read_slide_tile_channels,
              "The tile's red, green and blue as a [3, length, length] numpy array, length the slide's tile length",
              py::arg("layer_index") = 0,

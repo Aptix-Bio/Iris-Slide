@@ -135,7 +135,7 @@ flowchart TD
     A["1 · Candidates: a grid of up to 16 × 16 finest-layer tiles,<br/>each read from the source and scored for tissue"] --> B["2 · Samples: the best-scoring tiles with tissue (64 by default),<br/>compressed with the slide's settings and decoded as a viewer decodes them"]
     B --> C["3 · Trainer: the reference model, or yours,<br/>handed the samples and a completion"]
     C -- "completion: Result, model" --> V{"validate?"}
-    V -- "yes" --> R["4 · ONNX Runtime runs the model<br/>(build option IRIS_SLIDE_VALIDATION)"]
+    V -- "yes" --> R["4 · ONNX Runtime runs the model<br/>(build option IRIS_SLIDE_ONNX_RUNTIME)"]
     V -- "no" --> D
     R --> D["5 · Codebook: fitted to the model's residual on the training samples"]
     D --> E["6 · Main encode: every tile compressed as before; each finest-layer tile<br/>also decoded, corrected, its cells' entries chosen and rANS-coded"]
@@ -368,7 +368,7 @@ IrisSlide::Result create_encoder_with_my_model (const IrisSlide::EncoderDesc& de
     IrisSlide::EncoderCipher cipher;
     cipher.model    = IrisSlide::EncoderModel::MODEL_CALLER;
     cipher.trainer  = my_trainer;
-    cipher.validate = true;   // check the model in ONNX Runtime before it is embedded (an IRIS_SLIDE_VALIDATION build)
+    cipher.validate = true;   // check the model in ONNX Runtime before it is embedded (an IRIS_SLIDE_ONNX_RUNTIME build)
     return IrisSlide::create_encoder(desc, cipher, encoder);
 }
 ```
@@ -386,7 +386,7 @@ A model that loads in your trainer may still fail in a viewer. With `EncoderCiph
 
 Any failure fails the encode, naming the check: for example *"the slide's model does not run in ONNX Runtime: its input is named "input"; the contract names it "tiles""*.
 
-Validation needs a build configured with **`IRIS_SLIDE_VALIDATION=ON`**, which adds vcpkg's `validation` feature: ONNX Runtime's prebuilt library from Microsoft's NuGet package, pinned by SHA-512 (`ports/onnxruntime`). It is off by default so that a release carries no ONNX Runtime, and asking for `validate` in such a build is refused by name. On the test slide the reference model's graph in ONNX Runtime agrees with its C++ inference to within 0.000087 (0.02 of an 8-bit level), and validation leaves the written slide byte for byte the same.
+Validation runs in any build with ONNX Runtime, **`IRIS_SLIDE_ONNX_RUNTIME`**, on by default where Iris Slide is the project built, which adds vcpkg's `onnxruntime` feature: ONNX Runtime's prebuilt library from Microsoft's NuGet package, pinned by SHA-512 (`ports/onnxruntime`). Validation runs the model on ONNX Runtime's CPU provider, the reference, and asking for `validate` in a build without ONNX Runtime is refused by name. On the test slide the reference model's graph in ONNX Runtime agrees with its C++ inference to within 0.000087 (0.02 of an 8-bit level), and validation leaves the written slide byte for byte the same.
 
 ## Options
 
@@ -398,7 +398,7 @@ Validation needs a build configured with **`IRIS_SLIDE_VALIDATION=ON`**, which a
 | `codebook_lambda` | `--lambda X` | `codebook_lambda=X` | 30 | finite, at least 0 |
 | `samples` | `--samples N` | `samples=N` | 64 | tissue tiles trained on, a quarter held out |
 | `trainer` | | | none | required with `MODEL_CALLER`, refused otherwise; C++ only for now (see below) |
-| `validate` | `--validate on\|off` | `validate=True` | off | needs `IRIS_SLIDE_VALIDATION=ON` |
+| `validate` | `--validate on\|off` | `validate=True` | off | needs `IRIS_SLIDE_ONNX_RUNTIME=ON` |
 
 **A trainer from Python** is later work: the encoder calls a model's inference on its worker threads, several at once, for every finest-layer tile, and a Python callable would hold the interpreter lock on each call and serialise the workers. A Python caller trains elsewhere and adds the model to the written slide with `append_cipher` (below).
 
@@ -478,7 +478,16 @@ The C++ call also takes tiles already coded (`tile_lanes`, `frequencies`, `preci
 
 ## Reading a slide's cipher
 
-`IrisSlideTiles.hpp`:
+**`read_tile` applies the cipher for you.** Where a slide carries a cipher for a layer, `read_tile` returns each tile corrected by its model and each cell's codebook entry, as a viewer adds them, and `TileReadInfo::correction` says `TileCorrection::CIPHER`. Ask for `TileReadDesc::correction = TileCorrection::DECODED` (Python `correction=Slide.TileCorrection.DECODED`) for the tile as its codec decodes it. The model runs in ONNX Runtime, loaded once when the slide opens; ONNX Runtime chooses the device, preferring a GPU where its build has a provider for one and its CPU otherwise. A build without ONNX Runtime (`IRIS_SLIDE_ONNX_RUNTIME=OFF`) returns every tile as decoded and says so, as does a slide whose model ONNX Runtime refuses; `get_cipher`'s `model_refusal` says why. Builds and wheels carry ONNX Runtime's library beside Iris-Slide's, with its license and third-party notices.
+
+```cpp
+Iris::Buffer pixels;
+IrisSlide::TileReadInfo info;
+IrisSlide::read_tile({.slide = slide, .layer = finest, .tile = 5}, pixels, info);   // corrected where the slide has a cipher
+bool corrected = info.correction == IrisSlide::TileCorrection::CIPHER;
+```
+
+The pieces are also there to read on their own, in `IrisSlideTiles.hpp`:
 
 - `get_cipher({.slide, .layer}, info)` hands back the entry serving a layer: the layers it serves, the model (contract and serialised bytes), the codebook (role, entries, values a cell, type, multiplier, stored values) and the tile streams' format. A slide or layer without one is a success with every field empty.
 - `read_tile_indices({.slide, .layer, .tile}, indices, info)` decodes a tile's indices, one a cell, row-major; a tile that stores none writes entry 0 throughout.
