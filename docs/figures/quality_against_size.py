@@ -48,7 +48,8 @@ def name_rungs(axis: Axes, rungs: list[dict[str, float]], bar_psnr: float) -> No
     """Each rung's quality and slide size, written beside its point."""
     for r in rungs:
         axis.annotate(f"q{r['quality']}, {r['slide_mb']:.1f} MB", (r["slide_mb"], r["psnr_db"] - bar_psnr),
-                      textcoords="offset points", xytext=(7, 6), fontsize=9, color=LIGHT["ink"])
+                      textcoords="offset points", xytext=(9, 0), va="center", fontsize=9,
+                      color=LIGHT["ink"])   # level with the point, to its right: clear of the rising line and of the bar
 
 
 def main() -> None:
@@ -74,15 +75,15 @@ def main() -> None:
                       label=f"{name} {suffix}")
             if drawn == "model":   # each rung named once, beside its point with the model
                 name_rungs(axis, rungs, bar["psnr_db"])
-    axis.annotate(f"Original: JPEG q90, {reference:.1f} MB", (reference, 0.0), textcoords="offset points", xytext=(8, 6),
-                  fontsize=9, fontweight="bold", color=LIGHT["ink"])   # the slide every rung is compared with
-    axis.set_xlim(170, 25)   # reversed: smaller slides to the right
+    axis.annotate(f"Original: JPEG q90, {reference:.1f} MB", (reference, 0.0), textcoords="offset points", xytext=(-8, 6),
+                  ha="right", fontsize=9, fontweight="bold", color=LIGHT["ink"])   # the slide every rung is compared with
+    axis.set_xlim(25, 185)   # size grows to the right, as an axis is read; room for the largest rung's label
     gains = [r["psnr_db"] - bar["psnr_db"] for r in data["rungs"]]
     lowest, highest = math.floor(min(gains) / TICK_DB), math.ceil(max(gains) / TICK_DB)
     ticks = [step * TICK_DB for step in range(lowest, highest + 1)]
     axis.set_yticks(ticks, ["0" if tick == 0 else f"{tick:+.1f}" for tick in ticks])
-    axis.set_xticks([150, 125, 100, 75, 50])
-    axis.set_xlabel(f"stored slide size (MB), smaller slides to the right; JPEG q90 is {reference:.1f} MB")
+    axis.set_xticks([50, 75, 100, 125, 150, 175])
+    axis.set_xlabel(f"stored slide size (MB); JPEG q90 is {reference:.1f} MB")
     axis.set_ylabel("PSNR against the bar (dB), before a viewer's block encode")
     handles, labels = axis.get_legend_handles_labels()   # the series in columns by codec, the bar last
     order = [1, 2, 3, 4, 0]

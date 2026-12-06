@@ -7,6 +7,7 @@
 #include <assert.h>
 #include <concepts>
 #include "IrisSlidePriv.hpp"
+#include "IrisSlideCipher.hpp"
 
 namespace IrisSlide {
 Iris::Result is_iris_slide_file(const std::string &file_path) noexcept
@@ -77,6 +78,38 @@ Iris::Result get_slide_info(const Slide &slide, SlideInfo& info) noexcept
         return codec_failure(SlideError::SLIDE_INFO_UNREADABLE, std::string("Failed to read slide info: ") + e.what());
     }
 }
+// RTM Api_10
+Iris::Result get_clinical_stream(const Slide& slide, ClinicalStreamInfo& info) noexcept
+{
+    // Preconditions: none on the caller; a null slide is refused. @p info is written only on success.
+    using Iris::File::constants::ClinicalEncodings;
+    const auto unreadable = [](const std::string& why) {
+        return codec_failure(SlideError::SLIDE_INFO_UNREADABLE, "the slide's clinical stream was not read: " + why);
+    };
+    try {
+        if (!slide) return unreadable("no slide was given");
+        // IFE lifts the stream's range and encoding without copying the stream (IFE's
+        // Abstraction::File::clinicalOffset), so the bytes are handed out in place in the mapping.
+        const Iris::File::Abstraction::File& file = slide->abstraction();
+        if (file.clinicalOffset == Iris::File::constants::NULL_OFFSET) {
+            info = ClinicalStreamInfo {};
+            return Iris::Result::success();
+        }
+        // IFE refuses at open a slide whose stream runs past the file, so the range lies in the mapping.
+        const auto encoding = static_cast<ClinicalEncodings>(file.clinicalEncoding);
+        if (encoding == ClinicalEncodings::CLINICAL_UNDEFINED || Iris::File::constants::member_name(encoding).empty())
+            return unreadable("clinical encoding " + std::to_string(file.clinicalEncoding) + " names no serialization IFE defines");
+        info = ClinicalStreamInfo {
+            .encoding = encoding,
+            .stream   = Iris::Wrap_weak_buffer_fom_data(slide->get_slide_parser().data() + file.clinicalOffset, file.clinicalSize),
+        };
+        return Iris::Result::success();
+    } catch (const std::exception& e) {
+        return unreadable(e.what());
+    } catch (...) {
+        return unreadable("an unknown exception in get_clinical_stream");
+    }
+}
 Buffer read_slide_tile(const SlideTileReadInfo &info) noexcept
 {
     try {
@@ -118,15 +151,24 @@ static Result tile_boundary(const TileReadDesc& desc, Read&& read) noexcept
         return unreadable("an exception of an unknown type");
     }
 }
+/// What a read of @p desc writes: the slide's info, and the form it returns, the corrected tile where
+/// the slide's cipher applies to an encoded tile (RTM Api_08; ReadTileCorrected_37.3).
+static TileReadInfo read_info(const Slide_t& slide, const TileReadDesc& desc)
+{
+    TileReadInfo info = slide.tile_read_info(desc);
+    info.correction = info.z_planes != 0 ? read_correction(slide, desc) : TileCorrection::DECODED;
+    return info;
+}
 Result get_tile_read_info(const TileReadDesc& desc, TileReadInfo& info) noexcept
 {
-    return tile_boundary(desc, [&desc, &info](const Slide_t& slide) { info = slide.tile_read_info(desc); });
+    return tile_boundary(desc, [&desc, &info](const Slide_t& slide) { info = read_info(slide, desc); });
 }
 Result read_tile(const TileReadDesc& desc, Buffer& pixels, TileReadInfo& info) noexcept
 {
     return tile_boundary(desc, [&desc, &pixels, &info](const Slide_t& slide) {
-        info = slide.tile_read_info(desc);
+        info = read_info(slide, desc);
         slide.read_tile(desc, info, pixels);
+        if (info.correction == TileCorrection::CIPHER) correct_tile(slide, desc, info, pixels);
     });
 }
 // RTM Api_07

@@ -15,9 +15,12 @@
  */
 #ifndef IrisSlideCell_hpp
 #define IrisSlideCell_hpp
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
+#include "IrisSlideFidelity.hpp"   // Fidelity::PEAK, an 8-bit value's range
 #include "IrisSlideTiles.hpp"      // Cipher::CELL_SIDE, the public cell edge
 #include "IrisSlideGeometry.hpp"   // RGB_BYTES
 
@@ -33,6 +36,16 @@ constexpr std::uint32_t OUTPUTS     = CELL_PIXELS * CHANNELS;  ///< 48 correctio
 constexpr std::uint32_t cells_across (std::uint32_t tile_length) noexcept { return tile_length / CELL_SIDE; }
 constexpr std::uint32_t cells_of (std::uint32_t tile_length) noexcept { return cells_across(tile_length) * cells_across(tile_length); }
 constexpr std::size_t   tile_bytes (std::uint32_t tile_length) noexcept { return std::size_t{tile_length} * tile_length * CHANNELS; }
+
+/// The 8-bit value a viewer draws: @p decoded plus 255 times its @p correction plus its cell's codebook
+/// @p entry in 8-bit units, clamped once to 0..255 and rounded to nearest, halves away from zero. The
+/// encoder scores a slide (drawn_tile) and read_tile corrects a tile (correct_tile) through this one
+/// formula, so a tile read back is the tile the encoder's log scored.
+inline std::uint8_t drawn_value (std::uint8_t decoded, double correction, double entry) noexcept
+{
+    return static_cast<std::uint8_t>(
+        std::lround(std::clamp(static_cast<double>(decoded) + Fidelity::PEAK * correction + entry, 0.0, Fidelity::PEAK)));
+}
 
 } // namespace IrisSlide::Model
 #endif /* IrisSlideCell_hpp */

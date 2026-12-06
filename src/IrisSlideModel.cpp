@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace IrisSlide::Model {
 namespace {
@@ -300,6 +301,9 @@ private:
     std::vector<std::uint8_t> _bytes;
 };
 
+constexpr std::uint64_t ONNX_FLOAT   = 1;    // TensorProto.DataType FLOAT, and the integer profile's
+constexpr std::uint64_t ONNX_UINT8   = 2;    // UINT8 and INT32 (D41)
+constexpr std::uint64_t ONNX_INT32   = 6;
 constexpr std::uint64_t ONNX_FLOAT16 = 10;   // TensorProto.DataType FLOAT16
 constexpr std::uint64_t ONNX_INTS    = 7;    // AttributeProto.INTS
 constexpr std::uint64_t ONNX_IR      = 10;
@@ -337,6 +341,30 @@ Proto initializer (std::string_view name, std::span<const std::int64_t> dims, st
     return tensor;
 }
 
+/// An initializer of ONNX type @p type holding @p bytes as stored, little-endian.
+Proto raw_initializer (std::string_view name, std::span<const std::int64_t> dims, std::uint64_t type, std::span<const std::uint8_t> bytes)
+{
+    Proto tensor;
+    for (const std::int64_t dim : dims) tensor.varint(onnx_field::tensor::DIMS, static_cast<std::uint64_t>(dim));
+    tensor.varint(onnx_field::tensor::DATA_TYPE, type).text(onnx_field::tensor::NAME, name);
+    tensor.bytes(onnx_field::tensor::RAW_DATA, bytes);
+    return tensor;
+}
+
+/// @p values as 32-bit little-endian words: int32 as they are, float32 by their bits.
+template <typename Value>
+    requires (sizeof(Value) == sizeof(std::uint32_t))
+std::vector<std::uint8_t> words_of (std::span<const Value> values)
+{
+    constexpr std::uint32_t BYTE_BITS = 8;
+    std::vector<std::uint8_t> bytes;
+    for (const Value value : values) {
+        const auto word = std::bit_cast<std::uint32_t>(value);
+        for (std::uint32_t b = 0; b < sizeof(word); ++b) bytes.push_back(static_cast<std::uint8_t>(word >> (BYTE_BITS * b)));
+    }
+    return bytes;
+}
+
 Proto ints_attribute (std::string_view name, std::span<const std::int64_t> values)
 {
     Proto attribute;
@@ -358,6 +386,140 @@ Proto conv (std::string_view input, std::string_view weight, std::string_view bi
     return node;
 }
 
+/// A QLinearConv node reading @p input, its scale and zero point named `<input>.scale` and
+/// `<input>.zero`, through @p layer's weights and bias to @p output, in ONNX's input order: x,
+/// x_scale, x_zero_point, w, w_scale, w_zero_point, y_scale, y_zero_point, B.
+Proto qlinear_conv (const std::string& input, const std::string& layer, const std::string& output, std::int64_t kernel, std::int64_t pad)
+{
+    Proto node;
+    for (const std::string& name : {input, input + ".scale", input + ".zero", layer + ".weight", layer + ".weight.scale",
+                                    layer + ".weight.zero", output + ".scale", output + ".zero", layer + ".bias"})
+        node.text(onnx_field::node::INPUT, name);
+    node.text(onnx_field::node::OUTPUT, output).text(onnx_field::node::OP_TYPE, "QLinearConv");
+    const std::array<std::int64_t, 2> kernels {kernel, kernel};
+    const std::array<std::int64_t, 4> pads {pad, pad, pad, pad};
+    node.message(onnx_field::node::ATTRIBUTE, ints_attribute("kernel_shape", kernels));
+    node.message(onnx_field::node::ATTRIBUTE, ints_attribute("pads", pads));
+    return node;
+}
+
+// MARK: - Integer inference's arithmetic (D41)
+
+/// A patch's values, as the integer forward pass gathers them: (R * PATCH_SIDE + C) * CHANNELS + ch.
+using Patch = std::array<std::int32_t, PATCH_INPUTS>;
+
+/// The uint8 values of the 8 x 8 patch of cell (@p row, @p column) of @p decoded, of edge @p length,
+/// zero beyond the tile, as the folded graph's 3 x 3 kernel reads them.
+void patch_levels (std::span<const std::uint8_t> decoded, std::uint32_t length, std::uint32_t row, std::uint32_t column, Patch& levels) noexcept
+{
+    for (std::uint32_t R = 0; R < PATCH_SIDE; ++R) {
+        for (std::uint32_t C = 0; C < PATCH_SIDE; ++C) {
+            const auto y = static_cast<std::int64_t>(row * CELL_SIDE + R) - PATCH_MARGIN;
+            const auto x = static_cast<std::int64_t>(column * CELL_SIDE + C) - PATCH_MARGIN;
+            const bool inside = y >= 0 && x >= 0 && y < length && x < length;
+            for (std::uint32_t ch = 0; ch < CHANNELS; ++ch)
+                levels[(R * PATCH_SIDE + C) * CHANNELS + ch] =
+                    inside ? decoded[(static_cast<std::size_t>(y) * length + static_cast<std::size_t>(x)) * CHANNELS + ch] : 0;
+        }
+    }
+}
+
+/// Where patch value @p k of hidden unit @p j lies in the folded graph's first weights, [HIDDEN][48][3][3]:
+/// patch pixel (R, C) lies in kernel cell (a, b) at the cell's pixel (r, c), as place_patch() put it.
+constexpr std::size_t first_at (std::uint32_t j, std::uint32_t k) noexcept
+{
+    const std::uint32_t pixel = k / CHANNELS, ch = k % CHANNELS;
+    const std::uint32_t R = pixel / PATCH_SIDE + PATCH_MARGIN, C = pixel % PATCH_SIDE + PATCH_MARGIN;
+    const std::uint32_t channel = ((R % CELL_SIDE) * CELL_SIDE + C % CELL_SIDE) * CHANNELS + ch;
+    return ((std::size_t{j} * OUTPUTS + channel) * CONV_SIDE + R / CELL_SIDE) * CONV_SIDE + C / CELL_SIDE;
+}
+
+/// @p sum x 2^-@p shift rounded to the nearest integer, ties to even, as ONNX's QuantizeLinear rounds
+/// (https://onnx.ai/onnx/operators/onnx__QuantizeLinear.html, read 2026-12-06).
+constexpr std::int64_t round_shift (std::int64_t sum, std::int32_t shift) noexcept
+{
+    if (shift <= 0) return sum * (std::int64_t{1} << -shift);
+    const std::int64_t whole = sum >> shift;   // floor, for either sign
+    const std::int64_t rest = sum - (whole << shift);
+    const std::int64_t half = std::int64_t{1} << (shift - 1);
+    return rest > half || (rest == half && (whole & 1) != 0) ? whole + 1 : whole;
+}
+
+/// The smallest exponent e with 2^e at least @p value, which is positive and finite.
+std::int32_t exponent_holding (double value) noexcept
+{
+    const int e = std::ilogb(value);
+    return std::ldexp(1.0, e) < value ? e + 1 : e;
+}
+
+/// One cell's largest hidden value and largest correction's magnitude in @p graph, the cell's patch
+/// @p levels, folded into @p largest_hidden and @p largest_output.
+void cell_ranges (const ConvGraph& graph, const Patch& levels, double& largest_hidden, double& largest_output) noexcept
+{
+    std::array<double, HIDDEN> hidden {};
+    for (std::uint32_t j = 0; j < HIDDEN; ++j) {
+        double sum = graph.first_bias[j];
+        for (std::uint32_t k = 0; k < PATCH_INPUTS; ++k) sum += double{graph.first[first_at(j, k)]} * levels[k] / EIGHT_BIT;
+        hidden[j] = std::max(sum, 0.0);
+        largest_hidden = std::max(largest_hidden, hidden[j]);
+    }
+    for (std::uint32_t k = 0; k < OUTPUTS; ++k) {
+        double sum = graph.second_bias[k];
+        for (std::uint32_t j = 0; j < HIDDEN; ++j) sum += double{graph.second[std::size_t{k} * HIDDEN + j]} * hidden[j];
+        largest_output = std::max(largest_output, std::abs(sum));
+    }
+}
+
+// RTM Encode_20
+/// The largest hidden value and the largest correction's magnitude @p graph gives on @p calibration,
+/// in float in a fixed order, for quantize() to scale its layers by.
+std::pair<double, double> calibrated_ranges (const ConvGraph& graph, std::span<const std::span<const std::uint8_t>> calibration,
+                                             std::uint32_t tile_length)
+{
+    double largest_hidden = 0.0, largest_output = 0.0;
+    Patch levels {};
+    const std::uint32_t across = cells_across(tile_length);
+    for (const std::span<const std::uint8_t> tile : calibration) {
+        for (std::uint32_t cell = 0; cell < cells_of(tile_length); ++cell) {
+            patch_levels(tile, tile_length, cell / across, cell % across, levels);
+            cell_ranges(graph, levels, largest_hidden, largest_output);
+        }
+    }
+    return {largest_hidden, largest_output};
+}
+
+/// Quantizes one layer's weights, each output's row of @p inputs in @p weights, to int8 at the
+/// output's exponent, the smallest that holds its largest weight on -127 to 127, kept to
+/// [@p lowest, @p highest] so its shift lies in 0 to 31; its biases to int32 at the input's scale
+/// @p x_scale times the weight's; refusing an output whose sum could reach SUM_BOUND.
+template <std::size_t Count, std::size_t Outputs>
+void quantize_layer (std::span<const float> weights, std::span<const float> biases, double x_scale, std::int32_t lowest, std::int32_t highest,
+                     std::array<std::int8_t, Count>& levels, std::array<std::int32_t, Outputs>& bias_levels,
+                     std::array<std::int32_t, Outputs>& exponents, const char* which)
+{
+    constexpr auto LEVEL = static_cast<double>(WEIGHT_LEVEL);
+    const std::size_t inputs = Count / Outputs;
+    for (std::size_t o = 0; o < Outputs; ++o) {
+        const std::span<const float> row = weights.subspan(o * inputs, inputs);
+        double largest = 0.0;
+        for (const float w : row) largest = std::max(largest, std::abs(double{w}));
+        const std::int32_t e = largest > 0.0 ? std::clamp(exponent_holding(largest / LEVEL), lowest, highest) : highest;
+        exponents[o] = e;
+        std::int64_t bound = 0;
+        for (std::size_t i = 0; i < inputs; ++i) {
+            const double level = std::clamp(std::nearbyint(std::ldexp(double{row[i]}, -e)), -LEVEL, LEVEL);
+            levels[o * inputs + i] = static_cast<std::int8_t>(level);
+            bound += static_cast<std::int64_t>(std::abs(level)) * HIDDEN_LEVEL_MAX;   // every input at most 255, uint8
+        }
+        const double bias = std::nearbyint(double{biases[o]} / std::ldexp(x_scale, e));
+        bound += static_cast<std::int64_t>(std::abs(bias));
+        if (bound >= SUM_BOUND)
+            throw std::invalid_argument(std::string("the ") + which + " layer's output " + std::to_string(o) + " could sum to " + std::to_string(bound) +
+                                        "; D41 keeps every sum below " + std::to_string(SUM_BOUND));
+        bias_levels[o] = static_cast<std::int32_t>(bias);
+    }
+}
+
 } // namespace
 
 // MARK: - The public calls
@@ -373,7 +535,7 @@ void cell_features (std::span<const std::uint8_t> decoded, std::uint32_t tile_le
     for (std::uint32_t cell = 0; cell < cells; ++cell) features_of(decoded, tile_length, cell, &features[std::size_t{cell} * INPUTS]);
 }
 
-void quantise (Weights& weights) noexcept
+void quantize (Weights& weights) noexcept
 {
     const auto columns = [](std::span<float> w, std::uint32_t rows, std::uint32_t cols) {
         // A column's int8 levels run from -127 to 127, symmetric, so zero is a level.
@@ -441,7 +603,7 @@ TrainResult train (const TrainDesc& desc)
             }
         }
     }
-    quantise(w);
+    quantize(w);
     return scored(desc, w);
 }
 
@@ -589,6 +751,137 @@ std::vector<std::uint8_t> onnx_model (const ConvGraph& graph)
     body.message(onnx_field::graph::INITIALIZER, initializer("first.bias", first_bias_dims, graph.first_bias));
     body.message(onnx_field::graph::INITIALIZER, initializer("second.weight", second_dims, graph.second));
     body.message(onnx_field::graph::INITIALIZER, initializer("second.bias", second_bias_dims, graph.second_bias));
+    body.message(onnx_field::graph::INPUT, value_info("tiles"));
+    body.message(onnx_field::graph::OUTPUT, value_info("corrections"));
+    Proto opset;
+    opset.text(onnx_field::opset::OPSET_DOMAIN, "").varint(onnx_field::opset::OPSET_VERSION, ONNX_OPSET);
+    Proto model;
+    model.varint(onnx_field::model::IR_VERSION, ONNX_IR).text(onnx_field::model::PRODUCER_NAME, "Iris-Slide");
+    model.message(onnx_field::model::GRAPH, body).message(onnx_field::model::OPSET_IMPORT, opset);
+    return model.data();
+}
+
+QuantizedGraph quantize (const ConvGraph& graph, std::span<const std::span<const std::uint8_t>> calibration, std::uint32_t tile_length)
+{
+    check_length(tile_length);
+    if (calibration.empty()) throw std::invalid_argument("a graph quantized on no calibration tile; D41's scales are set on at least one");
+    for (const std::span<const std::uint8_t> tile : calibration)
+        if (tile.size() != tile_bytes(tile_length))
+            throw std::invalid_argument("a calibration tile of " + std::to_string(tile.size()) + " bytes; " + std::to_string(tile_bytes(tile_length)) +
+                                        " for a tile of " + std::to_string(tile_length) + " pixels");
+    // The hidden layer's uint8 levels reach 255 x 1/255 x 2^e = 2^e, and the output's int8 levels
+    // 127 x 1/255 x 2^e, each the smallest power of two that holds the calibration's largest.
+    constexpr double SMALLEST = 1e-6;
+    const auto [largest_hidden, largest_output] = calibrated_ranges(graph, calibration, tile_length);
+    QuantizedGraph q {};
+    q.hidden_exponent = exponent_holding(std::max(largest_hidden, SMALLEST));
+    q.output_exponent = exponent_holding(std::max(largest_output * EIGHT_BIT / OUTPUT_LEVEL_MAX, SMALLEST));
+    quantize_layer(graph.first, graph.first_bias, double{INPUT_SCALE}, q.hidden_exponent - MAX_SHIFT, q.hidden_exponent, q.first, q.first_bias,
+                   q.first_exponent, "first");
+    const std::int32_t second_highest = q.output_exponent - q.hidden_exponent;
+    quantize_layer(graph.second, graph.second_bias, std::ldexp(double{INPUT_SCALE}, q.hidden_exponent), second_highest - MAX_SHIFT, second_highest,
+                   q.second, q.second_bias, q.second_exponent, "second");
+    return q;
+}
+
+void tile_corrections (const QuantizedGraph& graph, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections)
+{
+    check_length(tile_length);
+    const std::size_t bytes = tile_bytes(tile_length);
+    if (decoded.size() != bytes || corrections.size() != bytes)
+        throw std::invalid_argument("a tile of " + std::to_string(decoded.size()) + " bytes into " + std::to_string(corrections.size()) +
+                                    " corrections; " + std::to_string(bytes) + " each for a tile of " + std::to_string(tile_length) + " pixels");
+    // The first layer's weights by patch value, as the cells read them.
+    std::array<std::array<std::int32_t, PATCH_INPUTS>, HIDDEN> patch_weights {};
+    for (std::uint32_t j = 0; j < HIDDEN; ++j)
+        for (std::uint32_t k = 0; k < PATCH_INPUTS; ++k) patch_weights[j][k] = graph.first[first_at(j, k)];
+    const float output_scale = dequantization_scale(graph);
+    const std::uint32_t across = cells_across(tile_length);
+    Patch levels {};
+    std::array<std::int64_t, HIDDEN> hidden {};
+    for (std::uint32_t cell = 0; cell < cells_of(tile_length); ++cell) {
+        const std::uint32_t row = cell / across, column = cell % across;
+        patch_levels(decoded, tile_length, row, column, levels);
+        for (std::uint32_t j = 0; j < HIDDEN; ++j) {
+            std::int64_t sum = graph.first_bias[j];
+            for (std::uint32_t k = 0; k < PATCH_INPUTS; ++k) sum += std::int64_t{patch_weights[j][k]} * levels[k];
+            hidden[j] = std::clamp<std::int64_t>(round_shift(sum, hidden_shift(graph, j)), 0, HIDDEN_LEVEL_MAX);
+        }
+        for (std::uint32_t k = 0; k < OUTPUTS; ++k) {
+            std::int64_t sum = graph.second_bias[k];
+            for (std::uint32_t j = 0; j < HIDDEN; ++j) sum += std::int64_t{graph.second[std::size_t{k} * HIDDEN + j]} * hidden[j];
+            const std::int64_t level = std::clamp<std::int64_t>(round_shift(sum, output_shift(graph, k)), OUTPUT_LEVEL_MIN, OUTPUT_LEVEL_MAX);
+            // Output k is pixel (r, c)'s channel ch of the cell: k = (r * 4 + c) * 3 + ch.
+            const std::uint32_t pixel = k / CHANNELS, r = pixel / CELL_SIDE, c = pixel % CELL_SIDE, ch = k % CHANNELS;
+            // The product is exact in float32 (8 bits times binary16's 11); the graph's output rounds it to binary16.
+            corrections[(std::size_t{row * CELL_SIDE + r} * tile_length + column * CELL_SIDE + c) * CHANNELS + ch] =
+                Iris::File::half_to_float(Iris::File::float_to_half(static_cast<float>(level) * output_scale));
+        }
+    }
+}
+
+std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph)
+{
+    constexpr std::int64_t POINTWISE_SIDE = 1, POINTWISE_PAD = 0;
+    Proto body;
+    // The contract's binary16 tiles to their uint8 values at 1/255, which QLinearConv reads.
+    Proto quantize;
+    for (const std::string_view name : {"tiles", "tiles.scale", "tiles.zero"}) quantize.text(onnx_field::node::INPUT, name);
+    quantize.text(onnx_field::node::OUTPUT, "levels").text(onnx_field::node::OP_TYPE, "QuantizeLinear");
+    body.message(onnx_field::graph::NODE, quantize);
+    body.message(onnx_field::graph::NODE, qlinear_conv("levels", "first", "hidden", CONV_SIDE, (CONV_SIDE - 1) / 2));
+    body.message(onnx_field::graph::NODE, qlinear_conv("hidden", "second", "quantized", POINTWISE_SIDE, POINTWISE_PAD));
+    Proto dequantize;
+    for (const std::string_view name : {"quantized", "corrections.scale", "quantized.zero"}) dequantize.text(onnx_field::node::INPUT, name);
+    dequantize.text(onnx_field::node::OUTPUT, "corrections").text(onnx_field::node::OP_TYPE, "DequantizeLinear");
+    body.message(onnx_field::graph::NODE, dequantize);
+    body.text(onnx_field::graph::NAME, "slide_model_quantized");
+
+    // Each scale as float32: the input's 1/255, each layer's a power of two times it (D41).
+    std::array<float, HIDDEN> first_scales {};
+    std::array<float, OUTPUTS> second_scales {};
+    for (std::uint32_t j = 0; j < HIDDEN; ++j) first_scales[j] = std::ldexp(1.0F, graph.first_exponent[j]);
+    for (std::uint32_t k = 0; k < OUTPUTS; ++k) second_scales[k] = std::ldexp(1.0F, graph.second_exponent[k]);
+    const std::array<float, 1> input_scale {INPUT_SCALE};
+    const std::array<float, 1> hidden_scale {std::ldexp(INPUT_SCALE, graph.hidden_exponent)};
+    const std::array<float, 1> output_scale {std::ldexp(INPUT_SCALE, graph.output_exponent)};
+    const std::vector<std::uint8_t> zero(OUTPUTS, 0);   // every zero point, of any length up to 48
+    // Each weight's level stored as uint8 at WEIGHT_ZERO_POINT, so ONNX Runtime runs its uint8 x uint8
+    // kernel, which does not saturate where its uint8 x int8 kernel does (WEIGHT_ZERO_POINT).
+    const auto stored_of = [](std::span<const std::int8_t> levels) {
+        std::vector<std::uint8_t> stored(levels.size());
+        for (std::size_t at = 0; at < levels.size(); ++at) stored[at] = static_cast<std::uint8_t>(std::int32_t{levels[at]} + WEIGHT_ZERO_POINT);
+        return stored;
+    };
+    const std::vector<std::uint8_t> first_stored = stored_of(graph.first), second_stored = stored_of(graph.second);
+    const std::vector<std::uint8_t> weight_zero(OUTPUTS, WEIGHT_ZERO_POINT);   // each output's, of any length up to 48
+    const std::array<std::int64_t, 0> scalar {};
+    const std::array<std::int64_t, 1> hidden_dims {HIDDEN}, output_dims {OUTPUTS};
+    const std::array<std::int64_t, 4> first_dims {HIDDEN, OUTPUTS, CONV_SIDE, CONV_SIDE};
+    const std::array<std::int64_t, 4> second_dims {OUTPUTS, HIDDEN, POINTWISE_SIDE, POINTWISE_SIDE};
+    const std::span<const std::uint8_t> one_zero(zero.data(), 1);
+    // The output's levels -128 to 127 as uint8 at zero point 128: ONNX Runtime's CPU QLinearConv pairs a
+    // uint8 input with a uint8 output alone, and the hidden layer is uint8; DequantizeLinear subtracts it back.
+    const std::array<std::uint8_t, 1> output_zero {OUTPUT_ZERO_POINT};
+    const std::array<float, 1> dequantization {dequantization_scale(graph)};
+    for (const Proto& tensor : {initializer("tiles.scale", scalar, input_scale),   // binary16, as QuantizeLinear takes the tiles' type
+                                raw_initializer("tiles.zero", scalar, ONNX_UINT8, one_zero),
+                                raw_initializer("levels.scale", scalar, ONNX_FLOAT, words_of<float>(input_scale)),
+                                raw_initializer("levels.zero", scalar, ONNX_UINT8, one_zero),
+                                raw_initializer("first.weight", first_dims, ONNX_UINT8, first_stored),
+                                raw_initializer("first.weight.scale", hidden_dims, ONNX_FLOAT, words_of<float>(first_scales)),
+                                raw_initializer("first.weight.zero", hidden_dims, ONNX_UINT8, std::span(weight_zero.data(), HIDDEN)),
+                                raw_initializer("hidden.scale", scalar, ONNX_FLOAT, words_of<float>(hidden_scale)),
+                                raw_initializer("hidden.zero", scalar, ONNX_UINT8, one_zero),
+                                raw_initializer("first.bias", hidden_dims, ONNX_INT32, words_of<std::int32_t>(graph.first_bias)),
+                                raw_initializer("second.weight", second_dims, ONNX_UINT8, second_stored),
+                                raw_initializer("second.weight.scale", output_dims, ONNX_FLOAT, words_of<float>(second_scales)),
+                                raw_initializer("second.weight.zero", output_dims, ONNX_UINT8, weight_zero),
+                                raw_initializer("quantized.scale", scalar, ONNX_FLOAT, words_of<float>(output_scale)),
+                                raw_initializer("quantized.zero", scalar, ONNX_UINT8, output_zero),
+                                initializer("corrections.scale", scalar, dequantization),   // binary16, so the output is binary16 as the contract's tensors are
+                                raw_initializer("second.bias", output_dims, ONNX_INT32, words_of<std::int32_t>(graph.second_bias))})
+        body.message(onnx_field::graph::INITIALIZER, tensor);
     body.message(onnx_field::graph::INPUT, value_info("tiles"));
     body.message(onnx_field::graph::OUTPUT, value_info("corrections"));
     Proto opset;

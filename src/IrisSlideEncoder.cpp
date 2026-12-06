@@ -54,7 +54,7 @@
 #include "IrisSlideEncoderFit.hpp"
 #include "IrisSlideFidelity.hpp"
 #include "IrisSlideModel.hpp"
-#if IRIS_SLIDE_VALIDATION
+#if IRIS_SLIDE_ONNX_RUNTIME
 #include "IrisSlideModelValidation.hpp"
 #endif
 
@@ -722,9 +722,9 @@ ModelTrainer trainer_of (const EncoderCipher& cipher)
     switch (cipher.model) {
         case EncoderModel::MODEL_CALLER: return cipher.trainer;
         case EncoderModel::MODEL_NONE:
-        case EncoderModel::MODEL_REFERENCE: return reference_trainer();
+        case EncoderModel::MODEL_REFERENCE: return reference_trainer(cipher.precision);
     }
-    return reference_trainer();   // unreachable: check_cipher refuses a value the enumeration does not hold
+    return reference_trainer(cipher.precision);   // unreachable: check_cipher refuses a value the enumeration does not hold
 }
 } // namespace
 
@@ -781,7 +781,7 @@ void Encoder_t::fit_codebook () noexcept
         // RTM Encode_22: the caller's inference is called under a claim, none once the encode has stopped.
         const InferenceClaim claim(*this);
         if (!claim.held()) return;
-#if IRIS_SLIDE_VALIDATION
+#if IRIS_SLIDE_ONNX_RUNTIME
         // RTM Encode_24: the model run through ONNX Runtime before anything is fitted to it or embedded.
         if (_cipher.validate) (void)validate_model(_model, _held_samples.empty() ? _train_samples : _held_samples, RECUT_TILE);
 #endif
@@ -1190,6 +1190,9 @@ void Encoder_t::write_log () const
     };
     if (!_model.onnx.empty()) {
         lines.emplace_back("training_seconds", decimals(_training_seconds, SECONDS_DIGITS));
+        // The reference model's precision (D41); a caller's model brings its own, which the log does not know.
+        if (_cipher.model == EncoderModel::MODEL_REFERENCE)
+            lines.emplace_back("model_precision", std::string(precision_name(_cipher.precision)));
         lines.emplace_back("held_out_decoded_psnr_db", decimals(Fidelity::psnr(_held_decoded), DB_DIGITS));
         lines.emplace_back("held_out_network_psnr_db", decimals(Fidelity::psnr(_held_model), DB_DIGITS));
     }

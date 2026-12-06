@@ -14,9 +14,22 @@ option(IRIS_BUILD_ENCODER "Build the IrisSlide Encoder executable" ON)
 option(IRIS_BUILD_PYTHON "Build IrisSlide Python modules" OFF)
 option(IRIS_SYSTEM_DEPENDENCIES "Find the third-party libraries installed on the system instead of through vcpkg" OFF)
 option(IRIS_SLIDE_BUILD_TESTS "Build the Catch2 tests in tests/ (vcpkg.json's tests feature)" OFF)
-# RTM Encode_24 (ModelValidation_32.12): the encoder runs a trained model through ONNX Runtime before
-# it embeds it, when a caller asks (EncoderCipher::validate). Off by default: a release carries no ORT.
-option(IRIS_SLIDE_VALIDATION "Check a trained model in ONNX Runtime before it is embedded (vcpkg.json's validation feature)" OFF)
+# RTM Api_08, Encode_24 (ReadTileCorrected_37.3, ModelValidation_32.12): ONNX Runtime runs a slide's model:
+# read_tile corrects each tile with the slide's cipher by default, and the encoder checks a trained
+# model before it embeds it when a caller asks (EncoderCipher::validate). On by default where
+# Iris-Slide is the project built (decided 2026-12-06), so the open Iris-Slide applies a slide's cipher
+# with open tools; off where a parent project builds it, such as one that runs a slide's model itself
+# or the WASM module (javascript/), which may turn it on. Off on Intel macOS too, the one 64-bit
+# target ONNX Runtime's package holds no library for (ports/onnxruntime).
+# Before project() the host's processor is not yet set, so the platform is asked for here.
+cmake_host_system_information(RESULT iris_slide_host_platform QUERY OS_PLATFORM)
+if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR
+    AND NOT (CMAKE_HOST_APPLE AND iris_slide_host_platform STREQUAL "x86_64" AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"))
+    set(iris_slide_onnx_default ON)
+else()
+    set(iris_slide_onnx_default OFF)
+endif()
+option(IRIS_SLIDE_ONNX_RUNTIME "Run a slide's model through ONNX Runtime: read_tile's cipher and the encoder's check (vcpkg.json's onnxruntime feature)" ${iris_slide_onnx_default})
 
 # VcpkgCaching_2 (RTM Build_01, Build_05): every dependency, first-party and third-party, comes
 # from vcpkg.json through cmake/toolchains/vcpkg.cmake, prebuilt from vcpkg's binary cache,
@@ -36,8 +49,8 @@ endif()
 if (IRIS_SLIDE_BUILD_TESTS)
     list(APPEND VCPKG_MANIFEST_FEATURES tests)
 endif()
-if (IRIS_SLIDE_VALIDATION)
-    list(APPEND VCPKG_MANIFEST_FEATURES validation)
+if (IRIS_SLIDE_ONNX_RUNTIME)
+    list(APPEND VCPKG_MANIFEST_FEATURES onnxruntime)
 endif()
 
 function(get_codec_version)
@@ -138,12 +151,12 @@ set (
     PNG::PNG
     unofficial::dav1d::dav1d
 )
-set (IrisSlideEncoderDependencies ${IrisSlideDependencies} Threads::Threads)
-# RTM Encode_24: ONNX Runtime for the encoder's check of a trained model, when asked for.
-if (IRIS_SLIDE_VALIDATION)
+# RTM Api_08, Encode_24: ONNX Runtime for read_tile's cipher and the encoder's check of a trained model.
+if (IRIS_SLIDE_ONNX_RUNTIME)
     find_package(onnxruntime CONFIG REQUIRED)
-    list(APPEND IrisSlideEncoderDependencies onnxruntime::onnxruntime)
+    list(APPEND IrisSlideDependencies onnxruntime::onnxruntime)
 endif()
+set (IrisSlideEncoderDependencies ${IrisSlideDependencies} Threads::Threads)
 if (IRIS_BUILD_ENCODER)
     find_package(unofficial-libdicom CONFIG REQUIRED)
     list(APPEND IrisSlideEncoderDependencies unofficial::libdicom::dicom)
@@ -185,11 +198,20 @@ endfunction()
 iris_slide_optimise_kernels()
 # RTM Encode_19, Encode_23 (AcrossPlatforms_32.11, ARCHITECTURE D40): the model and the codebook fit to the same bits on every
 # platform only if no product is fused into an add, so their files are compiled without contraction:
-# Clang and GCC contract by default, MSVC's /fp:precise does not since Visual Studio 2022.
-set_source_files_properties(
-    ${PROJECT_SOURCE_DIR}/src/IrisSlideModel.cpp
-    ${PROJECT_SOURCE_DIR}/src/IrisSlideCodebook.cpp
-    PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/fp:precise,-ffp-contract=off>")
+# Clang and GCC contract by default, MSVC's /fp:precise does not since Visual Studio 2022; clang-cl
+# reads MSVC's flags and ignores -ffp-contract=off as an unknown one, so Clang's flag reaches it
+# through /clang:. A source
+# file's properties hold only for the targets of the directory that sets them, so every directory
+# compiling these files calls this: tests/ too, whose Release trainer otherwise fused them and fitted
+# other weights than the encoder's (QuantizedModel_32.28, 2026-12-06).
+function(iris_slide_model_without_contraction)
+    set_source_files_properties(
+        ${PROJECT_SOURCE_DIR}/src/IrisSlideModel.cpp
+        ${PROJECT_SOURCE_DIR}/src/IrisSlideCodebook.cpp
+        PROPERTIES COMPILE_OPTIONS
+            "$<IF:$<CXX_COMPILER_ID:MSVC>,/fp:precise,$<IF:$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>,/clang:-ffp-contract=off,-ffp-contract=off>>")
+endfunction()
+iris_slide_model_without_contraction()
 set (
     IrisSlideEncoderSources
     ${irisheaders_SOURCE_DIR}/src/IrisAsync.cpp
@@ -213,8 +235,9 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideModel.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideCodebook.cpp
 )
-if (IRIS_SLIDE_VALIDATION)
+if (IRIS_SLIDE_ONNX_RUNTIME)
     list(APPEND IrisSlideEncoderSources ${SLIDE_SOURCE_DIR}/IrisSlideModelValidation.cpp)
+    list(APPEND IrisSlideSources ${SLIDE_SOURCE_DIR}/IrisSlideOnnx.cpp)
 endif()
 set (
     IrisSlideInclude
@@ -230,7 +253,7 @@ function(iris_slide_compile_settings target)
     target_compile_definitions(${target} PRIVATE
         IRIS_EXPORT_API=true
         IFE_EXPORT=
-        IRIS_SLIDE_VALIDATION=$<BOOL:${IRIS_SLIDE_VALIDATION}>)   # RTM Encode_24: 1 when ONNX Runtime is linked
+        IRIS_SLIDE_ONNX_RUNTIME=$<BOOL:${IRIS_SLIDE_ONNX_RUNTIME}>)   # RTM Api_08, Encode_24: 1 when ONNX Runtime is linked
     # MSVC reads a source file in the system code page unless told otherwise; the sources are UTF-8
     # (a u8"" literal written in the system code page arrives with different bytes). MSVC is set for
     # cl and for clang-cl, which takes the same option (WindowsCompilers_17.9; RTM Build_08).
@@ -349,6 +372,41 @@ if (${PROJECT_IS_TOP_LEVEL} AND (IRIS_BUILD_SHARED OR IRIS_BUILD_STATIC))
     )
 endif(${PROJECT_IS_TOP_LEVEL} AND (IRIS_BUILD_SHARED OR IRIS_BUILD_STATIC))
 
+# RTM Api_08 (ReadTileCorrected_37.3): ONNX Runtime is a shared library, so an install carries it
+# beside what loads it, with Microsoft's license and third-party notices (the port's copyright file),
+# and each binary looks for it there: the library beside itself, the tools in ../lib. Windows
+# finds a DLL in the directory of the executable, so the tools' bin/ holds it there.
+# @p target, when it exists in a build with ONNX Runtime, finds ONNX Runtime's library at its own
+# folder followed by @p relative once installed.
+function(iris_slide_onnx_rpath target relative)
+    if (NOT IRIS_SLIDE_ONNX_RUNTIME OR NOT TARGET ${target})
+        return()
+    endif()
+    if (APPLE)
+        set_property(TARGET ${target} APPEND PROPERTY INSTALL_RPATH "@loader_path${relative}")
+    else()
+        set_property(TARGET ${target} APPEND PROPERTY INSTALL_RPATH "$ORIGIN${relative}")
+    endif()
+endfunction()
+# ONNX Runtime's library, and with @p notices its license and notices, installed into @p destination,
+# in a build with ONNX Runtime.
+function(iris_slide_onnx_install destination notices)
+    if (NOT IRIS_SLIDE_ONNX_RUNTIME)
+        return()
+    endif()
+    install(IMPORTED_RUNTIME_ARTIFACTS onnxruntime::onnxruntime LIBRARY DESTINATION ${destination} RUNTIME DESTINATION ${destination})
+    if (notices)
+        install(FILES "${onnxruntime_DIR}/copyright" DESTINATION ${destination} RENAME ONNXRUNTIME_NOTICES.txt)
+    endif()
+endfunction()
+if (IRIS_SLIDE_ONNX_RUNTIME AND ${PROJECT_IS_TOP_LEVEL} AND (IRIS_BUILD_SHARED OR IRIS_BUILD_STATIC))
+    install(IMPORTED_RUNTIME_ARTIFACTS onnxruntime::onnxruntime)
+    install(FILES "${onnxruntime_DIR}/copyright" DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/IrisSlide RENAME ONNXRUNTIME_NOTICES.txt)
+endif()
+iris_slide_onnx_rpath(IrisSlide "")
+iris_slide_onnx_rpath(IrisSlideEncoder "/../${CMAKE_INSTALL_LIBDIR}")
+iris_slide_onnx_rpath(IrisSlideCipher "/../${CMAKE_INSTALL_LIBDIR}")
+
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # Python support (including installation)
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -391,6 +449,12 @@ if(IRIS_BUILD_PYTHON)
         TARGETS IrisSlidePython
         DESTINATION ${IRIS_INSTALL_PYTHON_LIBDIR}/Iris
     )
+    # RTM Api_08 (ReadTileCorrected_37.3): the package carries ONNX Runtime beside its modules, found
+    # through their rpath (Iris/Encoder's one level up); Windows loads a module's DLLs from its own
+    # directory, so the encoder's directory holds a copy there. A wheel's repair step (auditwheel,
+    # delocate) finds it through the same rpath.
+    iris_slide_onnx_rpath(IrisSlidePython "")
+    iris_slide_onnx_install(${IRIS_INSTALL_PYTHON_LIBDIR}/Iris TRUE)
     if (IRIS_BUILD_ENCODER)
         install(
             DIRECTORY ${PROJECT_SOURCE_DIR}/python/Iris/Encoder
@@ -416,14 +480,23 @@ if(IRIS_BUILD_PYTHON)
             TARGETS IrisSlideEncoderPython
             DESTINATION ${IRIS_INSTALL_PYTHON_LIBDIR}/Iris/Encoder
         )
+        iris_slide_onnx_rpath(IrisSlideEncoderPython "/..")
+        if (WIN32)
+            iris_slide_onnx_install(${IRIS_INSTALL_PYTHON_LIBDIR}/Iris/Encoder FALSE)
+        endif()
+        # RTM Bindings_02
         # EncoderStubs_25.2 (toward RTM Bindings_02, which also needs mypy --strict over the stubs):
         # python/Iris/Encoder/encoder.pyi is generated from the installed module, so it states what
         # the binding declares; this target overwrites any edit to it (cmake --install, then
         # cmake --build <dir> --target python_stubs;
-        # needs pybind11-stubgen in the interpreter's environment).
+        # needs pybind11-stubgen in the interpreter's environment). StubsGenerated_15.4, in part: the
+        # reader's stubs too, python/Iris/iris_core/ (the extension and its Slide submodule) and
+        # python/Iris/Slide.pyi (the module re-exporting that submodule).
         add_custom_target(python_stubs
             COMMAND ${Python_EXECUTABLE} -m pybind11_stubgen Iris.Encoder.encoder -o ${PROJECT_SOURCE_DIR}/python
-            COMMENT "Generating python/Iris/Encoder/encoder.pyi from the installed module"
+            COMMAND ${Python_EXECUTABLE} -m pybind11_stubgen Iris.iris_core -o ${PROJECT_SOURCE_DIR}/python
+            COMMAND ${Python_EXECUTABLE} -m pybind11_stubgen Iris.Slide -o ${PROJECT_SOURCE_DIR}/python
+            COMMENT "Generating python/Iris/Encoder/encoder.pyi, python/Iris/iris_core/ and python/Iris/Slide.pyi from the installed modules"
             VERBATIM)
         # RTM Bindings_01
         # EncoderBindings_25.1: the binding's tests, against the installed
@@ -435,9 +508,17 @@ if(IRIS_BUILD_PYTHON)
         # fetched into this build folder as the C++ tests fetch them (PIPELINE.md rule 11).
         add_test(NAME python_goldens_fetch
                  COMMAND ${CMAKE_COMMAND} -DDEST=${CMAKE_BINARY_DIR}/goldens -P ${PROJECT_SOURCE_DIR}/scripts/fetch_decode_goldens.cmake)
-        set_tests_properties(python_goldens_fetch PROPERTIES FIXTURES_SETUP python_goldens)
+        set_tests_properties(python_goldens_fetch PROPERTIES FIXTURES_SETUP python_goldens RESOURCE_LOCK goldens_folder)   # shares its folder with decode_goldens_fetch
+        # StubsCurrent_15.7 (RTM Bindings_02): the committed stubs are what python_stubs writes from
+        # the installed modules, byte for byte (scripts/check_python_stubs.cmake).
+        add_test(NAME python_stubs_current
+                 COMMAND ${CMAKE_COMMAND} -DPYTHON=${Python_EXECUTABLE} -DSOURCE=${PROJECT_SOURCE_DIR}/python
+                         -DOUT=${CMAKE_BINARY_DIR}/stubs -DREQUIREMENTS=${PROJECT_SOURCE_DIR}/python/requirements-ci.txt
+                         -P ${PROJECT_SOURCE_DIR}/scripts/check_python_stubs.cmake)
+        # RTM Api_10: IRIS_SLIDE_CLINICAL names the IrisSlideClinical command, which appends the
+        # clinical stream the tests read back, since the Python module writes none of its own.
         set_tests_properties(python_encoder PROPERTIES FIXTURES_REQUIRED python_goldens
-                             ENVIRONMENT "IRIS_SLIDE_GOLDENS=${CMAKE_BINARY_DIR}/goldens")
+                             ENVIRONMENT "IRIS_SLIDE_GOLDENS=${CMAKE_BINARY_DIR}/goldens;IRIS_SLIDE_CLINICAL=$<TARGET_FILE:IrisSlideClinical>")
     endif()
 endif()
 

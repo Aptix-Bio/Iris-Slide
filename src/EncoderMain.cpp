@@ -53,10 +53,11 @@ std::string help ()
         "      --memory-budget GIB  memory held at once at most, less under memory pressure (default: half of physical memory)\n"
         "  -c, --concurrency N      worker threads (default: every core, {} here)\n"
         "      --model NAME         the slide's model, trained on its own tiles and written in its cipher: reference or none (default reference)\n"
+        "      --precision NAME     the reference model's arithmetic: fp16, or uint8 quantized (default fp16)\n"
         "      --codebook N         the codebook's entries, added after the model; 0 for none (default {})\n"
         "      --lambda X           the codebook's rate weight: a cell's entry costs its squared error plus X times its bits (default {})\n"
         "      --samples N          the tiles the model trains on, a quarter held out (default {})\n"
-        "      --validate on|off    run the trained model through ONNX Runtime before embedding it (default off; needs a build with IRIS_SLIDE_VALIDATION=ON)\n"
+        "      --validate on|off    run the trained model through ONNX Runtime before embedding it (default off; needs a build with IRIS_SLIDE_ONNX_RUNTIME=ON)\n"
         "      --i2s KEY=VALUE      one of the slide's I2S attributes, the scanner's; repeat for each (needs --i2s-version)\n"
         "      --i2s-version M.N    the I2S version the attributes follow, such as 0.1\n"
         "  -h, --help               this text\n",
@@ -157,6 +158,7 @@ Request request_of (int argc, char const* argv[])
         else if (flag == "-c" || flag == "--concurrency")
             desc.concurrency = IrisSlide::narrowed<std::uint32_t>(number_of(flag, value), "concurrency");
         else if (flag == "--model") cipher.model = model_of(value);   // RTM Encode_22
+        else if (flag == "--precision") cipher.precision = IrisSlide::precision_of(value);   // RTM Encode_20
         else if (flag == "--codebook")
             cipher.codebook_entries = IrisSlide::narrowed<std::uint32_t>(number_of(flag, value), "codebook entries");
         else if (flag == "--lambda") cipher.codebook_lambda = lambda_of(value);

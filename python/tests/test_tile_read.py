@@ -1,4 +1,4 @@
-# RTM Api_04, Api_07, Bindings_01
+# RTM Api_04, Api_07, Api_08, Bindings_01
 """Iris.Slide's tile reads (TileRead_12.6, decided 2026-11-28) and get_tile (GetTileBindings_34.2,
 decided 2026-11-29), against the installed module.
 
@@ -50,6 +50,19 @@ class TileReadTest(unittest.TestCase):
                     self.assertEqual(info.bytes, LENGTH * LENGTH * RGBA)
                     digest.update(pixels[..., :3].tobytes())
                 self.assertEqual(digest.hexdigest(), pin)
+
+    # RTM Api_08
+    def test_a_cipher_golden_reads_corrected_by_default_and_decoded_when_asked(self) -> None:
+        # ReadTileCorrected_37.3 (amended 2026-12-06): read_tile applies the slide's cipher through ONNX Runtime
+        # by default, and says so; DECODED returns the tile as its codec decodes it.
+        slide = self.open("cipher/grid_8x8.av1.cpu.iris")
+        corrected, info = slide.read_tile(TOP_LAYER, 0)
+        decoded, decoded_info = slide.read_tile(TOP_LAYER, 0, correction=Slide.TileCorrection.DECODED)
+        self.assertEqual(info.correction, Slide.TileCorrection.CIPHER)
+        self.assertEqual(decoded_info.correction, Slide.TileCorrection.DECODED)
+        self.assertEqual(slide.get_tile_read_info(TOP_LAYER, 0).correction, Slide.TileCorrection.CIPHER)
+        self.assertNotEqual(corrected.tobytes(), decoded.tobytes())
+        self.assertTrue((corrected[..., 3] == decoded[..., 3]).all())   # the cipher corrects colour alone; alpha is read as decoded
 
     def test_a_named_focal_plane_is_read_and_reported(self) -> None:
         slide = self.open("iris/grid_8x8_z5.av1.iris")

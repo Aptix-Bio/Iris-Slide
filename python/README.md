@@ -310,7 +310,7 @@ print(progress.state, progress.file, progress.error)
 
 ### Encoding Options Reference
 
-**Tile encodings:** JPEG and AV1 (BT.601 at full range, 8-bit 4:2:0) are encoded and decoded; a Z-stacked tile is read at its middle focal plane unless `read_tile(layer, tile, z_plane)` names another. `read_tile` also returns a `TileReadInfo` (tile length, focal plane and their count, layer scale, global tile index), and raises `RuntimeError` when a tile cannot be read, as `read_slide_tile` now does. Reading a slide whose tiles declare any other encoding fails with an error naming the encoding's value.
+**Tile encodings:** JPEG and AV1 (BT.601 at full range, 8-bit 4:2:0) are encoded and decoded; a Z-stacked tile is read at its middle focal plane unless `read_tile(layer, tile, z_plane)` names another. `read_tile` also returns a `TileReadInfo` (tile length, focal plane and their count, layer scale, global tile index), and raises `RuntimeError` when a tile cannot be read, as `read_slide_tile` now does. Where the slide carries a cipher, `read_tile` returns each tile corrected by its model and codebook (`TileReadInfo.correction` is `TileCorrection.CIPHER`); `correction=Slide.TileCorrection.DECODED` returns the tile as decoded, and `get_cipher(layer).model_refusal` says why a model ONNX Runtime refused was not run. Reading a slide whose tiles declare any other encoding fails with an error naming the encoding's value.
 
 **Identity:** from the DICOM source only the pixel spacing, magnification, ICC profile and, for a Z-stack, the focal-plane spacing (DistanceBetweenFocalPlanes, written as MICRONS_PLANE) are carried. The caller's `i2s_attributes` (with `i2s_version`, `major << 8 | minor`) are the slide's only attributes.
 

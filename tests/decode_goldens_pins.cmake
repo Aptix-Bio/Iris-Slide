@@ -29,6 +29,16 @@ set(DECODE_GOLDEN_ENCODES
     "Windows-AMD64-MSVC|iris/step4/grid_8x8.jpeg.iris|1377d931767cad2a82e832887c943fda55731ae310f705871b29625f404d934f"
     "Windows-AMD64-Clang|iris/grid_8x8.jpeg.iris|837fae429f8619afe6ae2d0e9209ec89cba2a04fa32628f1a21a5ec602dc64ba"
     "Windows-AMD64-Clang|iris/step4/grid_8x8.jpeg.iris|1377d931767cad2a82e832887c943fda55731ae310f705871b29625f404d934f"
+    # The Windows cells' AV1 encodes, recorded from a Windows 11 x64 run (Ryzen 7 5800X) at a9aadc0,
+    # 2026-12-06; MSVC's and clang-cl's agree byte for byte, the single-plane files with macOS arm64's.
+    "Windows-AMD64-MSVC|iris/grid_8x8.av1.iris|feaf5e4dc0c2e633bb7e755f9a7f5f2dd0f3292492e6a79865630c7d26a6afcf"
+    "Windows-AMD64-MSVC|iris/grid_8x8_z5.av1.iris|2db909205d4e3b3f6d18868fe8eccb7a15393cb57a84811c8f79fd4aaba03ac7"
+    "Windows-AMD64-MSVC|iris/step4/grid_8x8.av1.iris|91d2d06f368e1e1ead84be3f1ca971773e5ee494e37ef838abc19b4a831d55d6"
+    "Windows-AMD64-MSVC|iris/step4/grid_8x8_z5.av1.iris|fe24475de1b8fc67221e1c81dc912ffa36c4cb5d632fd2d7450d71cd63c9a712"
+    "Windows-AMD64-Clang|iris/grid_8x8.av1.iris|feaf5e4dc0c2e633bb7e755f9a7f5f2dd0f3292492e6a79865630c7d26a6afcf"
+    "Windows-AMD64-Clang|iris/grid_8x8_z5.av1.iris|2db909205d4e3b3f6d18868fe8eccb7a15393cb57a84811c8f79fd4aaba03ac7"
+    "Windows-AMD64-Clang|iris/step4/grid_8x8.av1.iris|91d2d06f368e1e1ead84be3f1ca971773e5ee494e37ef838abc19b4a831d55d6"
+    "Windows-AMD64-Clang|iris/step4/grid_8x8_z5.av1.iris|fe24475de1b8fc67221e1c81dc912ffa36c4cb5d632fd2d7450d71cd63c9a712"
 )
 
 # This build's AV1 tile streams of the sampled full-resolution source tiles (tiles 0, 27, 36 and 63),

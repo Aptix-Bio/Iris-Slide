@@ -8,7 +8,9 @@
 #ifndef IrisSlideEncoderOptions_hpp
 #define IrisSlideEncoderOptions_hpp
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <concepts>
 #include <cstdint>
 #include <limits>
@@ -16,12 +18,13 @@
 #include <string>
 #include <string_view>
 
+#include "IrisSlideEncoderCipher.hpp"
 #include "IrisSlideTypes.hpp"
 
 namespace IrisSlide {
 // RTM Encode_09, Bindings_01
 /// The quality range every tile encoding takes: JPEG's own scale, and AV1's mapped onto libaom's
-/// quantiser (IrisSlideAv1Tiles.hpp).
+/// quantizer (IrisSlideAv1Tiles.hpp).
 constexpr int QUALITY_MIN = 1, QUALITY_MAX = 100;
 /// A tile encoding the encoder writes and the word callers type for it, which is also the
 /// encoding's word in the file name <source stem>.<word>.iris.
@@ -42,6 +45,36 @@ inline Encoding encoding_of (std::string_view text)
     for (const auto& row : ENCODING_NAMES)
         if (row.name == text) return row.encoding;
     throw std::invalid_argument("encoding \"" + std::string(text) + "\" is not jpeg or av1");
+}
+
+// RTM Encode_20
+/// The reference model's precision and the word callers type for it, which the encode's log also
+/// writes (D41).
+struct PrecisionName {
+    std::string_view name;
+    ModelPrecision   precision;
+};
+/// Every precision the reference model takes, the first the default.
+constexpr std::array<PrecisionName, 2> PRECISION_NAMES {{
+    {"fp16",  ModelPrecision::MODEL_FP16},
+    {"uint8", ModelPrecision::MODEL_UINT8},
+}};
+
+/// The precision @p text names; throws std::invalid_argument naming the text otherwise.
+inline ModelPrecision precision_of (std::string_view text)
+{
+    for (const auto& row : PRECISION_NAMES)
+        if (row.name == text) return row.precision;
+    throw std::invalid_argument("precision \"" + std::string(text) + "\" is not fp16 or uint8");
+}
+/// The table holds one row a precision, in the enumeration's order, so a precision is its row's index.
+static_assert(std::ranges::all_of(PRECISION_NAMES, [](const PrecisionName& row) {
+    return static_cast<std::size_t>(row.precision) == static_cast<std::size_t>(&row - PRECISION_NAMES.data());
+}));
+/// The word callers type for @p precision.
+constexpr std::string_view precision_name (ModelPrecision precision) noexcept
+{
+    return PRECISION_NAMES.at(static_cast<std::size_t>(precision)).name;
 }
 
 /// A chroma subsampling and the name callers type for it.

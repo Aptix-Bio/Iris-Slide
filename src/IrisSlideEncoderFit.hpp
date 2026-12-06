@@ -37,7 +37,7 @@ constexpr std::uint32_t CIPHER_CANDIDATES_ACROSS = 16;
 /// entry or more than 65,536; a lambda not finite and at least 0; no samples.
 void check_cipher (const EncoderCipher& cipher);
 
-/// Whether this build runs a trained model through ONNX Runtime (IRIS_SLIDE_VALIDATION).
+/// Whether this build runs a trained model through ONNX Runtime (IRIS_SLIDE_ONNX_RUNTIME).
 bool is_validation_built () noexcept;
 
 
@@ -52,12 +52,14 @@ std::vector<std::uint8_t> rgb_of (std::span<const std::uint8_t> rgba);
 /// Iris-Slide's reference model as a ModelTrainer: trains on the samples (IrisSlideModel.hpp's
 /// recipe, `info.concurrency` threads), and completes with its ONNX model and its inference, before it
 /// returns.
-ModelTrainer reference_trainer ();
+ModelTrainer reference_trainer (ModelPrecision precision);
 
 /// Trained reference-model weights as the model a slide carries: the folded graph as ONNX, and its
 /// inference. What any trainer of the reference model hands back, the reference trainer's and a
 /// caller's (MODEL_CALLER) alike.
 TrainedModel model_of (const Model::Weights& weights);
+/// The quantized graph as the slide carries it, with its integer inference (D41).
+TrainedModel model_of (const Model::QuantizedGraph& graph);
 
 
 /// What the encoder keeps of a fitted codebook: the codebook and its rANS table.

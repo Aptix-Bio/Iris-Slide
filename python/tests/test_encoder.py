@@ -72,9 +72,9 @@ class EncoderBindingTest(unittest.TestCase):
         # The source is absent, so a validate the core took is refused naming it; a validate the core
         # refused (a build without ONNX Runtime) names the build option instead.
         with tempfile.TemporaryDirectory() as folder:
-            with self.assertRaisesRegex(RuntimeError, "absent.dcm|IRIS_SLIDE_VALIDATION"):
+            with self.assertRaisesRegex(RuntimeError, "absent.dcm|IRIS_SLIDE_ONNX_RUNTIME"):
                 create_encoder(str(Path(folder) / "absent.dcm"), folder, validate=True)
-            with self.assertRaisesRegex(RuntimeError, "absent.dcm|IRIS_SLIDE_VALIDATION"):
+            with self.assertRaisesRegex(RuntimeError, "absent.dcm|IRIS_SLIDE_ONNX_RUNTIME"):
                 encode_slide_file(str(Path(folder) / "absent.dcm"), folder, show_progress=False, validate=True)
 
     # RTM Encode_22
@@ -85,6 +85,22 @@ class EncoderBindingTest(unittest.TestCase):
                 create_encoder(str(Path(folder) / "absent.dcm"), folder, model="network")
             with self.assertRaisesRegex(RuntimeError, "absent.dcm"):
                 create_encoder(str(Path(folder) / "absent.dcm"), folder, model="none")
+
+    # RTM Encode_20
+    def test_precision_is_fp16_or_uint8_and_uint8_is_the_reference_models_alone(self) -> None:
+        # The source is absent, so a precision the binding and the core took is refused naming the
+        # source; one the binding refuses is a ValueError naming it; uint8 with no model the core
+        # refuses before it reads the source.
+        with tempfile.TemporaryDirectory() as folder:
+            source = str(Path(folder) / "absent.dcm")
+            with self.assertRaisesRegex(ValueError, '"int4"'):
+                create_encoder(source, folder, precision="int4")
+            with self.assertRaisesRegex(RuntimeError, "absent.dcm"):
+                create_encoder(source, folder, precision="uint8")
+            with self.assertRaisesRegex(RuntimeError, "MODEL_UINT8"):
+                create_encoder(source, folder, model="none", precision="uint8")
+            with self.assertRaisesRegex(RuntimeError, "absent.dcm"):
+                encode_slide_file(source, folder, show_progress=False, precision="uint8")
 
     def test_concurrency_zero_is_refused_by_the_core(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

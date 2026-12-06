@@ -13,6 +13,8 @@ Attributes = _slide_module.Attributes
 CipherAppendInfo = _slide_module.CipherAppendInfo
 CipherInfo = _slide_module.CipherInfo
 CipherStream = _slide_module.CipherStream
+ClinicalEncoding = _slide_module.ClinicalEncoding
+ClinicalStreamInfo = _slide_module.ClinicalStreamInfo
 CodebookDtype = _slide_module.CodebookDtype
 CodebookRole = _slide_module.CodebookRole
 Context = _slide_module.Context
@@ -37,6 +39,8 @@ __all__ = [
     'CipherAppendInfo',
     'CipherInfo',
     'CipherStream',
+    'ClinicalEncoding',
+    'ClinicalStreamInfo',
     'CodebookDtype',
     'CodebookRole',
     'Context',

@@ -30,7 +30,7 @@ Both live in the slide's **CIPHER** block, defined by the [Iris File Extension 1
 
 Compression discards detail. Some of the loss leaves a trace in the decoded tile: blocking along the edges of the codec's blocks, ringing beside sharp edges, colours pulled toward their neighbours. The **model** is trained on the slide's own tiles to recognise these traces and undo them. It needs nothing stored for each tile: it looks at the decoded tile and predicts a correction for every value.
 
-Other detail leaves no trace, typically the finest, high-frequency texture. Nothing in the decoded tile says what was there, so no model can infer it. The encoder still has the original, so it measures what the model missed and stores it through the **codebook**, a vector-quantisation (VQ) codebook: a short list of correction patterns, each covering one 4 × 4 cell (16 pixels × 3 channels, 48 values). For every cell the encoder picks the pattern that best matches what the model missed, weighing each pattern's fit against the bits its number costs to store, and stores only that number, the cell's index. Most cells take entry 0, which adds nothing, so a tile's indices compress to a fraction of a bit per cell.
+Other detail leaves no trace, typically the finest, high-frequency texture. Nothing in the decoded tile says what was there, so no model can infer it. The encoder still has the original, so it measures what the model missed and stores it through the **codebook**, a vector-quantization (VQ) codebook: a short list of correction patterns, each covering one 4 × 4 cell (16 pixels × 3 channels, 48 values). For every cell the encoder picks the pattern that best matches what the model missed, weighing each pattern's fit against the bits its number costs to store, and stores only that number, the cell's index. Most cells take entry 0, which adds nothing, so a tile's indices compress to a fraction of a bit per cell.
 
 A viewer then computes, for every value of a tile:
 
@@ -48,9 +48,7 @@ A GPU viewer next encodes the shown tile into its GPU's block format (ASTC 4 × 
 
 ### Integer inference
 
-The slide's model is planned to run as integer inference. It is a standard ONNX graph of `QLinearConv`, `QuantizeLinear` and `DequantizeLinear` under a profile that makes its result exact on every platform: every weight scale is a power of two, so each layer requantises by a rounding shift, and every int32 sum stays below 2^24, so a runtime that converts it to float32 loses nothing. Any other runtime that draws a slide is accepted within one 8-bit level of the integer result (`MODEL_AGREEMENT`).
-
-**This is not yet built.** The graph the encoder writes today is the fp16 graph described under [The reference model](#the-reference-model).
+The reference model can also be written quantized, with `precision` `MODEL_UINT8` (`--precision uint8`, Python `precision='uint8'`); fp16 stays the default. The quantized model is a standard ONNX graph inside the contract's binary16 tensors: a `QuantizeLinear` takes each value to its uint8 at scale 1/255, two `QLinearConv` layers with weights on int8's levels, stored as uint8 at zero point 128, compute the model, and a `DequantizeLinear` returns the binary16 corrections. The output layer's levels, -128 to 127, are stored as uint8 at zero point 128, since ONNX Runtime's CPU `QLinearConv` pairs a uint8 input with a uint8 output alone. It follows a profile that makes its arithmetic exact: every weight scale is a power of two, so each layer requantizes by a rounding shift, and every int32 sum stays below 2^24, so a runtime that converts it to float32 loses nothing. The encoder fits the codebook against its own integer inference of that graph, and any runtime that draws the slide is accepted within one 8-bit level of it (`MODEL_AGREEMENT`), since conversions to and from floating point differ slightly between GPUs. The weights are stored as uint8 because an x86 CPU with AVX2 and no VNNI multiplies uint8 by int8 with an instruction that saturates the sum of two products at int16, which full 8-bit weights reach; ONNX Runtime's uint8 x uint8 kernel widens before it multiplies and gives the same result on every CPU. Each output's weights take the smallest power-of-two scale that holds them, and the hidden and output scales are set from the largest values the model gives on the training tiles. A model of your own brings its own precision, so `MODEL_UINT8` is refused with any model but the reference one.
 
 ## Quick start
 
@@ -137,7 +135,7 @@ flowchart TD
     A["1 · Candidates: a grid of up to 16 × 16 finest-layer tiles,<br/>each read from the source and scored for tissue"] --> B["2 · Samples: the best-scoring tiles with tissue (64 by default),<br/>compressed with the slide's settings and decoded as a viewer decodes them"]
     B --> C["3 · Trainer: the reference model, or yours,<br/>handed the samples and a completion"]
     C -- "completion: Result, model" --> V{"validate?"}
-    V -- "yes" --> R["4 · ONNX Runtime runs the model<br/>(build option IRIS_SLIDE_VALIDATION)"]
+    V -- "yes" --> R["4 · ONNX Runtime runs the model<br/>(build option IRIS_SLIDE_ONNX_RUNTIME)"]
     V -- "no" --> D
     R --> D["5 · Codebook: fitted to the model's residual on the training samples"]
     D --> E["6 · Main encode: every tile compressed as before; each finest-layer tile<br/>also decoded, corrected, its cells' entries chosen and rANS-coded"]
@@ -156,7 +154,7 @@ On the test slide (12,862 finest-layer tiles, AV1 at quality 80, 8 threads) the 
 
 ## The model contract
 
-`MODEL_CONTRACT_RGB_CORRECTIONS` is what any slide model, the reference one or yours, must meet. It is fp16 today and gives way to the integer profile above through a revised or new IFE contract constant in the 1.1 draft.
+`MODEL_CONTRACT_RGB_CORRECTIONS` is what any slide model, the reference one or yours, must meet. Its tensors are binary16 for every model: a quantized model of the integer profile above takes the tiles to their uint8 values with a `QuantizeLinear` inside its graph and returns its corrections through a `DequantizeLinear` to binary16, so it meets the same contract.
 
 | | Input | Output |
 |---|---|---|
@@ -209,7 +207,7 @@ By default the encoder trains Iris Slide's reference model, a deliberately small
 
 **Why a model: smaller slides at JPEG q90's quality.** The chart places each stored quality of the test slide (NCI Imaging Data Commons RMS2485, described above) by two measures:
 
-- **Across:** its stored size in MB, smaller slides to the right.
+- **Across:** its stored size in MB, smaller slides to the left.
 - **Up:** its PSNR against the bar, in dB. The bar, the dashed line at 0, is the original slide as stored (JPEG q90, 157.9 MB) and decoded.
 
 Open marks are the tiles as decoded; filled marks add the slide's model without its codebook, and each is labelled with its quality and size. Every point is the PSNR of the tiles' pixels against the lossless source over the two windows, before a viewer's block encode. Decoded, nothing smaller than JPEG q90 reaches the bar. With its model, every quality shown clears it: AV1 q80 by 1.2 dB at 49.3 MB, about 70 % smaller than JPEG q90's 157.9 MB, and AV1 q70 by 0.2 dB at 34.4 MB, about 78 % smaller. The chart is drawn from [quality_against_size.json](figures/quality_against_size.json) by [quality_against_size.py](figures/quality_against_size.py) and follows the reader's light or dark theme.
@@ -218,7 +216,7 @@ Open marks are the tiles as decoded; filled marks add the slide's model without 
 
 ## The codebook
 
-The codebook is a vector-quantisation (VQ) codebook for what the model cannot infer from the decoded tile, typically fine, high-frequency texture (see [What the model and the codebook each correct](#what-the-model-and-the-codebook-each-correct)). It holds `codebook_entries` (16 by default) correction patterns, each covering one 4 × 4 cell with 48 values in 8-bit units, stored as fp16 at multiplier 1. **Entry 0 is all zeros**: a cell that takes it is left as the model corrected it.
+The codebook is a vector-quantization (VQ) codebook for what the model cannot infer from the decoded tile, typically fine, high-frequency texture (see [What the model and the codebook each correct](#what-the-model-and-the-codebook-each-correct)). It holds `codebook_entries` (16 by default) correction patterns, each covering one 4 × 4 cell with 48 values in 8-bit units, stored as fp16 at multiplier 1. **Entry 0 is all zeros**: a cell that takes it is left as the model corrected it.
 
 **How the encoder fits the patterns.** On the training tiles, the encoder takes what the model missed in each cell: the source less the model's corrected cell (clamped to 0..255), the cell's *residual*. It then groups cells with similar residuals. Entry 0 stays fixed at zero. The other entries start from k-means++ seeds (each next seed a cell drawn in proportion to its squared distance from the seeds so far), and 30 Lloyd iterations move each entry to the mean of the cells that choose it. The fit gives the same bits on every platform.
 
@@ -370,7 +368,7 @@ IrisSlide::Result create_encoder_with_my_model (const IrisSlide::EncoderDesc& de
     IrisSlide::EncoderCipher cipher;
     cipher.model    = IrisSlide::EncoderModel::MODEL_CALLER;
     cipher.trainer  = my_trainer;
-    cipher.validate = true;   // check the model in ONNX Runtime before it is embedded (an IRIS_SLIDE_VALIDATION build)
+    cipher.validate = true;   // check the model in ONNX Runtime before it is embedded (an IRIS_SLIDE_ONNX_RUNTIME build)
     return IrisSlide::create_encoder(desc, cipher, encoder);
 }
 ```
@@ -388,18 +386,19 @@ A model that loads in your trainer may still fail in a viewer. With `EncoderCiph
 
 Any failure fails the encode, naming the check: for example *"the slide's model does not run in ONNX Runtime: its input is named "input"; the contract names it "tiles""*.
 
-Validation needs a build configured with **`IRIS_SLIDE_VALIDATION=ON`**, which adds vcpkg's `validation` feature: ONNX Runtime's prebuilt library from Microsoft's NuGet package, pinned by SHA-512 (`ports/onnxruntime`). It is off by default so that a release carries no ONNX Runtime, and asking for `validate` in such a build is refused by name. On the test slide the reference model's graph in ONNX Runtime agrees with its C++ inference to within 0.000087 (0.02 of an 8-bit level), and validation leaves the written slide byte for byte the same.
+Validation runs in any build with ONNX Runtime, **`IRIS_SLIDE_ONNX_RUNTIME`**, on by default where Iris Slide is the project built, which adds vcpkg's `onnxruntime` feature: ONNX Runtime's prebuilt library from Microsoft's NuGet package, pinned by SHA-512 (`ports/onnxruntime`). Validation runs the model on ONNX Runtime's CPU provider, the reference, and asking for `validate` in a build without ONNX Runtime is refused by name. On the test slide the reference model's graph in ONNX Runtime agrees with its C++ inference to within 0.000087 (0.02 of an 8-bit level), and validation leaves the written slide byte for byte the same.
 
 ## Options
 
 | `EncoderCipher` | Command line | Python | Default | |
 |---|---|---|---|---|
 | `model` | `--model reference\|none` | `model='reference'\|'none'` | `MODEL_REFERENCE` | `MODEL_CALLER` (with `trainer`) is C++'s |
+| `precision` | `--precision fp16\|uint8` | `precision='fp16'\|'uint8'` | `MODEL_FP16` | the reference model's arithmetic; `MODEL_UINT8` quantized ([integer inference](#integer-inference)) |
 | `codebook_entries` | `--codebook N` | `codebook_entries=N` | 16 | 0 writes the model alone; 2 to 65,536 |
 | `codebook_lambda` | `--lambda X` | `codebook_lambda=X` | 30 | finite, at least 0 |
 | `samples` | `--samples N` | `samples=N` | 64 | tissue tiles trained on, a quarter held out |
 | `trainer` | | | none | required with `MODEL_CALLER`, refused otherwise; C++ only for now (see below) |
-| `validate` | `--validate on\|off` | `validate=True` | off | needs `IRIS_SLIDE_VALIDATION=ON` |
+| `validate` | `--validate on\|off` | `validate=True` | off | needs `IRIS_SLIDE_ONNX_RUNTIME=ON` |
 
 **A trainer from Python** is later work: the encoder calls a model's inference on its worker threads, several at once, for every finest-layer tile, and a Python callable would hold the interpreter lock on each call and serialise the workers. A Python caller trains elsewhere and adds the model to the written slide with `append_cipher` (below).
 
@@ -479,7 +478,16 @@ The C++ call also takes tiles already coded (`tile_lanes`, `frequencies`, `preci
 
 ## Reading a slide's cipher
 
-`IrisSlideTiles.hpp`:
+**`read_tile` applies the cipher for you.** Where a slide carries a cipher for a layer, `read_tile` returns each tile corrected by its model and each cell's codebook entry, as a viewer adds them, and `TileReadInfo::correction` says `TileCorrection::CIPHER`. Ask for `TileReadDesc::correction = TileCorrection::DECODED` (Python `correction=Slide.TileCorrection.DECODED`) for the tile as its codec decodes it. The model runs in ONNX Runtime, loaded once when the slide opens; ONNX Runtime chooses the device, preferring a GPU where its build has a provider for one and its CPU otherwise. A build without ONNX Runtime (`IRIS_SLIDE_ONNX_RUNTIME=OFF`) returns every tile as decoded and says so, as does a slide whose model ONNX Runtime refuses; `get_cipher`'s `model_refusal` says why. Builds and wheels carry ONNX Runtime's library beside Iris-Slide's, with its license and third-party notices.
+
+```cpp
+Iris::Buffer pixels;
+IrisSlide::TileReadInfo info;
+IrisSlide::read_tile({.slide = slide, .layer = finest, .tile = 5}, pixels, info);   // corrected where the slide has a cipher
+bool corrected = info.correction == IrisSlide::TileCorrection::CIPHER;
+```
+
+The pieces are also there to read on their own, in `IrisSlideTiles.hpp`:
 
 - `get_cipher({.slide, .layer}, info)` hands back the entry serving a layer: the layers it serves, the model (contract and serialised bytes), the codebook (role, entries, values a cell, type, multiplier, stored values) and the tile streams' format. A slide or layer without one is a success with every field empty.
 - `read_tile_indices({.slide, .layer, .tile}, indices, info)` decodes a tile's indices, one a cell, row-major; a tile that stores none writes entry 0 throughout.

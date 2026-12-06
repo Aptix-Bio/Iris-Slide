@@ -1,7 +1,8 @@
 /**
  * @file IrisSlideTiles.hpp
- * @brief Reading one slide tile: what to read, what the read wrote, and the calls. A call named
- * `read_*` decodes; one named `get_*` hands back what the file stores, its stream still encoded.
+ * @brief Reading one slide tile: what to read, what the read wrote, and the calls; and the streams a
+ * slide carries beside its tiles, its cipher and its clinical stream. A call named `read_*` decodes;
+ * one named `get_*` hands back what the file stores, its stream still encoded.
  *
  * The terms are the Iris File Extension specification's (Definitions, Terms): a slide tile is a
  * square whose edge is the tile length (TILE_TABLE.TILE_LENGTH, one for the whole slide), layer 0
@@ -16,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
 
 #include "IrisFileTypes.hpp"
 #include "IrisSlideTypes.hpp"
@@ -33,6 +35,14 @@ constexpr std::uint16_t Z_PLANE_SHOWN = 0xFFFF;
 /// (TILE_LENGTH is 16-bit, and a tile of 65535 RGBA pixels square would be 16 GiB).
 constexpr std::uint32_t TILE_LENGTH_MAX = 4096;
 
+// RTM Api_04, Api_08
+/// Which of a tile's forms a read returns. A slide may carry a cipher for a layer: a model and a
+/// codebook that bring each decoded tile back toward the scanner's lossless original (docs/slide_model.md).
+enum class TileCorrection : std::uint8_t {
+    CIPHER,    ///< corrected by the slide's model and its cells' codebook entries, run through ONNX Runtime
+    DECODED,   ///< as its codec decodes it
+};
+
 /// Which tile to read, and how.
 struct TileReadDesc {
     Slide         slide   = nullptr;
@@ -40,6 +50,9 @@ struct TileReadDesc {
     std::uint32_t tile    = 0;                        ///< within the layer, row-major from the upper left
     std::uint16_t z_plane = Z_PLANE_SHOWN;            ///< the focal plane: the stream's shown frame, from 0
     Iris::Format  format  = Iris::FORMAT_R8G8B8A8;    ///< the pixels' layout: 8-bit RGB, BGR, RGBA or BGRA
+    /// CIPHER, the default, returns the tile corrected wherever the slide carries a cipher for its layer
+    /// and this build has ONNX Runtime, and as decoded elsewhere; DECODED returns it as decoded.
+    TileCorrection correction = TileCorrection::CIPHER;
 };
 
 /// What a read of one tile writes; filled by the calls below.
@@ -52,6 +65,7 @@ struct TileReadInfo {
     std::uint16_t  z_planes     = 0;                            ///< the focal planes the tile carries; 0 for a tile not encoded
     float          scale        = 0.f;                          ///< the layer's SCALE as the file records it
     std::uint64_t  global_index = 0;                            ///< the global tile index
+    TileCorrection correction   = TileCorrection::DECODED;      ///< which form the read returns, CIPHER only where it applied the cipher
     bool operator== (const TileReadInfo&) const = default;
 };
 
@@ -82,6 +96,10 @@ struct TileGetInfo {
 /// (NULL_TILE) is a success with z_planes and bytes 0 and @p pixels empty. A failure Iris-Slide
 /// finds is SlideError::TILE_UNREADABLE; one the Iris File Extension reports keeps its domain and
 /// code. On failure @p pixels' contents are undefined. Safe on any thread.
+/// Where @p desc asks for TileCorrection::CIPHER, the default, and the slide carries a model for the
+/// layer that ONNX Runtime loaded, the tile is returned corrected by the model and each cell's codebook
+/// entry, as a viewer draws it, and info.correction is CIPHER; otherwise it is the tile as decoded and
+/// info.correction is DECODED. A model run that fails fails the read with ONNX Runtime's message.
 [[nodiscard]] IRIS_EXPORT Iris::Result read_tile (const TileReadDesc& desc, Iris::Buffer& pixels, TileReadInfo& info) noexcept;
 
 /// Hands back the tile @p desc names as the file stores it, still encoded, into @p info, with
@@ -138,6 +156,10 @@ struct CipherGetInfo {
     Cipher::OnnxModel                     model        {};
     Cipher::Codebook                      codebook     {};
     Iris::File::constants::CipherStreams  tile_streams = Iris::File::constants::CipherStreams::CIPHER_STREAM_UNDEFINED; ///< what read_tile_indices reads
+    /// Why ONNX Runtime refused the layer's model when the slide opened, so read_tile returns its
+    /// tiles as decoded; empty when it was loaded, when there is no model, or in a build without
+    /// ONNX Runtime. Valid while the slide is open.
+    std::string_view                      model_refusal {};
 };
 /// What read_tile_indices wrote.
 struct TileIndicesInfo {
@@ -158,5 +180,19 @@ struct TileIndicesInfo {
 /// IFE's Result, as IFE returned it. Safe on any thread.
 [[nodiscard]] IRIS_EXPORT Iris::Result read_tile_indices (const TileReadDesc& desc, std::span<std::uint16_t> indices,
                                                           TileIndicesInfo& info) noexcept;
+// RTM Api_10
+/// What get_clinical_stream hands back: the slide's clinical stream (IFE's CLINICAL_METADATA: the
+/// patient, the request and its interpretation) as the file stores it, and the serialization the
+/// file declares for it. @p stream is weak and read-only over the slide's mapping, valid while the
+/// slide is open; empty, with the encoding undefined, for a slide that carries none.
+struct ClinicalStreamInfo {
+    Iris::File::constants::ClinicalEncodings encoding = Iris::File::constants::ClinicalEncodings::CLINICAL_UNDEFINED;
+    Iris::Buffer                             stream   = nullptr;
+};
+/// Hands back @p slide's clinical stream, unparsed and uncopied, into @p info. A slide with none is a
+/// success with no stream and CLINICAL_UNDEFINED. No slide, or a stream whose encoding IFE does not
+/// define, is SlideError::SLIDE_INFO_UNREADABLE naming the value; a slide whose stream runs past
+/// the file's end is refused by open_slide. A failure leaves @p info unchanged. Safe on any thread.
+[[nodiscard]] IRIS_EXPORT Iris::Result get_clinical_stream (const Slide& slide, ClinicalStreamInfo& info) noexcept;
 } // namespace IrisSlide
 #endif /* IrisSlideTiles_hpp */

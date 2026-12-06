@@ -76,12 +76,12 @@ std::vector<std::uint8_t> drawn_tile (std::span<const std::uint8_t> decoded, std
     std::vector<std::uint8_t> drawn(bytes);
     for (std::size_t at = 0; at < bytes; ++at) {
         const std::size_t pixel = at / Model::CHANNELS, x = pixel % tile_length, y = pixel / tile_length;
-        double value = static_cast<double>(decoded[at]) + Fidelity::PEAK * static_cast<double>(corrections[at]);
+        double entry = 0.0;
         if (codebook) {
             const std::size_t cell = (y / CELL_SIDE) * across + x / CELL_SIDE, place = ((y % CELL_SIDE) * CELL_SIDE + x % CELL_SIDE) * Model::CHANNELS + at % Model::CHANNELS;
-            value += codebook->applied[std::size_t{indices[cell]} * Codebook::VALUES + place];
+            entry = codebook->applied[std::size_t{indices[cell]} * Codebook::VALUES + place];
         }
-        drawn[at] = static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0, Fidelity::PEAK)));
+        drawn[at] = Model::drawn_value(decoded[at], static_cast<double>(corrections[at]), entry);
     }
     return drawn;
 }
@@ -99,6 +99,10 @@ void check_cipher (const EncoderCipher& cipher)
             if (!cipher.trainer) throw std::runtime_error("MODEL_CALLER was asked for with no trainer");
             break;
     }
+    if (static_cast<std::uint8_t>(cipher.precision) > static_cast<std::uint8_t>(ModelPrecision::MODEL_UINT8))
+        throw std::runtime_error("precision " + std::to_string(static_cast<int>(cipher.precision)) + " is not one ModelPrecision names");
+    if (cipher.precision == ModelPrecision::MODEL_UINT8 && cipher.model != EncoderModel::MODEL_REFERENCE)
+        throw std::runtime_error("MODEL_UINT8 was asked for with a model other than MODEL_REFERENCE; a caller's model brings its own precision");
     if (cipher.model == EncoderModel::MODEL_NONE) return;
     if (cipher.codebook_entries == 1 || cipher.codebook_entries > RANS_SYMBOLS_MAX)
         throw std::runtime_error("a codebook of " + std::to_string(cipher.codebook_entries) + " entries; 0 for none, or " +
@@ -107,12 +111,12 @@ void check_cipher (const EncoderCipher& cipher)
         throw std::runtime_error("a codebook lambda of " + std::to_string(cipher.codebook_lambda) + "; finite and at least 0");
     if (cipher.samples == 0) throw std::runtime_error("0 samples to train the slide's model on");
     if (cipher.validate && !is_validation_built())
-        throw std::runtime_error("validate was asked for in a build without ONNX Runtime; configure with IRIS_SLIDE_VALIDATION=ON");
+        throw std::runtime_error("validate was asked for in a build without ONNX Runtime; configure with IRIS_SLIDE_ONNX_RUNTIME=ON");
 }
 
 bool is_validation_built () noexcept
 {
-#if IRIS_SLIDE_VALIDATION
+#if IRIS_SLIDE_ONNX_RUNTIME
     return true;
 #else
     return false;
@@ -152,9 +156,25 @@ std::vector<std::uint8_t> rgb_of (std::span<const std::uint8_t> rgba)
     return rgb;
 }
 
-ModelTrainer reference_trainer ()
+TrainedModel model_of (const Model::QuantizedGraph& graph)
 {
-    return [](const ModelTrainingInfo& info, ModelTrained trained) {
+    TrainedModel model;
+    const auto model_bytes = Model::onnx_model(graph);
+    model.onnx.assign(model_bytes.begin(), model_bytes.end());
+    model.correct = [graph](std::span<const std::uint8_t> decoded, std::uint32_t length, std::span<float> corrections) -> Result {
+        try {
+            Model::tile_corrections(graph, decoded, length, corrections);
+            return Result::success();
+        } catch (const std::exception& e) {
+            return codec_failure(SlideError::ENCODER_FAILED, e.what());
+        }
+    };
+    return model;
+}
+
+ModelTrainer reference_trainer (ModelPrecision precision)
+{
+    return [precision](const ModelTrainingInfo& info, ModelTrained trained) {
         TrainedModel model;
         try {
             const auto to_tiles = [](std::span<const ModelSample> samples) {
@@ -165,7 +185,14 @@ ModelTrainer reference_trainer ()
             const auto train = to_tiles(info.train), held = to_tiles(info.held_out);
             const Model::TrainResult result = Model::train({.train = train, .held_out = held, .tile_length = info.tile_length,
                                                                 .threads = std::max(1U, info.concurrency)});
-            model = model_of(result.weights);
+            if (precision == ModelPrecision::MODEL_UINT8) {
+                // D41: the folded graph quantized, its scales set on the training samples as a viewer decodes them.
+                std::vector<std::span<const std::uint8_t>> calibration;
+                for (const ModelSample& s : info.train) calibration.push_back(s.decoded);
+                model = model_of(Model::quantize(Model::fold(result.weights), calibration, info.tile_length));
+            } else {
+                model = model_of(result.weights);
+            }
         } catch (const std::exception& e) {
             trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the reference model did not train: ") + e.what()), {});
             return;

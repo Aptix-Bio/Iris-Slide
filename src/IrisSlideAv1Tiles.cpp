@@ -104,19 +104,19 @@ std::vector<std::uint8_t> encode_av1_tile (std::span<const std::span<const std::
     config.full_still_picture_hdr = 1;       // that header in full, which every decoder reads (D22)
     config.kf_max_dist = config.g_limit;     // one key frame: the first plane opens the stack
     config.g_timebase = {1, TIMEBASE_DENOMINATOR};
-    config.rc_end_usage = AOM_Q;             // constant quantiser: quality alone sets the size
-    // Quality 100 is the finest quantiser (0) and quality 1 the coarsest (AV1_QUANTISER_MAX).
-    const std::uint32_t quantiser = (std::uint32_t(QUALITY_MAX) - quality) * AV1_QUANTISER_MAX / std::uint32_t(QUALITY_MAX - QUALITY_MIN);
-    // Every plane at that quantiser, the key frame included: without the range pinned, libaom's
+    config.rc_end_usage = AOM_Q;             // constant quantizer: quality alone sets the size
+    // Quality 100 is the finest quantizer (0) and quality 1 the coarsest (AV1_QUANTIZER_MAX).
+    const std::uint32_t quantizer = (std::uint32_t(QUALITY_MAX) - quality) * AV1_QUANTIZER_MAX / std::uint32_t(QUALITY_MAX - QUALITY_MIN);
+    // Every plane at that quantizer, the key frame included: without the range pinned, libaom's
     // rate control gives a key frame that later planes reference a finer one (found 2026-11-27: a
     // five-plane tissue tile at quality 90 had its key frame at q-index 2 and the rest at 24, 2.63
     // times that plane's bytes alone).
-    config.rc_min_quantizer = quantiser;
-    config.rc_max_quantizer = quantiser;
+    config.rc_min_quantizer = quantizer;
+    config.rc_max_quantizer = quantizer;
     check(context.codec, aom_codec_enc_init(&context.codec, av1, &config, 0), "aom_codec_enc_init");
     context.is_initialised = true;
 
-    check(context.codec, aom_codec_control(&context.codec, AOME_SET_CQ_LEVEL, static_cast<int>(quantiser)), "AOME_SET_CQ_LEVEL");
+    check(context.codec, aom_codec_control(&context.codec, AOME_SET_CQ_LEVEL, static_cast<int>(quantizer)), "AOME_SET_CQ_LEVEL");
     check(context.codec, aom_codec_control(&context.codec, AOME_SET_CPUUSED, AV1_FASTEST_CPU_USED - int(effort)), "AOME_SET_CPUUSED");
     check(context.codec, aom_codec_control(&context.codec, AV1E_SET_ROW_MT, 0), "AV1E_SET_ROW_MT");
     check(context.codec, aom_codec_control(&context.codec, AV1E_SET_COLOR_RANGE, AOM_CR_FULL_RANGE), "AV1E_SET_COLOR_RANGE");

@@ -195,6 +195,20 @@ flowchart LR
     job installs them: the library's dependencies stay rule 1's, and CI runs only the recipe's
     tests, which use the standard library alone. The source's download by `idc-index` is pinned
     by version in the recipe's README, and the downloaded file is checked by its SHA-256.
+13. **The Python binding is tested on one Linux cell, its stubs checked.** The `python` job of
+    `ci.yml` calls `_build.yml` with the `ci-python` preset: Python 3.14.6 from
+    `actions/setup-python`, the interpreter the committed stubs were generated with, since
+    pybind11-stubgen's text can depend on it; `scripts/python_venv.cmake` makes
+    `build/ci-python-venv` from `python/requirements-ci.txt` (numpy and pybind11-stubgen, pinned by
+    version and SHA-256 and installed with `--require-hashes`, neither a library Iris-Slide builds
+    against, so outside rule 1); the preset builds the modules against that interpreter and installs
+    them into it, and its test preset runs the
+    binding's tests and `python_stubs_current`, which fails when a stub under `python/Iris/` differs
+    from what the `python_stubs` target generates from the installed modules
+    (`scripts/check_python_stubs.cmake`). The stubs are committed because the wheel installs them
+    from the source tree and the generator must import the built module, which a cross-built wheel
+    cannot. The decode goldens are restored, fetched and saved as rule 11 says, under a key that
+    names the cell's preset, so the `python` cell and the gcc cell save different keys.
 
 ## Pins
 
@@ -220,11 +234,13 @@ and from each upstream's release.
 | GLM | 1.0.3 (override) | 1.0.3 | vcpkg baseline |
 | pybind11 | 3.1.0 (overlay: vcpkg's port without its python3 dependency) | v3.1.0 | vcpkg baseline; the archive's SHA-512 is vcpkg's |
 | Catch2 | 3.15.1 (override, feature `tests`) | 3.15.1 | vcpkg `versions/c-/catch2.json` (baseline 3.16.0) |
-| ONNX Runtime | 1.32.0 (overlay `ports/onnxruntime`, feature `validation`, `IRIS_SLIDE_VALIDATION=ON` alone): Microsoft's NuGet package `Microsoft.ML.OnnxRuntime` 1.32.0, its prebuilt shared library for macOS arm64, Linux x64 and Windows x64 and its C and C++ headers, the archive's SHA-512 `7e3d8ff6ce68dace4cbf0c1d0e2085e1faf05d425e77580b875c1bd22802527a276ebbdfa07326005b5a8fd6ad8186c17e5710b44dc543acc6bffb3be45404b1` | — | https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.32.0/microsoft.ml.onnxruntime.1.32.0.nupkg; the SHA-512 equals the `packageHash` of NuGet's catalog entry (https://api.nuget.org/v3/catalog0/data/2026.11.13.10.13.14/microsoft.ml.onnxruntime.1.32.0.json, published 2026-11-13, read 2026-12-02); MIT (`licenses/ONNXRUNTIME_LICENSE`; the package's ThirdPartyNotices.txt is installed with the port's copyright); the encoder's opt-in check of a trained model (ARCHITECTURE D39), so a release built without the option carries none |
+| ONNX Runtime | 1.32.0 (overlay `ports/onnxruntime`, feature `onnxruntime`, with `IRIS_SLIDE_ONNX_RUNTIME`, on by default where Iris-Slide is the project built): Microsoft's NuGet package `Microsoft.ML.OnnxRuntime` 1.32.0, its prebuilt shared library for macOS arm64, Linux x64 and arm64 and Windows x64 and arm64, and its C and C++ headers, the archive's SHA-512 `7e3d8ff6ce68dace4cbf0c1d0e2085e1faf05d425e77580b875c1bd22802527a276ebbdfa07326005b5a8fd6ad8186c17e5710b44dc543acc6bffb3be45404b1` | — | https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.32.0/microsoft.ml.onnxruntime.1.32.0.nupkg; the SHA-512 equals the `packageHash` of NuGet's catalog entry (https://api.nuget.org/v3/catalog0/data/2026.11.13.10.13.14/microsoft.ml.onnxruntime.1.32.0.json, published 2026-11-13, read 2026-12-02); MIT (`licenses/ONNXRUNTIME_LICENSE`; the package's ThirdPartyNotices.txt is installed with the port's copyright); read_tile's cipher (ARCHITECTURE D46) and the encoder's opt-in check of a trained model (D39); a build with the option off carries none |
 | Iris-Headers | `7167100816d30afbf2ce6ddfa92b86f6e27481f4` (main's merge of Aptix-Bio/Iris-Headers#23; moved 2026-12-03 from its head `c465bba`) | — | `Result::where` an `Iris::Location`, the file and the line with no function name, https://github.com/Aptix-Bio/Iris-Headers/commit/7167100816d30afbf2ce6ddfa92b86f6e27481f4, the archive's SHA-512 computed 2026-12-03 |
 | Iris-File-Extension | `bb2880f4d770a608049fce0464147012878818e7` (main's merge of Aptix-Bio/Iris-File-Extension#22, which moved IFE's design notes into `development/` and changed comments alone in its library sources, its specification and generator unchanged; moved 2026-12-04 from `287886f`, main's merge of #21, the codec cipher made its entries array, as IFE's main holds it after its history was rewritten on 2026-12-03, its library sources, specification and tests the same as the merge first pinned, `349eb0f`; before that, on 2026-12-03, from `ad8dd0f`, then from `060a6a6`, `7030499`, `c86205f`, `f165720` and `a9f99d4`, #20's heads, and `d4ac2d6`, #20's merge) | — | the 1.1 codec cipher, an array of slotted entries, read by the Parser's `cipher_entry` and written by `append_cipher`, which returns a `Result`, the codebook's MULTIPLIER (R-10.20.26), with the entropy tables read through a lens over the block, and the codebook and lane rules its reader enforces; it carries main's merges of #17 to #21, https://github.com/Aptix-Bio/Iris-File-Extension/commit/bb2880f4d770a608049fce0464147012878818e7, the archive's SHA-512 computed 2026-12-04 (PortsPinRewrite_17.10) |
 | Emscripten SDK | 6.0.13, `35659964bc2762fffec0d257997fb61475f765b7` | — | https://github.com/emscripten-core/emsdk/releases/tag/6.0.13 |
 | sccache | v0.19.0 | — | through mozilla-actions/sccache-action v0.0.11 |
+| CPython (CI's `python` cell) | 3.14.6 | — | through actions/setup-python v7.1.0, `6d4fd22b20465ccc0f7354476588e8df7c9ca0e0`; PSF-2.0 |
+| numpy, pybind11-stubgen (CI's `python` cell) | 2.5.5, 3.0.0 | — | PyPI, `python/requirements-ci.txt`, every published file's SHA-256, installed with `--require-hashes`; BSD-3-Clause |
 
 ## Building locally
 

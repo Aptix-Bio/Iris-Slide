@@ -383,9 +383,9 @@ TEST_CASE("An emulated Z-stack is one AV1 stream: the first plane the key frame,
     }
 }
 
-TEST_CASE("Every plane of a stack is coded at the quantiser its quality names, the key frame included", "[Encode_13]")
+TEST_CASE("Every plane of a stack is coded at the quantizer its quality names, the key frame included", "[Encode_13]")
 {
-    // A key frame that later planes reference is given a finer quantiser by libaom's rate control
+    // A key frame that later planes reference is given a finer quantizer by libaom's rate control
     // unless the range is pinned (found 2026-11-27: a five-plane tissue tile at quality 90 had its key
     // frame at q-index 2 and the rest at 24, 2.63 times the in-focus plane alone; on this test's
     // synthetic stack the key frame was at q-index 1).
@@ -401,7 +401,7 @@ TEST_CASE("Every plane of a stack is coded at the quantiser its quality names, t
     }
 }
 
-TEST_CASE("Every effort encodes a plane at the quantiser its quality names, and an effort above EFFORT_MAX is refused naming it", "[Encode_16]")
+TEST_CASE("Every effort encodes a plane at the quantizer its quality names, and an effort above EFFORT_MAX is refused naming it", "[Encode_16]")
 {
     // RTM Encode_16: effort maps to libaom's speed, 6 - effort (D25); one plane keeps the slowest
     // speed's cost small.
