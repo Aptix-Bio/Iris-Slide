@@ -352,9 +352,10 @@ double requantized(double sum, double x_scale, double w_scale, double y_scale, d
     return std::clamp(std::nearbyint(sum * x_scale * w_scale / y_scale), low, high);
 }
 
-/// The quantized graph's corrections on @p decoded, as ONNX defines QLinearConv over the 3 x 3
-/// graph (every tap, the ones outside the patch included) and DequantizeLinear, cells row-major, a
-/// cell's 48 outputs together.
+/// The quantized graph's corrections on @p decoded, as ONNX defines QuantizeLinear of the binary16
+/// tiles (each recovered as its uint8 value), QLinearConv over the 3 x 3 graph (every tap, the ones
+/// outside the patch included) and DequantizeLinear to binary16, cells row-major, a cell's 48 outputs
+/// together.
 std::vector<double> quantized_graph_outputs(const N::QuantizedGraph& g, std::span<const std::uint8_t> decoded, std::uint32_t length)
 {
     const double x_scale = N::INPUT_SCALE, hidden_scale = std::ldexp(x_scale, g.hidden_exponent), output_scale = std::ldexp(x_scale, g.output_exponent);
@@ -375,8 +376,10 @@ std::vector<double> quantized_graph_outputs(const N::QuantizedGraph& g, std::spa
         for (std::uint32_t k = 0; k < N::OUTPUTS; ++k) {
             double sum = g.second_bias[k];
             for (std::uint32_t j = 0; j < N::HIDDEN; ++j) sum += g.second[std::size_t{k} * N::HIDDEN + j] * hidden[j];
+            // DequantizeLinear at the graph's binary16 scale, its output binary16 (IFE's contract).
+            const double level = requantized(sum, hidden_scale, std::ldexp(1.0, g.second_exponent[k]), output_scale, -128.0, 127.0);
             out[static_cast<std::size_t>(cell) * N::OUTPUTS + k] =
-                requantized(sum, hidden_scale, std::ldexp(1.0, g.second_exponent[k]), output_scale, -128.0, 127.0) * output_scale;
+                Iris::File::half_to_float(Iris::File::float_to_half(static_cast<float>(level * double{N::dequantization_scale(g)})));
         }
     }
     return out;
@@ -472,7 +475,8 @@ TEST_CASE("The quantized model corrects held-out tiles about as well as the fp16
     CHECK(integer_psnr > fp16_psnr - 0.25);
 }
 
-TEST_CASE("The quantized model is written as ONNX: QLinearConv, QLinearConv, DequantizeLinear, uint8 tiles in and float corrections out",
+TEST_CASE("The quantized model is written as ONNX inside the contract's binary16 tensors: QuantizeLinear, QLinearConv, QLinearConv, "
+          "DequantizeLinear",
           "[Encode_20]")
 {
     const Tiles tiles(2, 0);
@@ -481,8 +485,8 @@ TEST_CASE("The quantized model is written as ONNX: QLinearConv, QLinearConv, Deq
     CHECK(model[0] == 0x08);   // field 1, ir_version
     CHECK(model[1] == 10);
     const std::string text(model.begin(), model.end());
-    for (const std::string_view name : {"QLinearConv", "DequantizeLinear", "tiles", "corrections", "first.weight.scale", "hidden.zero",
-                                        "quantized.scale", "second.bias", "kernel_shape", "pads"})
+    for (const std::string_view name : {"QuantizeLinear", "QLinearConv", "DequantizeLinear", "tiles", "levels.scale", "corrections", "first.weight.scale",
+                                        "hidden.zero", "quantized.scale", "corrections.scale", "second.bias", "kernel_shape", "pads"})
         CHECK(text.find(name) != std::string::npos);
     CHECK(text.find("Relu") == std::string::npos);   // the hidden layer's uint8 clamp is its ReLU
     // The int8 weights, the int32 biases and the float32 scales, and little more.

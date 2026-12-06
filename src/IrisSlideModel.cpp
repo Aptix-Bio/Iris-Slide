@@ -310,8 +310,7 @@ constexpr std::uint64_t ONNX_INTS    = 7;    // AttributeProto.INTS
 constexpr std::uint64_t ONNX_IR      = 10;
 constexpr std::uint64_t ONNX_OPSET   = 21;
 
-/// @p name's value info, [N, 48, H, W] of element type @p element.
-Proto value_info (std::string_view name, std::uint64_t element = ONNX_FLOAT16)
+Proto value_info (std::string_view name)
 {
     Proto dims;
     // The batch and the tile's edge in cells are named (dim_param), so one model serves any batch and
@@ -323,7 +322,7 @@ Proto value_info (std::string_view name, std::uint64_t element = ONNX_FLOAT16)
         dims.message(onnx_field::shape::DIM, dim);
     }
     Proto tensor;
-    tensor.varint(onnx_field::tensor_type::ELEM_TYPE, element).message(onnx_field::tensor_type::SHAPE, dims);
+    tensor.varint(onnx_field::tensor_type::ELEM_TYPE, ONNX_FLOAT16).message(onnx_field::tensor_type::SHAPE, dims);
     Proto type;
     type.message(onnx_field::type::TENSOR_TYPE, tensor);
     Proto info;
@@ -790,7 +789,7 @@ void tile_corrections (const QuantizedGraph& graph, std::span<const std::uint8_t
     std::array<std::array<std::int32_t, PATCH_INPUTS>, HIDDEN> patch_weights {};
     for (std::uint32_t j = 0; j < HIDDEN; ++j)
         for (std::uint32_t k = 0; k < PATCH_INPUTS; ++k) patch_weights[j][k] = graph.first[first_at(j, k)];
-    const float output_scale = std::ldexp(INPUT_SCALE, graph.output_exponent);
+    const float output_scale = dequantization_scale(graph);
     const std::uint32_t across = cells_across(tile_length);
     Patch levels {};
     std::array<std::int64_t, HIDDEN> hidden {};
@@ -808,8 +807,9 @@ void tile_corrections (const QuantizedGraph& graph, std::span<const std::uint8_t
             const std::int64_t level = std::clamp<std::int64_t>(round_shift(sum, output_shift(graph, k)), -128, 127);
             // Output k is pixel (r, c)'s channel ch of the cell: k = (r * 4 + c) * 3 + ch.
             const std::uint32_t pixel = k / CHANNELS, r = pixel / CELL_SIDE, c = pixel % CELL_SIDE, ch = k % CHANNELS;
+            // The product is exact in float32 (8 bits times binary16's 11); the graph's output rounds it to binary16.
             corrections[(std::size_t{row * CELL_SIDE + r} * tile_length + column * CELL_SIDE + c) * CHANNELS + ch] =
-                static_cast<float>(level) * output_scale;
+                Iris::File::half_to_float(Iris::File::float_to_half(static_cast<float>(level) * output_scale));
         }
     }
 }
@@ -818,10 +818,15 @@ std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph)
 {
     constexpr std::int64_t POINTWISE_SIDE = 1, POINTWISE_PAD = 0;
     Proto body;
-    body.message(onnx_field::graph::NODE, qlinear_conv("tiles", "first", "hidden", CONV_SIDE, (CONV_SIDE - 1) / 2));
+    // The contract's binary16 tiles to their uint8 values at 1/255, which QLinearConv reads.
+    Proto quantize;
+    for (const std::string_view name : {"tiles", "tiles.scale", "tiles.zero"}) quantize.text(onnx_field::node::INPUT, name);
+    quantize.text(onnx_field::node::OUTPUT, "levels").text(onnx_field::node::OP_TYPE, "QuantizeLinear");
+    body.message(onnx_field::graph::NODE, quantize);
+    body.message(onnx_field::graph::NODE, qlinear_conv("levels", "first", "hidden", CONV_SIDE, (CONV_SIDE - 1) / 2));
     body.message(onnx_field::graph::NODE, qlinear_conv("hidden", "second", "quantized", POINTWISE_SIDE, POINTWISE_PAD));
     Proto dequantize;
-    for (const std::string_view name : {"quantized", "quantized.scale", "quantized.zero"}) dequantize.text(onnx_field::node::INPUT, name);
+    for (const std::string_view name : {"quantized", "corrections.scale", "quantized.zero"}) dequantize.text(onnx_field::node::INPUT, name);
     dequantize.text(onnx_field::node::OUTPUT, "corrections").text(onnx_field::node::OP_TYPE, "DequantizeLinear");
     body.message(onnx_field::graph::NODE, dequantize);
     body.text(onnx_field::graph::NAME, "slide_model_quantized");
@@ -841,8 +846,11 @@ std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph)
     const std::array<std::int64_t, 4> first_dims {HIDDEN, OUTPUTS, CONV_SIDE, CONV_SIDE};
     const std::array<std::int64_t, 4> second_dims {OUTPUTS, HIDDEN, POINTWISE_SIDE, POINTWISE_SIDE};
     const std::span<const std::uint8_t> one_zero(zero.data(), 1);
-    for (const Proto& tensor : {raw_initializer("tiles.scale", scalar, ONNX_FLOAT, words_of<float>(input_scale)),
+    const std::array<float, 1> dequantization {dequantization_scale(graph)};
+    for (const Proto& tensor : {initializer("tiles.scale", scalar, input_scale),   // binary16, as QuantizeLinear takes the tiles' type
                                 raw_initializer("tiles.zero", scalar, ONNX_UINT8, one_zero),
+                                raw_initializer("levels.scale", scalar, ONNX_FLOAT, words_of<float>(input_scale)),
+                                raw_initializer("levels.zero", scalar, ONNX_UINT8, one_zero),
                                 raw_initializer("first.weight", first_dims, ONNX_INT8, bytes_of(graph.first)),
                                 raw_initializer("first.weight.scale", hidden_dims, ONNX_FLOAT, words_of<float>(first_scales)),
                                 raw_initializer("first.weight.zero", hidden_dims, ONNX_INT8, std::span(zero.data(), HIDDEN)),
@@ -854,10 +862,11 @@ std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph)
                                 raw_initializer("second.weight.zero", output_dims, ONNX_INT8, zero),
                                 raw_initializer("quantized.scale", scalar, ONNX_FLOAT, words_of<float>(output_scale)),
                                 raw_initializer("quantized.zero", scalar, ONNX_INT8, one_zero),
+                                initializer("corrections.scale", scalar, dequantization),   // binary16, so the output is
                                 raw_initializer("second.bias", output_dims, ONNX_INT32, words_of<std::int32_t>(graph.second_bias))})
         body.message(onnx_field::graph::INITIALIZER, tensor);
-    body.message(onnx_field::graph::INPUT, value_info("tiles", ONNX_UINT8));
-    body.message(onnx_field::graph::OUTPUT, value_info("corrections", ONNX_FLOAT));
+    body.message(onnx_field::graph::INPUT, value_info("tiles"));
+    body.message(onnx_field::graph::OUTPUT, value_info("corrections"));
     Proto opset;
     opset.text(onnx_field::opset::OPSET_DOMAIN, "").varint(onnx_field::opset::OPSET_VERSION, ONNX_OPSET);
     Proto model;

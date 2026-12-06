@@ -156,7 +156,7 @@ On the test slide (12,862 finest-layer tiles, AV1 at quality 80, 8 threads) the 
 
 ## The model contract
 
-`MODEL_CONTRACT_RGB_CORRECTIONS` is what any slide model, the reference one or yours, must meet. It is fp16 today and gives way to the integer profile above through a revised or new IFE contract constant in the 1.1 draft.
+`MODEL_CONTRACT_RGB_CORRECTIONS` is what any slide model, the reference one or yours, must meet. Its tensors are binary16 for every model: a quantized model of the integer profile above takes the tiles to their uint8 values with a `QuantizeLinear` inside its graph and returns its corrections through a `DequantizeLinear` to binary16, so it meets the same contract.
 
 | | Input | Output |
 |---|---|---|

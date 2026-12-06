@@ -30,6 +30,7 @@
 #define IrisSlideModel_hpp
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -180,8 +181,9 @@ std::vector<std::uint8_t> onnx_model (const ConvGraph& graph);
 
 // MARK: - Integer inference (D41)
 
-/// The folded graph quantized to D41's integer profile: QLinearConv over the tile's uint8 values at
-/// scale 1/255, ReLU as the uint8 hidden layer's clamp, QLinearConv to int8, DequantizeLinear to the
+/// The folded graph quantized to D41's integer profile, inside MODEL_CONTRACT_RGB_CORRECTIONS's
+/// binary16 tensors: QuantizeLinear of the tiles to their uint8 values at scale 1/255, QLinearConv,
+/// ReLU as the uint8 hidden layer's clamp, QLinearConv to int8, DequantizeLinear to the binary16
 /// corrections. Every zero point is 0 and every scale a power of two times the one before it, named
 /// here by its exponent: a weight's scale is 2^exponent, the hidden layer's 1/255 x 2^hidden_exponent
 /// and the output's 1/255 x 2^output_exponent, so each layer requantizes its int32 sum by a rounding
@@ -202,6 +204,13 @@ constexpr std::int64_t SUM_BOUND = std::int64_t{1} << 24;
 /// The input's scale, 1/255 in float32: a uint8 value u stands for u / 255.
 constexpr float INPUT_SCALE = 1.0F / EIGHT_BIT;
 
+/// The output's dequantization scale as the graph stores it, binary16, so `corrections` is
+/// binary16 as MODEL_CONTRACT_RGB_CORRECTIONS has it: 1/255 x 2^output_exponent, rounded.
+inline float dequantization_scale (const QuantizedGraph& g) noexcept
+{
+    return Iris::File::half_to_float(Iris::File::float_to_half(std::ldexp(INPUT_SCALE, g.output_exponent)));
+}
+
 /// Hidden unit @p j's requantization: x_scale x w_scale / y_scale = 2^-hidden_shift.
 constexpr std::int32_t hidden_shift (const QuantizedGraph& g, std::uint32_t j) noexcept { return g.hidden_exponent - g.first_exponent[j]; }
 /// Output @p k's requantization: x_scale x w_scale / y_scale = 2^-output_shift.
@@ -220,12 +229,14 @@ QuantizedGraph quantize (const ConvGraph& graph, std::span<const std::span<const
 /// The corrections @p graph makes to the tile @p decoded, of edge @p tile_length, computed as D41's
 /// profile defines them, in integers: each layer's int32 sum requantized by a rounding shift, ties to
 /// even, as ONNX's QuantizeLinear rounds, the hidden layer clamped to 0..255 and the output to int8,
-/// then the output dequantized; into @p corrections, tile_bytes floats in 0..1, pixels in row order, as
+/// then the output dequantized by dequantization_scale and rounded to binary16, as the graph's
+/// output is; into @p corrections, tile_bytes floats in 0..1, pixels in row order, as
 /// tile_corrections writes them. What the encoder fits the codebook against.
 void tile_corrections (const QuantizedGraph& graph, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections);
 
-/// @p graph as an ONNX model (IR 10, opset 21): input `tiles` [N, 48, H, W] uint8, QLinearConv,
-/// QLinearConv, DequantizeLinear to output `corrections` [N, 48, H, W] float32.
+/// @p graph as an ONNX model (IR 10, opset 21) under MODEL_CONTRACT_RGB_CORRECTIONS as IFE 1.1 states
+/// it: input `tiles` [N, 48, H, W] binary16, QuantizeLinear at 1/255 to uint8, QLinearConv,
+/// QLinearConv, DequantizeLinear to output `corrections` [N, 48, H, W] binary16.
 std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph);
 
 /// SplitMix64 of @p key: a counter-based generator, the model's initialisation and the codebook's
