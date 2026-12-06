@@ -1,5 +1,4 @@
 // Copyright (c) 2026 Aptix Bio
-// RTM Encode_25
 //
 // The encoder's log as the tests read it: its `key = value` lines through an Iris::Memory mapping, for
 // the tests that check an encode's scores (encoder_cipher_test.cpp, decode_goldens_test.cpp). Kept

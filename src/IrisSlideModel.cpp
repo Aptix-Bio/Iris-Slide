@@ -490,7 +490,7 @@ std::pair<double, double> calibrated_ranges (const ConvGraph& graph, std::span<c
 }
 
 /// Quantizes one layer's weights, each output's row of @p inputs in @p weights, to int8 at the
-/// output's exponent, the smallest that holds its largest weight on -127 to 127, kept to
+/// output's exponent, the smallest that holds its largest weight on -WEIGHT_LEVEL to WEIGHT_LEVEL, kept to
 /// [@p lowest, @p highest] so its shift lies in 0 to 31; its biases to int32 at the input's scale
 /// @p x_scale times the weight's; refusing an output whose sum could reach SUM_BOUND.
 template <std::size_t Count, std::size_t Outputs>
@@ -498,7 +498,7 @@ void quantize_layer (std::span<const float> weights, std::span<const float> bias
                      std::array<std::int8_t, Count>& levels, std::array<std::int32_t, Outputs>& bias_levels,
                      std::array<std::int32_t, Outputs>& exponents, const char* which)
 {
-    constexpr auto LEVEL = static_cast<double>(INT8_LEVEL);
+    constexpr auto LEVEL = static_cast<double>(WEIGHT_LEVEL);
     const std::size_t inputs = Count / Outputs;
     for (std::size_t o = 0; o < Outputs; ++o) {
         const std::span<const float> row = weights.subspan(o * inputs, inputs);

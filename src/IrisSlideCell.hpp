@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "IrisSlideFidelity.hpp"   // Fidelity::PEAK, an 8-bit value's range
 #include "IrisSlideTiles.hpp"      // Cipher::CELL_SIDE, the public cell edge
 #include "IrisSlideGeometry.hpp"   // RGB_BYTES
 
@@ -42,8 +43,8 @@ constexpr std::size_t   tile_bytes (std::uint32_t tile_length) noexcept { return
 /// formula, so a tile read back is the tile the encoder's log scored.
 inline std::uint8_t drawn_value (std::uint8_t decoded, double correction, double entry) noexcept
 {
-    constexpr double PEAK = 255.0;
-    return static_cast<std::uint8_t>(std::lround(std::clamp(static_cast<double>(decoded) + PEAK * correction + entry, 0.0, PEAK)));
+    return static_cast<std::uint8_t>(
+        std::lround(std::clamp(static_cast<double>(decoded) + Fidelity::PEAK * correction + entry, 0.0, Fidelity::PEAK)));
 }
 
 } // namespace IrisSlide::Model

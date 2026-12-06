@@ -37,9 +37,10 @@ ModelValidation validate_model (const TrainedModel& model, std::span<const Model
         }
         ++found.samples;
     }
-    if (found.largest_difference > MODEL_AGREEMENT)
+    if (found.largest_difference > ONNX_RUNTIME_AGREEMENT)
         throw std::runtime_error("the slide's model does not run in ONNX Runtime: its corrections differ from its own inference by up to " +
-                                 std::to_string(found.largest_difference) + ", more than " + std::to_string(MODEL_AGREEMENT) + " (one 8-bit level)");
+                                 std::to_string(found.largest_difference) + ", more than " + std::to_string(ONNX_RUNTIME_AGREEMENT) +
+                                 " (ONNX_RUNTIME_AGREEMENT, in 8-bit levels " + std::to_string(ONNX_RUNTIME_AGREEMENT / MODEL_AGREEMENT) + ")");
     return found;
 }
 

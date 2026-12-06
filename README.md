@@ -72,7 +72,7 @@ An Iris slide can carry, beside its tiles, a small model and a codebook of corre
 
 ![PSNR against JPEG q90 as decoded, before a viewer's block encode, by stored size of the test slide, JPEG and AV1, decoded and with the model](docs/figures/quality_against_size.svg)
 
-Each stored quality of the test slide by its size in MB (smaller to the right) and its PSNR against JPEG quality 90 as decoded, the dashed line at 0. Open marks are the tiles as decoded, filled marks the tiles with the slide's model: decoded, nothing smaller than JPEG quality 90 reaches it, and with the model every quality shown clears it ([how it is measured](docs/slide_model.md#the-reference-model)).
+Each stored quality of the test slide by its size in MB (smaller to the left) and its PSNR against JPEG quality 90 as decoded, the dashed line at 0. Open marks are the tiles as decoded, filled marks the tiles with the slide's model: decoded, nothing smaller than JPEG quality 90 reaches it, and with the model every quality shown clears it ([how it is measured](docs/slide_model.md#the-reference-model)).
 
 **One encode writes all of it, by default.** The encoder chooses tissue tiles, trains the model on them, fits the codebook to what the model leaves, picks and codes each finest-layer tile's corrections as it compresses the tile, and lays the cipher down before the tile table that points at it, so the slide is sealed once. On the test slide at AV1 quality 80 this adds about 1 MB to a 49 MB slide and raises two held-out windows from 35.16 and 35.03 dB to 35.76 and 35.57 dB after the GPU's ASTC 4 × 4 encode.
 
@@ -125,7 +125,7 @@ The build system provides several configurable options to customize your build:
 | `IRIS_BUILD_ENCODER` | `ON` | Build the encoder executable for converting WSI files |
 | `IRIS_BUILD_PYTHON` | `OFF` | Build Python bindings |
 | `IRIS_SYSTEM_DEPENDENCIES` | `OFF` | Find the dependencies installed on the system instead of through vcpkg |
-| `IRIS_SLIDE_ONNX_RUNTIME` | `ON` (where Iris Slide is the project built) | Link ONNX Runtime, so `read_tile` returns each tile corrected by the slide's cipher ([reading a slide's cipher](docs/slide_model.md#reading-a-slides-cipher)) and the encoder can check a trained model before embedding it (`--validate on`; [validation](docs/slide_model.md#validation-in-onnx-runtime)). Off, tiles read as decoded |
+| `IRIS_SLIDE_ONNX_RUNTIME` | `ON` where Iris Slide is the project built, except on Intel macOS, for which ONNX Runtime's package holds no library | Link ONNX Runtime, so `read_tile` returns each tile corrected by the slide's cipher ([reading a slide's cipher](docs/slide_model.md#reading-a-slides-cipher)) and the encoder can check a trained model before embedding it (`--validate on`; [validation](docs/slide_model.md#validation-in-onnx-runtime)). Off, tiles read as decoded |
 
 ## Python
 [![Conda Version](https://img.shields.io/conda/vn/conda-forge/iris-slide.svg?style=for-the-badge&logo=anaconda)](https://anaconda.org/conda-forge/iris-slide) 

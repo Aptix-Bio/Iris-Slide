@@ -41,9 +41,16 @@ Iris::Result table_of(const Iris::File::CipherEntryView::EntropyTables& tables, 
 #if IRIS_SLIDE_ONNX_RUNTIME
 /// @p entry's model loaded into @p layer for tiles @p tile_length a side, ONNX Runtime choosing the
 /// device; a model ONNX Runtime refuses is left null with the reason in the layer's model_refusal, so
-/// its layers read as decoded and get_cipher says why.
-void load_model (const Iris::File::CipherEntryView& entry, std::uint32_t tile_length, LayerCipher& layer) noexcept
+/// its layers read as decoded and get_cipher says why. An entry serving several layers is looked up
+/// for each, so where @p below, the layer under this one, is served by the same entry, its model and
+/// refusal are shared and the model is loaded once.
+void load_model (const Iris::File::CipherEntryView& entry, std::uint32_t tile_length, const LayerCipher* below, LayerCipher& layer) noexcept
 {
+    if (below && below->entry && below->entry->firstLayer == entry.firstLayer) {
+        layer.model = below->model;
+        layer.model_refusal = below->model_refusal;
+        return;
+    }
     try {
         layer.model = std::make_shared<const OnnxModel>(std::span(entry.model->bytes.data(), entry.model->bytes.size()), tile_length,
                                                         OnnxDevice::CHOSEN_BY_RUNTIME);
@@ -93,17 +100,8 @@ SlideCipher read_slide_cipher(const Iris::File::Parser& parser, const Iris::File
             if (const Iris::Result read = parser.cipher_entry(layer, here.entry); read.failed())
                 return SlideCipher {.refusal = read};
 #if IRIS_SLIDE_ONNX_RUNTIME
-            // An entry serving several layers is looked up for each; its model is loaded once.
-            if (here.entry && here.entry->model) {
-                const LayerCipher* before = layer > 0 ? &cipher.layers[layer - 1] : nullptr;
-                const bool shared = before && before->entry && before->entry->firstLayer == here.entry->firstLayer;
-                if (shared) {
-                    here.model = before->model;
-                    here.model_refusal = before->model_refusal;
-                } else {
-                    load_model(*here.entry, file.tileTable.tileLength, here);
-                }
-            }
+            if (here.entry && here.entry->model)
+                load_model(*here.entry, file.tileTable.tileLength, layer > 0 ? &cipher.layers[layer - 1] : nullptr, here);
 #endif
             if (!here.entry || here.entry->streams != CipherStreams::CIPHER_STREAM_VQ_INDICES) continue;
             if (!here.entry->entropyTables)
@@ -198,7 +196,7 @@ double codebook_value (const Iris::File::CipherEntryView::Codebook& codebook, st
     const std::size_t at = std::size_t{index} * codebook.d + k;
     if (codebook.dtype == Iris::File::constants::CodebookDtypes::CODEBOOK_INT8)
         return static_cast<double>(static_cast<std::int8_t>(codebook.values[at])) * double{codebook.multiplier};
-    return static_cast<double>(Iris::File::half_to_float(static_cast<std::uint16_t>(codebook.values[at * 2] | (codebook.values[at * 2 + 1] << 8U))));
+    return static_cast<double>(Iris::File::half_to_float(Iris::File::load<std::uint16_t>(codebook.values.data() + at * sizeof(std::uint16_t))));
 }
 
 // RTM Api_04, Api_08

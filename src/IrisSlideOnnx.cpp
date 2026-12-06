@@ -9,6 +9,7 @@
 #include "IrisSlideOnnx.hpp"
 
 #include <array>
+#include <filesystem>
 #include <cmath>
 #include <optional>
 #include <stdexcept>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include <onnxruntime_cxx_api.h>
+#include <onnxruntime_session_options_config_keys.h>
 
 #include "IFE_Bytes.hpp"
 #include "IrisSlideCell.hpp"
@@ -25,7 +27,7 @@ namespace {
 using Model::CELL_SIDE;
 using Model::CHANNELS;
 constexpr std::int64_t CONTRACT_CHANNELS = Model::OUTPUTS;   ///< a 4 x 4 cell's RGB: MODEL_CONTRACT_RGB_CORRECTIONS
-constexpr float        EIGHT_BIT_MAX = 255.0F;               ///< an 8-bit value's range, the contract's input divides by it
+constexpr auto         EIGHT_BIT_MAX = static_cast<float>(Fidelity::PEAK);   ///< an 8-bit value's range, the contract's input divides by it
 
 [[noreturn]] void refuse (const std::string& why)
 {
@@ -85,6 +87,13 @@ OnnxModel::OnnxModel (std::span<const std::uint8_t> onnx, std::uint32_t tile_len
         // one, its CPU otherwise; validation holds a model to its CPU provider, the reference.
         if (device == OnnxDevice::CHOSEN_BY_RUNTIME) options.SetEpSelectionPolicy(OrtExecutionProviderDevicePolicy_PREFER_GPU);
         else options.SetIntraOpNumThreads(1);
+        // A slide's model is untrusted input. Its weights are stored inside it under the contract, so
+        // external data is resolved in a folder Iris-Slide never creates: a model naming a file there
+        // fails to load, and is refused, instead of reading a file of the reader's machine. ONNX
+        // Runtime itself refuses an absolute path or ".." in a model loaded from memory
+        // (github.com/microsoft/onnxruntime/pull/27430).
+        options.AddConfigEntry(kOrtSessionOptionsModelExternalInitializersFileFolderPath,
+                               (std::filesystem::temp_directory_path() / "iris-slide-no-external-data").string().c_str());
         _session->session.emplace(environment(), onnx.data(), onnx.size(), options);
     } catch (const Ort::Exception& e) {
         refuse(std::string("it does not load: ") + e.what());

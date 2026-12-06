@@ -416,7 +416,7 @@ double psnr_of(std::span<const float> corrected, std::span<const std::uint8_t> s
 
 } // namespace
 
-TEST_CASE("The quantized graph keeps D41's profile: int8 weights, every shift 0 to 31, every sum below 2^24, nothing outside the patch",
+TEST_CASE("The quantized graph keeps D41's profile: 7-bit int8 weights, every shift 0 to 31, every sum below 2^24, nothing outside the patch",
           "[Encode_20]")
 {
     const Tiles tiles(2, 1);
@@ -428,14 +428,19 @@ TEST_CASE("The quantized graph keeps D41's profile: int8 weights, every shift 0 
         std::int64_t bound = std::abs(std::int64_t{g.first_bias[j]});
         for (std::size_t at = 0; at < std::size_t{N::OUTPUTS} * N::CONV_SIDE * N::CONV_SIDE; ++at) {
             const std::int8_t w = g.first[std::size_t{j} * N::OUTPUTS * N::CONV_SIDE * N::CONV_SIDE + at];
-            CHECK(w >= -N::INT8_LEVEL);
+            // Two products at the largest levels fit the saturating int16 an AVX2 CPU without VNNI sums
+            // them into (VPMADDUBSW), as two uint8 inputs at 255 can meet in any sum.
+            CHECK(2 * N::HIDDEN_LEVEL_MAX * std::abs(std::int32_t{w}) <= N::PAIR_SUM_MAX);
             bound += std::abs(std::int64_t{w}) * N::HIDDEN_LEVEL_MAX;
         }
         CHECK(bound < N::SUM_BOUND);
     }
     for (std::uint32_t k = 0; k < N::OUTPUTS; ++k) {
+        INFO("output " << k);
         CHECK(N::output_shift(g, k) >= 0);
         CHECK(N::output_shift(g, k) <= N::MAX_SHIFT);
+        for (std::uint32_t j = 0; j < N::HIDDEN; ++j)
+            CHECK(2 * N::HIDDEN_LEVEL_MAX * std::abs(std::int32_t{g.second[std::size_t{k} * N::HIDDEN + j]}) <= N::PAIR_SUM_MAX);
     }
     // The folded graph's 3 x 3 kernel reads only each cell's 8 x 8 patch: its other taps stay zero.
     const N::ConvGraph folded = N::fold(quantized_on(tiles).trained.weights);

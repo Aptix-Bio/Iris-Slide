@@ -371,13 +371,11 @@ TEST_CASE("An INT8 codebook's entries are applied times its multiplier, as the s
     // The test codebook's INT8 values at MULTIPLIER, and the same values in 8-bit units as binary16,
     // which halves of small integers are exactly.
     const std::vector<std::uint8_t> int8 = codebook_bytes();
-    std::vector<std::uint8_t> fp16;
+    std::vector<std::uint8_t> fp16(std::size_t{ENTRIES} * VALUES * sizeof(std::uint16_t));
     for (std::uint32_t entry = 0; entry < ENTRIES; ++entry)
-        for (std::uint32_t value = 0; value < VALUES; ++value) {
-            const std::uint16_t half = Iris::File::float_to_half(float(value_of(entry, value)) * MULTIPLIER);
-            fp16.push_back(std::uint8_t(half & 0xFFU));
-            fp16.push_back(std::uint8_t(half >> 8U));
-        }
+        for (std::uint32_t value = 0; value < VALUES; ++value)
+            Iris::File::store<std::uint16_t>(fp16.data() + (std::size_t{entry} * VALUES + value) * sizeof(std::uint16_t),
+                                             Iris::File::float_to_half(float(value_of(entry, value)) * MULTIPLIER));
     using View = Iris::File::CipherEntryView::Codebook;
     const View as_int8 {.k = ENTRIES, .d = VALUES, .role = CodebookRoles::CODEBOOK_ROLE_ADDED_AFTER_MODEL,
                         .dtype = CodebookDtypes::CODEBOOK_INT8, .multiplier = MULTIPLIER, .values = int8};

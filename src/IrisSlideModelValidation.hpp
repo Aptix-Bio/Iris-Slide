@@ -28,6 +28,17 @@ namespace IrisSlide {
 /// so they differ by fp16's rounding. 1/255, one 8-bit level: the bar ARCHITECTURE D41 keeps for any
 /// runtime that draws a slide beside the integer result.
 constexpr float MODEL_AGREEMENT = 1.0F / 255.0F;
+/// The bar validation holds ONNX Runtime's CPU run of a model to: MODEL_AGREEMENT, and two 8-bit levels
+/// on Linux arm64, where ONNX Runtime 1.32.0's build computes an fp16 Conv natively in fp16 (decided
+/// 2026-12-06). Measured 2026-12-06 on one model and four tiles of the JPEG cipher golden: up to
+/// 0.0022 from its macOS arm64 build on the same CPU at every graph optimization level, and up to
+/// 0.0069 (1.75 levels) from the model's own inference on CI's arm64 runner; within 0.0001 on macOS
+/// arm64 and Linux x64. A reader on Linux arm64 draws within the same two levels.
+#if defined(__linux__) && defined(__aarch64__)
+constexpr float ONNX_RUNTIME_AGREEMENT = 2.0F * MODEL_AGREEMENT;
+#else
+constexpr float ONNX_RUNTIME_AGREEMENT = MODEL_AGREEMENT;
+#endif
 
 /// What the check found: the samples run, and the largest difference from the model's inference.
 struct ModelValidation {

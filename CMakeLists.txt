@@ -372,33 +372,40 @@ if (${PROJECT_IS_TOP_LEVEL} AND (IRIS_BUILD_SHARED OR IRIS_BUILD_STATIC))
     )
 endif(${PROJECT_IS_TOP_LEVEL} AND (IRIS_BUILD_SHARED OR IRIS_BUILD_STATIC))
 
-# RTM Api_08, Build_03 (ReadTileCorrected_37.3): ONNX Runtime is a shared library, so an install carries it
+# RTM Api_08 (ReadTileCorrected_37.3): ONNX Runtime is a shared library, so an install carries it
 # beside what loads it, with Microsoft's license and third-party notices (the port's copyright file),
 # and each binary looks for it there: the library beside itself, the tools in ../lib. Windows
 # finds a DLL in the directory of the executable, so the tools' bin/ holds it there.
-if (IRIS_SLIDE_ONNX_RUNTIME)
+# @p target, when it exists in a build with ONNX Runtime, finds ONNX Runtime's library at its own
+# folder followed by @p relative once installed.
+function(iris_slide_onnx_rpath target relative)
+    if (NOT IRIS_SLIDE_ONNX_RUNTIME OR NOT TARGET ${target})
+        return()
+    endif()
     if (APPLE)
-        set(iris_slide_origin "@loader_path")
+        set_property(TARGET ${target} APPEND PROPERTY INSTALL_RPATH "@loader_path${relative}")
     else()
-        set(iris_slide_origin "$ORIGIN")
+        set_property(TARGET ${target} APPEND PROPERTY INSTALL_RPATH "$ORIGIN${relative}")
     endif()
-    set(iris_slide_onnx_notices "${onnxruntime_DIR}/copyright")
-    if (${PROJECT_IS_TOP_LEVEL} AND (IRIS_BUILD_SHARED OR IRIS_BUILD_STATIC))
-        install(IMPORTED_RUNTIME_ARTIFACTS onnxruntime::onnxruntime)
-        install(FILES "${iris_slide_onnx_notices}" DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/IrisSlide
-            RENAME ONNXRUNTIME_NOTICES.txt)
-        foreach (target IN ITEMS IrisSlide IrisSlideEncoder IrisSlideCipher)
-            if (TARGET ${target})
-                get_target_property(type ${target} TYPE)
-                if (type STREQUAL "EXECUTABLE")
-                    set_property(TARGET ${target} APPEND PROPERTY INSTALL_RPATH "${iris_slide_origin}/../${CMAKE_INSTALL_LIBDIR}")
-                else()
-                    set_property(TARGET ${target} APPEND PROPERTY INSTALL_RPATH "${iris_slide_origin}")
-                endif()
-            endif()
-        endforeach()
+endfunction()
+# ONNX Runtime's library, and with @p notices its license and notices, installed into @p destination,
+# in a build with ONNX Runtime.
+function(iris_slide_onnx_install destination notices)
+    if (NOT IRIS_SLIDE_ONNX_RUNTIME)
+        return()
     endif()
+    install(IMPORTED_RUNTIME_ARTIFACTS onnxruntime::onnxruntime LIBRARY DESTINATION ${destination} RUNTIME DESTINATION ${destination})
+    if (notices)
+        install(FILES "${onnxruntime_DIR}/copyright" DESTINATION ${destination} RENAME ONNXRUNTIME_NOTICES.txt)
+    endif()
+endfunction()
+if (IRIS_SLIDE_ONNX_RUNTIME AND ${PROJECT_IS_TOP_LEVEL} AND (IRIS_BUILD_SHARED OR IRIS_BUILD_STATIC))
+    install(IMPORTED_RUNTIME_ARTIFACTS onnxruntime::onnxruntime)
+    install(FILES "${onnxruntime_DIR}/copyright" DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/IrisSlide RENAME ONNXRUNTIME_NOTICES.txt)
 endif()
+iris_slide_onnx_rpath(IrisSlide "")
+iris_slide_onnx_rpath(IrisSlideEncoder "/../${CMAKE_INSTALL_LIBDIR}")
+iris_slide_onnx_rpath(IrisSlideCipher "/../${CMAKE_INSTALL_LIBDIR}")
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # Python support (including installation)
@@ -446,14 +453,8 @@ if(IRIS_BUILD_PYTHON)
     # through their rpath (Iris/Encoder's one level up); Windows loads a module's DLLs from its own
     # directory, so the encoder's directory holds a copy there. A wheel's repair step (auditwheel,
     # delocate) finds it through the same rpath.
-    if (IRIS_SLIDE_ONNX_RUNTIME)
-        set_property(TARGET IrisSlidePython APPEND PROPERTY INSTALL_RPATH "${iris_slide_origin}")
-        install(IMPORTED_RUNTIME_ARTIFACTS onnxruntime::onnxruntime
-            LIBRARY DESTINATION ${IRIS_INSTALL_PYTHON_LIBDIR}/Iris
-            RUNTIME DESTINATION ${IRIS_INSTALL_PYTHON_LIBDIR}/Iris)
-        install(FILES "${iris_slide_onnx_notices}" DESTINATION ${IRIS_INSTALL_PYTHON_LIBDIR}/Iris
-            RENAME ONNXRUNTIME_NOTICES.txt)
-    endif()
+    iris_slide_onnx_rpath(IrisSlidePython "")
+    iris_slide_onnx_install(${IRIS_INSTALL_PYTHON_LIBDIR}/Iris TRUE)
     if (IRIS_BUILD_ENCODER)
         install(
             DIRECTORY ${PROJECT_SOURCE_DIR}/python/Iris/Encoder
@@ -479,12 +480,9 @@ if(IRIS_BUILD_PYTHON)
             TARGETS IrisSlideEncoderPython
             DESTINATION ${IRIS_INSTALL_PYTHON_LIBDIR}/Iris/Encoder
         )
-        if (IRIS_SLIDE_ONNX_RUNTIME)
-            set_property(TARGET IrisSlideEncoderPython APPEND PROPERTY INSTALL_RPATH "${iris_slide_origin}/..")
-            if (WIN32)
-                install(IMPORTED_RUNTIME_ARTIFACTS onnxruntime::onnxruntime
-                    RUNTIME DESTINATION ${IRIS_INSTALL_PYTHON_LIBDIR}/Iris/Encoder)
-            endif()
+        iris_slide_onnx_rpath(IrisSlideEncoderPython "/..")
+        if (WIN32)
+            iris_slide_onnx_install(${IRIS_INSTALL_PYTHON_LIBDIR}/Iris/Encoder FALSE)
         endif()
         # RTM Bindings_02
         # EncoderStubs_25.2 (toward RTM Bindings_02, which also needs mypy --strict over the stubs):
@@ -510,7 +508,7 @@ if(IRIS_BUILD_PYTHON)
         # fetched into this build folder as the C++ tests fetch them (PIPELINE.md rule 11).
         add_test(NAME python_goldens_fetch
                  COMMAND ${CMAKE_COMMAND} -DDEST=${CMAKE_BINARY_DIR}/goldens -P ${PROJECT_SOURCE_DIR}/scripts/fetch_decode_goldens.cmake)
-        set_tests_properties(python_goldens_fetch PROPERTIES FIXTURES_SETUP python_goldens)
+        set_tests_properties(python_goldens_fetch PROPERTIES FIXTURES_SETUP python_goldens RESOURCE_LOCK goldens_folder)   # shares its folder with decode_goldens_fetch
         # StubsCurrent_15.7 (RTM Bindings_02): the committed stubs are what python_stubs writes from
         # the installed modules, byte for byte (scripts/check_python_stubs.cmake).
         add_test(NAME python_stubs_current
