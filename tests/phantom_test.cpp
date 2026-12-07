@@ -6,7 +6,7 @@
 // appended in shuffled order so a tile's place in the file is not its index, one tile not encoded;
 // and a Z-stacked AV1 layer of 2 x 2 tiles. Each of its tiles is one AV1 stream whose three focal
 // planes are the stream's successive frames, as a video codec codes them, and IFE writes its tile
-// frame (an 11-byte header recording the tile's index and plane count) just before each stream.
+// frame (TILE_PIXEL_DATA, a short header recording the tile's index and plane count) just before each stream.
 #include <algorithm>
 #include <array>
 #include <atomic>

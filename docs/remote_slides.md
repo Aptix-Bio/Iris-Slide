@@ -31,7 +31,8 @@ slide.read_tile(3, 1, callback=lambda future: show(*future.result()))   # return
 slide.async_read_tile(3, 2, lambda future: show(*future.result()))      # the same call, callback first
 ```
 
-`open_remote_slide` takes the file's length from a HEAD request, makes a phantom and fetches its first two ranges;
+`open_remote_slide` takes an HTTP or HTTPS URL (another scheme raises `ValueError`) and the file's length from a HEAD
+request, makes a phantom and fetches its first two ranges;
 its reads then wait for their tiles, fetching through the module's HTTP transport (`Iris/remote.py`, urllib with
 range requests). Given a callback, a read runs on a thread pool and returns at once, and the callback receives the
 read's future. The JavaScript binding reads remote slides through its own `fetch()` reader today and moves onto the
@@ -118,7 +119,8 @@ encoder writes after the tiles (ARCHITECTURE §3 row 20).
 
 A read never waits in the C++ library. A tile that has not landed is a success that says so
 (`TileReadInfo::resident` and `TileGetInfo::resident` false, nothing read, `bytes` and `z_planes` 0), and the tile is
-queued once.
+queued once. The earlier `read_slide_tile`, which returns a buffer and no `Result`, refuses such a tile with a
+message saying it is queued.
 
 ```mermaid
 sequenceDiagram
@@ -177,7 +179,9 @@ Windows land one after another from the Builder's head, sequentially: an arena o
 window at its file offset committed 1.6 to 7.9 % more memory on 4 KiB pages and 5.9 to 29.7 % more on 16 KiB pages
 over scattered views of a simulated slide, and on wasm32, where Emscripten's `mmap` allocates, it would allocate
 the whole file at open. Every landed tile stays until the phantom's last owner lets it go; `PhantomDesc::capacity`
-bounds the bytes kept for tiles, and a full arena refuses further windows naming both sizes.
+bounds the bytes kept for tiles, and a full arena refuses further windows naming both sizes. A window whose read failed
+gives back none of the bytes it claimed: the head only moves forward, so its retry claims anew, and a transport that
+fails often spends the capacity on failed attempts as well as on landed tiles.
 
 ## A tile's states
 
@@ -205,9 +209,10 @@ hold.
 
 A Z-stacked tile is one AV1 stream: its focal planes are the stream's successive frames, as a video codec codes the
 frames of a video, so a tile is fetched, landed and decoded whole, and a read names the plane it decodes. Just
-before each such stream the file holds IFE's **tile frame**, an 11-byte header recording the tile's global index and
-its plane count; the word frame there is IFE's, and the AV1 stream's own frames are the planes inside it. A window that starts on a Z-stacked tile therefore starts
-11 bytes early, at its tile frame, and the window's completion checks each Z-stacked tile's frame with IFE's own
+before each such stream the file holds IFE's **tile frame** (the `TILE_PIXEL_DATA` block, laid backward from the
+stream's first byte), a short header recording the tile's global index and its plane count; the word frame there is
+IFE's, and the AV1 stream's own frames are the planes inside it. A window that starts on a Z-stacked tile therefore
+starts at its tile frame, ahead of the stream by the block's size, and the window's completion checks each Z-stacked tile's frame with IFE's own
 check (`tile_frame_error`) over the arena shifted so the stream sits at its file offset, which the frame records. A
 frame refused (bytes landed one off, say) turns the window's tiles WANTED again, and the completion's failure names
 the tile.
@@ -276,7 +281,11 @@ fetch.
 | a structure IFE's lift refuses | the structure's completion | IFE's own Result (D12) |
 | a tile frame refused | a window's completion | `REMOTE_VALIDATION_FAILED`, naming the tile; its window asked for again |
 | a window the arena has no room for | `fetch_missing` | `REMOTE_FETCH_FAILED`, naming both sizes; its tiles stay wanted |
+| a summary naming no block past the first request | the header's completion | `REMOTE_VALIDATION_FAILED` |
 | a second call of a completion | the completion | `REMOTE_FETCH_FAILED` |
 
 A refusal of the header or the structure is the phantom's for good: `fetch_missing` and `get_phantom_slide`
-return it from then on. Every refusal names the source.
+return it from then on. Every refusal names the source. A failed read, or a frame refused, turns every tile of its
+window WANTED again, those that came only to fill it included. IFE keeps the `Result` form of a generated block
+check and the failure its Builder throws inside its own module, so those refusals are `SlideError`s carrying IFE's
+words; where IFE returns a `Result` (the header check, the Parser's lift) the phantom returns it as it came.

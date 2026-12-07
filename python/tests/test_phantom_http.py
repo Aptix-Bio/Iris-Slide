@@ -85,7 +85,10 @@ class RemoteSlideTest(unittest.TestCase):
 
         def fetch(request: Slide.FetchRequest) -> None:
             requests.append((request.offset, request.size))
-            remote.fetch_range(url, request.offset, request.size, request.destination)
+            destination = request.destination
+            # The view holds the request, and through it the phantom's arena, however long it is kept.
+            self.assertIs(destination.obj, request)
+            remote.fetch_range(url, request.offset, request.size, destination)
             request.complete()
 
         # A source the module's transport does not serve, so the slide's reads return what the C++
@@ -104,6 +107,11 @@ class RemoteSlideTest(unittest.TestCase):
         self.assertGreater(windows, 0)
         self.assertLess(windows, TILES)
         self.assert_reads_as_local(slide, JPEG)
+
+    def test_a_url_of_another_scheme_is_refused_naming_it(self) -> None:
+        url = "file:///slides/remote.iris"
+        with self.assertRaisesRegex(ValueError, re.escape(url)):
+            Slide.open_remote_slide(url)
 
     def test_a_host_that_does_not_serve_byte_ranges_is_refused_naming_it(self) -> None:
         body = (goldens() / JPEG).read_bytes()

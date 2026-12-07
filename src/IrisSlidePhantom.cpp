@@ -86,6 +86,10 @@ Iris::Memory reserve_arena(Iris::File::Size bytes)
 }
 
 /// IFE's verdict on a block as a refusal names it: the block, the field, what was found and expected.
+/// IFE keeps the Result form of a generated check's Status, and the Failure its Builder throws,
+/// inside its own module (its to_result and Failure are not installed), so a phantom's refusal on
+/// either is a SlideError carrying IFE's words; wherever IFE returns a Result (is_iris_slide_file,
+/// the Parser's lift), the phantom returns it as it came (D12).
 std::string status_text(const blocks::Status& status)
 {
     return std::string(status.block) + "." + status.field + " at offset " + std::to_string(status.at) + " (found " +
@@ -181,20 +185,22 @@ void Phantom_t::request_window(const Phantom& self, FetchRequest& request)
     std::uint32_t end = at + 1;
     while (first > static_cast<std::uint32_t>(plan.first) && claim(opened.index.tile_at(ByteRank {first - 1}), identity)) --first;
     while (end < static_cast<std::uint32_t>(plan.end) && claim(opened.index.tile_at(ByteRank {end}), identity)) ++end;
-    // A Z-stacked layer's tile frame lies just before its stream, so a window starting on one starts there.
-    const Iris::TileIndex head_tile = opened.index.tile_at(ByteRank {first});
-    const TileEntry& head = opened.remote[head_tile];
-    const TileEntry& tail = opened.remote[opened.index.tile_at(ByteRank {end - 1})];
-    const Iris::File::Size frame = layer_planes(head_tile) > 1 ? blocks::TILE_PIXEL_DATA::header_size : 0;
-    const ByteRange range {.offset = head.offset - frame, .size = tail.offset + tail.size - (head.offset - frame)};
+    // From here the tiles are this window's: a throw before the request is handed out wants them again.
+    ByteRange range;
     Iris::File::Offset landing = 0;
     try {
-        landing = _builder->claim(range.size);
+        // A Z-stacked layer's tile frame lies just before its stream, so a window starting on one starts there.
+        const Iris::TileIndex head_tile = opened.index.tile_at(ByteRank {first});
+        const TileEntry& head = opened.remote[head_tile];
+        const TileEntry& tail = opened.remote[opened.index.tile_at(ByteRank {end - 1})];
+        const Iris::File::Size frame = layer_planes(head_tile) > 1 ? blocks::TILE_PIXEL_DATA::header_size : 0;
+        range = {.offset = head.offset - frame, .size = tail.offset + tail.size - (head.offset - frame)};
+        landing = _builder->claim(range.size);   // IFE's Failure, ARENA_EXHAUSTED, when the arena is full
     } catch (const std::exception& e) {
         want_again(first, end);
         throw ResultFailure(codec_failure(SlideError::REMOTE_FETCH_FAILED,
-            "the phantom of " + _source + ": its arena of " + std::to_string(_arena.capacity()) + " bytes has no room for a window of " +
-            std::to_string(range.size) + " bytes, and its tiles stay wanted: " + e.what()));
+            "the phantom of " + _source + ": a window of " + std::to_string(range.size) + " bytes was not claimed in its arena of " +
+            std::to_string(_arena.capacity()) + " bytes, and its tiles stay wanted: " + e.what()));
     }
     request = {.source = _source, .range = range, .destination = destination(landing, range.size),
                .complete = FetchCompletion(self, {.kind = Kind::TILES, .range = range, .at = landing,
@@ -263,6 +269,8 @@ void Phantom_t::land_header()
     for (const Iris::File::Offset at : named)
         if (at != NULL_OFFSET) first = std::min(first, at);
     first = std::max(first, opening);
+    if (first == _file_size) throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED,
+        "its file summary names no block past the first " + std::to_string(opening) + " bytes"));
     _structure = {.offset = first, .size = _file_size - first};
     _stage.store(Stage::STRUCTURE_WANTED, std::memory_order_release);
 }
@@ -302,7 +310,7 @@ void Phantom_t::land_structure()
     _stage.store(Stage::OPEN, std::memory_order_release);
 }
 
-// RTM Phantom_05
+// RTM Phantom_05, Phantom_07
 void Phantom_t::land_window(const detail::Request& request, const Iris::Result& fetched)
 {
     Opened& opened = *_opened;
@@ -362,7 +370,7 @@ void Phantom_t::want_again(std::uint32_t first, std::uint32_t end)
     }
 }
 
-// RTM Phantom_03
+// RTM Phantom_03, Phantom_07
 bool Phantom_t::claim(Iris::TileIndex tile, std::uint64_t identity) noexcept
 {
     std::atomic_ref<std::uint64_t> word(_opened->states[tile]);
@@ -408,7 +416,7 @@ Slide Phantom_t::slide(const Phantom& self)
     throw std::logic_error("the phantom's opening stage is not one this build knows");
 }
 
-// RTM Phantom_06
+// RTM Phantom_06, Phantom_07
 PhantomTile Phantom_t::tile(std::uint64_t global)
 {
     // Preconditions: the slide is open, since its Slide exists, and Slide_t's read has bounded
@@ -427,7 +435,9 @@ PhantomTile Phantom_t::tile(std::uint64_t global)
     try {
         _wanted.push(tile);
     } catch (const std::bad_alloc&) {
-        word.store(word_of(TileState::FREE), std::memory_order_release);   // a later read queues it
+        // Back to FREE, so a later read queues it, unless a window claimed it meanwhile.
+        std::uint64_t wanted = word_of(TileState::WANTED);
+        static_cast<void>(word.compare_exchange_strong(wanted, word_of(TileState::FREE), std::memory_order_acq_rel));
         throw;
     }
     return {};

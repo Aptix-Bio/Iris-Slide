@@ -421,6 +421,14 @@ class FetchRequest:
     """
     One range a phantom asks the caller's transport for, and its completion
     """
+    def __buffer__(self, flags):
+        """
+        Return a buffer object that exposes the underlying memory of the object.
+        """
+    def __release_buffer__(self, buffer):
+        """
+        Release the buffer object that exposes the underlying memory of the object.
+        """
     def complete(self, error: str | None = None) -> None:
         """
         Lands the request, once: with no error after destination is written, with the transport's error otherwise. Raises RuntimeError with what landing refused, the error itself included; a request dropped uncompleted is asked for again
@@ -428,7 +436,7 @@ class FetchRequest:
     @property
     def destination(self) -> memoryview:
         """
-        Where they go: a writable memoryview of exactly size bytes in the phantom's arena
+        Where they go: a writable memoryview of exactly size bytes in the phantom's arena, which keeps the request and the phantom alive
         """
     @property
     def offset(self) -> int:
@@ -888,7 +896,7 @@ def get_slide_phantom(slide: Slide) -> Phantom | None:
     """
 def open_remote_slide(url: str, codec_context: Context = None, window_least: typing.SupportsInt | typing.SupportsIndex = 65536, window_most: typing.SupportsInt | typing.SupportsIndex = 262144, capacity: typing.SupportsInt | typing.SupportsIndex = 0) -> Slide:
     """
-    Open the slide at an HTTP or HTTPS URL that serves byte ranges (an object store's, say), read through a phantom this call makes: its header and the blocks the header names are fetched now, two range requests, and each tile the first time it is read, in windows of window_least to window_most bytes, keeping at most capacity bytes of tiles (0: as many as the file holds). The Slide reads as a local one; its reads wait for their tiles. Raises RuntimeError naming the URL when the host does not serve ranges or the file is refused
+    Open the slide at an HTTP or HTTPS URL that serves byte ranges (an object store's, say; another scheme raises ValueError), read through a phantom this call makes: its header and the blocks the header names are fetched now, two range requests, and each tile the first time it is read, in windows of window_least to window_most bytes, keeping at most capacity bytes of tiles (0: as many as the file holds). The Slide reads as a local one; its reads wait for their tiles. Raises RuntimeError naming the URL when the host does not serve ranges or the file is refused
     """
 def open_slide(file_path: str, codec_context: Context = None, write_access: bool = False) -> Slide:
     """
