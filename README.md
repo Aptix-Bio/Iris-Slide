@@ -1,10 +1,11 @@
 # Iris Slide
 
-Copyright &copy; 2025 Iris Developers; MIT Software License
+Copyright &copy; 2025 Iris Developers, 2026 Aptix Bio; MIT Software License.
 
 Iris Slide is the open-source decoder and encoder of Iris whole slide image files, maintained at [Aptix-Bio](https://github.com/Aptix-Bio/Iris-Slide). It provides:
 - Reading and writing Iris whole slide image (WSI) files (*.iris*)
-- Decoding JPEG-compressed tile image data, and JPEG or AVIF associated images
+- Decoding tile image data, and JPEG or AVIF associated images
+- [Enhancing the quality](#the-slides-model-and-codebook) of slide image tiles relative to lossless
 
 This repository provides extremely fast slide access through a simple API. Available as:
 - [Pre-compiled binaries](https://github.com/Aptix-Bio/Iris-Slide/releases)
@@ -39,15 +40,15 @@ All four are made from one H&E whole-slide image of rhabdomyosarcoma, *DICOM con
 
 # Encoding Slide Files
 
-The Iris Slide encoder reads a DICOM whole-slide image and writes it as an Iris slide, every layer derived from the highest-resolution one.
+The Iris Slide encoder reads a DICOM whole-slide image base layer (highest resolution) and writes it as an Iris slide with every layer derived from the original DICOM base layer.
 
 **Key Features:**
-- **Sources**: a DICOM whole-slide series' highest-resolution instance (TILED_FULL), its frames JPEG, JPEG 2000 or HTJ2K, read from a read-only memory map so every worker reads its own frames at once
-- **Tiles**: 256-pixel tiles re-cut from frames of any size, encoded as JPEG (quality and chroma subsampling set by the caller, 90 and 4:2:2 by default) or AV1 (libaom; BT.601 at full range, 8-bit 4:2:0, one bare stream per tile). Both are decoded (AV1 by dav1d), a Z-stacked tile at its middle focal plane unless the caller names another, at the slide's own tile length. Reading a slide whose tiles declare any other encoding is refused with an error naming the encoding's value
-- **Layers**: each lower layer derived by a 2x Mitchell-Netravali reduction in fixed-point arithmetic, the same bytes on every CPU, down to the first that fits one tile; a layer step of any power of two from 2 between written layers (default 2)
+- **Sources**: a DICOM whole-slide series' highest-resolution instance, typically HTJ2K (DICOM 1.2.840.10008.1.2.4.201) - read from a read-only memory map.
+- **Tiles**: 256-pixel tiles re-cut from frames of any size, encoded as AV1 (libaom; BT.601 at full range, 8-bit 4:2:0, one bare stream per tile) or JPEG (quality and chroma subsampling set by the caller, 90 and 4:2:2 by default).
+- **Layers**: each lower layer derived by a 2x Mitchell-Netravali reduction in fixed-point arithmetic down to the first that fits one tile; a layer step of any power of two from 2 between written layers (default 2)
 - **Deterministic and bounded**: the same source and options give a byte-identical file; memory held at once stays within a budget (half of physical memory by default), and while the operating system reports memory pressure the encoder holds less, down to the least the slide needs
-- **Identity**: from DICOM only the pixel spacing, magnification, ICC profile and, for a Z-stack, the focal-plane spacing (DistanceBetweenFocalPlanes, written as MICRONS_PLANE) are carried; the caller's I2S attributes are the slide's only attributes
-- **The slide's model and codebook**: the encoder trains a small model on the slide's own tiles, fits a codebook of corrections to what the model leaves, and writes both into the slide's CIPHER block, so a viewer brings lower-quality tiles back toward the source. The model is Iris Slide's reference model by default, or any model the caller trains with any library. Stored as AV1 with its cipher, a slide is about 55 to 70 % smaller than the same slide as JPEG quality 90 and draws at that quality (see [The Slide's Model and Codebook](#the-slides-model-and-codebook) and the full reference, [docs/slide_model.md](docs/slide_model.md))
+- **Identity**: The DICOM pixel spacing, magnification, ICC profile and, for a Z-stack, the focal-plane spacing (DistanceBetweenFocalPlanes, written as MICRONS_PLANE) are carried into IFE's [ATTRIBUTES](https://iris.aptix.bio/ife/#ife-attributes) metadata block; the caller's I2S attributes are the slide's only attributes
+- **[The Slide's Model and Codebook](#the-slides-model-and-codebook)**: the encoder trains a small multilayer perceptron (MLP) / neural net model on the slide's own tiles, fits a vector quantization (VQ) codebook of corrections to what the model leaves, and writes both into the slide's [CIPHER](https://iris.aptix.bio/ife/#ife-cipher) block, so a viewer brings smaller-on-disk tiles up to higher quality than traditional JPEG (relative to lossless). A slide is about 55 to 70 % smaller than the same slide as JPEG quality 90 and draws at that quality (see  and the full reference, [docs/slide_model.md](docs/slide_model.md))
 
 ## How the codec sits on the Iris File Extension
 

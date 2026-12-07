@@ -17,5 +17,8 @@ src/IrisSlideTypes.hpp
 # macOS Finder metadata
 .DS_Store
 
+#JetBrains IDE settings
+.idea/
+
 # Local toolchains fetched pinned (vcpkg, its binary archives): never committed.
 dependencies/

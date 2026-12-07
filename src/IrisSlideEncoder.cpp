@@ -439,6 +439,7 @@ private:
     std::atomic_flag             _trainer_taken = ATOMIC_FLAG_INIT;   // take_trainer
     std::optional<CipherCodebook> _codebook;
     std::vector<CodedTile>       _coded;            // one a finest-layer tile, row-major
+    Iris::File::CipherRunPlacement _cipher_run {};   // where append_cipher laid the cipher down; empty without one (RTM Encode_27)
     // The encode's scores for its log (EncoderQualityLog_32.15): each finest-layer tile's shown plane as
     // decoded, with the model and as drawn with the codebook, written by the tile's own worker and
     // summed in tile order once the slide is sealed, so the log is the same for any worker count; the
@@ -874,9 +875,8 @@ Iris::File::Offset Encoder_t::lay_down_cipher ()
     const Iris::File::CipherEntryInfo entry {.firstLayer = layer, .lastLayer = layer,
                                              .contract = Iris::File::constants::ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS,
                                              .model = _model.onnx, .codebook = _codebook ? &book : nullptr};
-    Iris::File::CipherRunPlacement placed {};
-    throw_if_failed(_builder.append_cipher(std::span(&entry, 1), placed));   // IFE's failure as IFE returned it (D12)
-    return placed.at;
+    throw_if_failed(_builder.append_cipher(std::span(&entry, 1), _cipher_run));   // IFE's failure as IFE returned it (D12)
+    return _cipher_run.at;
 }
 
 Iris::Extent Encoder_t::ife_extent () const
@@ -1131,7 +1131,9 @@ void Encoder_t::finish ()
         .MAGNIFICATION     = float(measured.magnification) / to_lowest,
         .MICRONS_PLANE     = float(measured.microns_between_planes),   // RTM Encode_13; 0 for one plane
     });
-    _builder.finalize({.tileTable = table_at, .metadata = metadata_at});
+    // RTM Encode_27: IFE's Builder fills the file summary it reserved after the header, its cipher run
+    // the placement append_cipher returned (none for a slide without a cipher).
+    _builder.finalize({.tileTable = table_at, .metadata = metadata_at, .cipher = _cipher_run});
     _builder = Iris::File::Builder();   // the mapping is released before the rename
     std::filesystem::rename(_scratch, _file);
     write_log();

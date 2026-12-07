@@ -353,6 +353,32 @@ TEST_CASE("A slide encoded with its cipher is written once: FILE_REVISION 0, the
     CHECK(IrisSlide::get_cipher({.slide = slide, .layer = static_cast<std::uint32_t>(info.extent.layers.size() - 1)}, got).succeeded());
 }
 
+TEST_CASE("Every slide the encoder writes carries IFE's file summary after its header, its cipher run the cipher the tile table names",
+          "[Encode_27]")
+{
+    // IFE's Builder reserves the summary right after the file header and fills it at finalize (its
+    // SB-1.3), so a reader that fetches byte ranges opens the slide in two requests; the cipher run is
+    // the placement append_cipher returned, which finalize must be given.
+    ScratchFolder folder;
+    const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, {.samples = 8});
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    INFO(progress.error);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    Iris::File::Parser parser;
+    REQUIRE(Iris::File::create_parser({.filepath = (folder.path / "tissue.av1.iris").string()}, parser).succeeded());
+    REQUIRE(parser.validate_file_structure().succeeded());
+    const auto header = Iris::File::versioned_root(parser.data(), parser.size());
+    const auto summary = header.summary_offset();
+    REQUIRE(summary.in_bounds());
+    CHECK(summary.__offset == Iris::File::blocks::FILE_HEADER::header_size);
+    CHECK(summary.tile_table_offset().__offset == header.tile_table_offset().__offset);
+    CHECK(summary.metadata_offset().__offset == header.metadata_offset().__offset);
+    const Iris::File::Offset cipher = header.tile_table_offset().cipher_offset().__offset;
+    CHECK(cipher != Iris::File::constants::NULL_OFFSET);
+    CHECK(summary.cipher_run_offset().__offset == cipher);
+    CHECK(summary.cipher_run_size().value_or(0) > 0);
+}
+
 namespace {
 using encoder_test::LogLines;
 using encoder_test::read_log;
