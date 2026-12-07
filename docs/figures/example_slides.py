@@ -47,7 +47,7 @@ USER_AGENT = "Iris-Slide-figures/1.0 (example_slides.py)"
 TIMEOUT_SECONDS = 30   # a log is small; a host this slow is down
 MAX_LOG_BYTES = 1 << 20   # a log is a few hundred bytes; anything past a MiB is not one
 BYTES_PER_MB = 1_000_000   # decimal megabytes, as the README states sizes
-REQUIRED = ("slide", "encoding", "quality", "final_psnr_db", "slide_bytes")   # the keys each log must carry
+REQUIRED = ("slide", "encoding", "final_psnr_db", "slide_bytes")   # the keys each log must carry
 DICOM = "dicom"   # the `container` value of the DICOM reference's log
 Z_STACK = re.compile(r"_z(\d+)\.")   # a Z-stack's file name carries its plane count
 THEMES = {"light": 0, "dark": 1}   # a file's name part, and the index of its color in COLORS
@@ -154,24 +154,23 @@ def slide_of(name: str, data: bytes) -> Example:
             raise ValueError(f"{name}: the key {key} is missing (value {values.get(key)!r})")
     try:
         psnr, size = float(values["final_psnr_db"]), int(values["slide_bytes"])
-        quality = int(values["quality"])
     except ValueError as error:
         raise ValueError(f"{name}: a number is malformed ({error})") from error
     series = DICOM if values.get("container") == DICOM else values["encoding"]
     if series not in SERIES:
         raise ValueError(f"{name}: the encoding {values['encoding']!r} has no series; known: {', '.join(SERIES)}")
-    return Example(series=series, name=values["slide"], title=title_of(values["slide"], series, values["encoding"], quality),
+    return Example(series=series, name=values["slide"], title=title_of(values["slide"], series, values["encoding"]),
                    psnr_db=psnr, size_mb=size / BYTES_PER_MB)
 
 
-def title_of(slide: str, series: str, encoding: str, quality: int) -> str:
-    """A pair's title: its container, then its encoding and quality; a Z-stack, named `<stem>_z<planes>.`, adds its
-    plane count, as Iris (AV1q80), Iris Z-stack (AV1z5q80) and DICOM (JPEGq90)."""
-    codec = f"{encoding.upper()}q{quality}"
+def title_of(slide: str, series: str, encoding: str) -> str:
+    """A pair's title: its container, then its encoding; a Z-stack, named `<stem>_z<planes>.`, adds its plane count,
+    as Iris AV1, Iris Z-stack (5) AV1, Iris JPEG and DICOM JPEG."""
+    codec = encoding.upper()
     if series == DICOM:
-        return f"DICOM ({codec})"
+        return f"DICOM {codec}"
     stack = Z_STACK.search(slide)
-    return f"Iris Z-stack ({encoding.upper()}z{stack.group(1)}q{quality})" if stack else f"Iris ({codec})"
+    return f"Iris Z-stack ({stack.group(1)}) {codec}" if stack else f"Iris {codec}"
 
 
 def draw(slides: list[Example], theme: str) -> None:
