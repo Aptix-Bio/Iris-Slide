@@ -19,12 +19,12 @@
 
 namespace IrisSlide {
 /// What the planner needs to know of a tile: whether a view wants it, and whether a fetch in flight
-/// or a landed one already holds its bytes.
+/// or a landed one already has its bytes.
 enum class TileState : std::uint8_t {
-    FREE,     ///< no view wants it and no fetch holds it
-    WANTED,   ///< a view wants it and no fetch holds it
-    HELD,     ///< claimed by a fetch in flight
-    RESIDENT, ///< landed: its bytes are in the arena and its frame is checked
+    FREE,       ///< no view wants it and no fetch is getting it
+    WANTED,     ///< a view wants it and no fetch is getting it
+    GETTING,    ///< claimed by a fetch in flight
+    RESIDENT,   ///< landed: its bytes are in the arena and its frame is checked
 };
 
 /// Reads a tile's state without throwing; the planner, which is `noexcept`, calls it for the tiles
@@ -33,23 +33,32 @@ template <class F>
 concept TileStateOf = std::is_nothrow_invocable_v<const F&, Iris::TileIndex> &&
                       std::same_as<std::invoke_result_t<const F&, Iris::TileIndex>, TileState>;
 
+/// The bytes one range request may span: at least `least`, so a request is not spent on one small tile
+/// when free tiles lie beside it, and at most `most`, the connection's window. Both in bytes; `least`
+/// at most `most`.
+struct WindowBytes {
+    Iris::File::Size least = 0;
+    Iris::File::Size most  = 0;
+};
+
 // RTM Phantom_04
 /// Plans the fetch for the tile at @p popped, which the caller has taken from the pending queue.
 ///
 /// Each side of the tile, toward the start of the file and toward its end, is read as far as
-/// @p window_bytes reaches from the popped tile, stopping before a HELD or RESIDENT tile so no fetch
-/// spans bytes another fetch holds or the phantom already has: a span is one run of tiles still to
+/// @p window_bytes reaches from the popped tile, stopping before a GETTING or RESIDENT tile so no fetch
+/// spans bytes another fetch is getting or the phantom already has: a span is one run of tiles still to
 /// fetch. The side with more WANTED tiles in reach is chosen; on a tie, the side whose farthest wanted
 /// tile is nearer, its wanted tiles being more concentrated; on a tie again, the end of the file. The span runs from the popped tile to the chosen side's farthest wanted tile, then
-/// takes the other side's wanted tiles that still fit in the window. It ends at wanted tiles, so a
-/// lone wanted tile keeps its exact range. Leaves do not bound it: the byte-order index runs across
-/// them.
+/// takes the other side's wanted tiles that still fit in the window. A span shorter than the window's
+/// least then takes the free tiles beside it, the chosen side first, until it reaches the least or the
+/// walk would stop, so one round trip is not spent on one small tile. Leaves do not bound it: the
+/// byte-order index runs across them.
 ///
 /// @p tiles are IFE's tile entries in global tile index order, those @p index was built from;
 /// @p popped is below `index.encoded()`.
 template <TileStateOf StateOf>
 [[nodiscard]] RankSpan plan_fetch(const ByteOrderIndex& index, std::span<const Iris::File::Abstraction::TileEntry> tiles,
-                                   ByteRank popped, Iris::File::Size window_bytes, const StateOf& state_of) noexcept;
+                                   ByteRank popped, WindowBytes window, const StateOf& state_of) noexcept;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ //
 // MARK: - Implementation
@@ -67,8 +76,9 @@ struct Reach {
 
 template <TileStateOf StateOf>
 RankSpan plan_fetch(const ByteOrderIndex& index, std::span<const Iris::File::Abstraction::TileEntry> tiles,
-                     ByteRank popped, Iris::File::Size window_bytes, const StateOf& state_of) noexcept
+                     ByteRank popped, WindowBytes window, const StateOf& state_of) noexcept
 {
+    const Iris::File::Size window_bytes = window.most;
     using detail::Toward;
     const auto entry_at = [&index, tiles](std::uint32_t rank) -> const Iris::File::Abstraction::TileEntry& {
         return tiles[index.tile_at(ByteRank{rank})];
@@ -89,7 +99,7 @@ RankSpan plan_fetch(const ByteOrderIndex& index, std::span<const Iris::File::Abs
             const Iris::File::Size spanned = toward == Toward::START ? bytes(next, last) : bytes(first, next);
             if (spanned > window_bytes) break;
             const TileState state = state_at(next);
-            if (state == TileState::HELD || state == TileState::RESIDENT) break;
+            if (state == TileState::GETTING || state == TileState::RESIDENT) break;
             if (state == TileState::WANTED) found = {.wanted = found.wanted + 1, .farthest = next};
         }
         return found;
@@ -106,6 +116,19 @@ RankSpan plan_fetch(const ByteOrderIndex& index, std::span<const Iris::File::Abs
     // The other side, in what the window has left.
     if (to_end) first = reach(Toward::START, first, last).farthest;
     else        last  = reach(Toward::END, first, last).farthest;
+    // Short of the least window: the free tiles beside the span, the chosen side first, as far as the
+    // least window and no farther than the walk goes (the window's most, a held or resident tile).
+    const auto pad = [&index, &bytes, &state_at, window, &first, &last](Toward toward) {
+        while (bytes(first, last) < window.least && (toward == Toward::START ? first > 0 : last + 1 < index.encoded())) {
+            const std::uint32_t next = toward == Toward::START ? first - 1 : last + 1;
+            const TileState state = state_at(next);
+            const Iris::File::Size spanned = toward == Toward::START ? bytes(next, last) : bytes(first, next);
+            if (spanned > window.most || state == TileState::GETTING || state == TileState::RESIDENT) return;
+            (toward == Toward::START ? first : last) = next;
+        }
+    };
+    pad(to_end ? Toward::END : Toward::START);
+    pad(to_end ? Toward::START : Toward::END);
     return {.first = ByteRank{first}, .end = ByteRank{last + 1}, .offset = entry_at(first).offset, .size = bytes(first, last)};
 }
 } // namespace IrisSlide

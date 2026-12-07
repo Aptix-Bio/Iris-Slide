@@ -23,6 +23,7 @@ constexpr std::uint32_t STREAM = 10;           // bytes per stream
 constexpr std::uint64_t FIRST_BYTE = 1000;     // where the first stream starts
 constexpr std::uint64_t LEAF_BYTES = 30;       // leaves of three streams
 constexpr std::uint64_t WINDOW = 60;           // a fetch of at most six streams
+constexpr std::uint64_t LEAST = 30;            // and at least three, where free streams allow
 constexpr std::uint32_t POPPED = 10;           // the tile taken from the queue: the 11th stream
 constexpr std::uint32_t SEED = 20261206;
 
@@ -49,11 +50,13 @@ struct Slide {
     }
 };
 
-/// The plan for the popped stream, its tile marked WANTED as a popped tile is.
-IrisSlide::RankSpan plan(Slide& slide, const IrisSlide::ByteOrderIndex& index)
+/// The plan for the popped stream, its tile marked WANTED as a popped tile is, with at least @p least
+/// bytes and at most WINDOW; one stream's least, the default, asks for no padding.
+IrisSlide::RankSpan plan(Slide& slide, const IrisSlide::ByteOrderIndex& index, std::uint64_t least = STREAM)
 {
     slide.set(POPPED, TileState::WANTED);
-    return IrisSlide::plan_fetch(index, slide.tiles, index.rank_of(slide.at_slot[POPPED]), WINDOW, slide.state_of());
+    return IrisSlide::plan_fetch(index, slide.tiles, index.rank_of(slide.at_slot[POPPED]), {.least = least, .most = WINDOW},
+                                 slide.state_of());
 }
 
 /// The file offset of the stream at @p slot, and one past the last byte of the stream at @p slot.
@@ -61,7 +64,7 @@ constexpr std::uint64_t start_of(std::uint32_t slot) { return FIRST_BYTE + std::
 constexpr std::uint64_t end_of(std::uint32_t slot) { return start_of(slot) + STREAM; }
 } // namespace
 
-TEST_CASE("A lone wanted tile is fetched at its exact range", "[Phantom_04]")
+TEST_CASE("With a least window of one stream, a lone wanted tile is fetched at its exact range", "[Phantom_04]")
 {
     Slide slide;
     const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);
@@ -119,7 +122,7 @@ TEST_CASE("A fetch never spans a tile another fetch holds", "[Phantom_04]")
     Slide slide;
     slide.set(6, TileState::WANTED);
     slide.set(7, TileState::WANTED);
-    slide.set(8, TileState::HELD);
+    slide.set(8, TileState::GETTING);
     slide.set(11, TileState::WANTED);
     const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);
     const IrisSlide::RankSpan span = plan(slide, index);
@@ -167,4 +170,34 @@ TEST_CASE("A fetch never spans a tile that is already resident", "[Phantom_04]")
     CHECK(span.offset == start_of(POPPED));
     CHECK(span.offset + span.size == end_of(POPPED));
     CHECK(span.offset + span.size <= start_of(12));
+}
+
+TEST_CASE("A lone wanted tile is padded to the least window over the free tiles beside it", "[Phantom_04]")
+{
+    // One round trip costs the same for 10 bytes or 30, so a request takes free neighbours up to the
+    // least window: with nothing wanted on either side, the end of the file first, as on a tie.
+    Slide slide;
+    const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);
+    const IrisSlide::RankSpan span = plan(slide, index, LEAST);
+    CHECK(span.offset == start_of(POPPED));
+    CHECK(span.offset + span.size == end_of(POPPED + 2));
+}
+
+TEST_CASE("Padding stops before a resident or held tile and goes on toward the other side", "[Phantom_04]")
+{
+    Slide resident_after;
+    resident_after.set(POPPED + 1, TileState::RESIDENT);
+    const IrisSlide::ByteOrderIndex index(resident_after.tiles, LEAF_BYTES);
+    const IrisSlide::RankSpan toward_start = plan(resident_after, index, LEAST);
+    CHECK(toward_start.offset == start_of(POPPED - 2));
+    CHECK(toward_start.offset + toward_start.size == end_of(POPPED));
+
+    // Held before and resident after: the popped stream alone, short of the least window, since
+    // every byte beside it is another fetch's.
+    Slide boxed_in;
+    boxed_in.set(POPPED + 1, TileState::RESIDENT);
+    boxed_in.set(POPPED - 1, TileState::GETTING);
+    const IrisSlide::RankSpan alone = plan(boxed_in, index, LEAST);
+    CHECK(alone.offset == start_of(POPPED));
+    CHECK(alone.size == STREAM);
 }
