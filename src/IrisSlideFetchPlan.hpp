@@ -23,7 +23,8 @@ namespace IrisSlide {
 enum class TileState : std::uint8_t {
     FREE,     ///< no view wants it and no fetch holds it
     WANTED,   ///< a view wants it and no fetch holds it
-    HELD,     ///< claimed by a fetch in flight, or landed
+    HELD,     ///< claimed by a fetch in flight
+    RESIDENT, ///< landed: its bytes are in the arena and its frame is checked
 };
 
 /// Reads a tile's state without throwing; the planner, which is `noexcept`, calls it for the tiles
@@ -36,10 +37,10 @@ concept TileStateOf = std::is_nothrow_invocable_v<const F&, Iris::TileIndex> &&
 /// Plans the fetch for the tile at @p popped, which the caller has taken from the pending queue.
 ///
 /// Each side of the tile, toward the start of the file and toward its end, is read as far as
-/// @p window_bytes reaches from the popped tile, stopping before a HELD tile so no fetch spans bytes
-/// another holds. The side with more WANTED tiles in reach is chosen; on a tie, the side whose
-/// farthest wanted tile is nearer, its wanted tiles being more concentrated; on a tie again, the end
-/// of the file. The span runs from the popped tile to the chosen side's farthest wanted tile, then
+/// @p window_bytes reaches from the popped tile, stopping before a HELD or RESIDENT tile so no fetch
+/// spans bytes another fetch holds or the phantom already has: a span is one run of tiles still to
+/// fetch. The side with more WANTED tiles in reach is chosen; on a tie, the side whose farthest wanted
+/// tile is nearer, its wanted tiles being more concentrated; on a tie again, the end of the file. The span runs from the popped tile to the chosen side's farthest wanted tile, then
 /// takes the other side's wanted tiles that still fit in the window. It ends at wanted tiles, so a
 /// lone wanted tile keeps its exact range. Leaves do not bound it: the byte-order index runs across
 /// them.
@@ -78,15 +79,18 @@ RankSpan plan_fetch(const ByteOrderIndex& index, std::span<const Iris::File::Abs
     const auto state_at = [&index, &state_of](std::uint32_t rank) { return state_of(index.tile_at(ByteRank{rank})); };
 
     // From the span [first, last], one tile at a time the given way, while the span stays within the
-    // window and the next tile is not held: the wanted tiles passed and the farthest of them.
+    // window and the next tile is neither held nor resident: the wanted tiles passed and the farthest
+    // of them.
     const auto reach = [&index, &bytes, &state_at, window_bytes](Toward toward, std::uint32_t first, std::uint32_t last) {
         detail::Reach found {.farthest = toward == Toward::START ? first : last};
         std::uint32_t next = found.farthest;
         while (toward == Toward::START ? next > 0 : next + 1 < index.encoded()) {
             next = toward == Toward::START ? next - 1 : next + 1;
             const Iris::File::Size spanned = toward == Toward::START ? bytes(next, last) : bytes(first, next);
-            if (spanned > window_bytes || state_at(next) == TileState::HELD) break;
-            if (state_at(next) == TileState::WANTED) found = {.wanted = found.wanted + 1, .farthest = next};
+            if (spanned > window_bytes) break;
+            const TileState state = state_at(next);
+            if (state == TileState::HELD || state == TileState::RESIDENT) break;
+            if (state == TileState::WANTED) found = {.wanted = found.wanted + 1, .farthest = next};
         }
         return found;
     };

@@ -87,7 +87,8 @@ stateDiagram-v2
 `plan_fetch` (built) plans the span one range request fetches for a tile taken from the queue:
 
 - It reads each side of the tile, toward the start of the file and toward its end, as far as the window reaches
-  (the caller's bytes per request, given once when the phantom opens), stopping before a tile another fetch holds.
+  (the caller's bytes per request, given once when the phantom opens), stopping before a tile another fetch holds
+  or the phantom already has (HELD or RESIDENT).
 - It chooses the side with more wanted tiles (on a tie, the side whose wanted tiles lie nearer; on a tie again,
   the end of the file), spans to that side's farthest wanted tile, then takes the other side's wanted tiles that
   still fit.

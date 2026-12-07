@@ -154,3 +154,17 @@ TEST_CASE("On a tie in count and in distance, the end of the file is chosen", "[
     CHECK(span.offset == start_of(POPPED));
     CHECK(span.offset + span.size == end_of(14));
 }
+
+TEST_CASE("A fetch never spans a tile that is already resident", "[Phantom_04]")
+{
+    // Stream 12 has landed, and stream 13 is wanted beyond it. A span running across 12 would fetch
+    // bytes the phantom already holds, so the walk stops at 12 and the popped stream keeps its exact range.
+    Slide slide;
+    slide.set(12, TileState::RESIDENT);
+    slide.set(13, TileState::WANTED);
+    const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);
+    const IrisSlide::RankSpan span = plan(slide, index);
+    CHECK(span.offset == start_of(POPPED));
+    CHECK(span.offset + span.size == end_of(POPPED));
+    CHECK(span.offset + span.size <= start_of(12));
+}
