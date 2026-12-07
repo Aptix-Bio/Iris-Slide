@@ -22,6 +22,7 @@
 
 import argparse
 import hashlib
+import http.client
 import re
 import urllib.error
 import urllib.request
@@ -36,29 +37,30 @@ import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.colors import to_hex, to_rgb  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 
-from quality_against_size import COLOURS  # noqa: E402
+from quality_against_size import COLORS  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_SOURCE = "https://examples.iris.aptix.bio/test-slides/"
 SUMS = "SHA256SUMS"
 # The fixture host refuses Python's default User-Agent.
 USER_AGENT = "Iris-Slide-figures/1.0 (example_slides.py)"
-TIMEOUT_SECONDS = 30
+TIMEOUT_SECONDS = 30   # a log is small; a host this slow is down
 MAX_LOG_BYTES = 1 << 20   # a log is a few hundred bytes; anything past a MiB is not one
-BYTES_PER_MB = 1_000_000
-REQUIRED = ("slide", "encoding", "quality", "final_psnr_db", "slide_bytes")
+BYTES_PER_MB = 1_000_000   # decimal megabytes, as the README states sizes
+REQUIRED = ("slide", "encoding", "quality", "final_psnr_db", "slide_bytes")   # the keys each log must carry
 DICOM = "dicom"   # the `container` value of the DICOM reference's log
 Z_STACK = re.compile(r"_z(\d+)\.")   # a Z-stack's file name carries its plane count
-THEMES = {"light": 0, "dark": 1}   # a file's name part, and the index of its color in COLOURS
+THEMES = {"light": 0, "dark": 1}   # a file's name part, and the index of its color in COLORS
 
-# The series a pair can belong to: (legend text, color name in COLOURS). The DICOM reference wears the muted ink.
+# The series a pair can belong to: (legend text, color name in COLORS). The DICOM reference wears the muted ink.
 SERIES = {"av1": ("AV1", "av1"), "jpeg": ("JPEG", "jpeg"), DICOM: ("DICOM reference", "muted")}
-BAR_HEIGHT = 0.8
+BAR_HEIGHT = 0.8   # in rows; a pair's two bars touch
+BARS_PER_PAIR = 2   # size, then PSNR
 PAIR_STEP = 3.0   # one pair to the next: two bars of BAR_HEIGHT side by side, then a gap larger than a bar
 TINT = 0.55   # how far the PSNR bar's fill moves from its series color toward the surface
 HEADROOM = 1.3   # room right of the longest bar for its printed value
-LABEL_OFFSET_POINTS = 5
-ROW_INCHES = 1.25
+LABEL_OFFSET_POINTS = 5   # the gap between a bar's end and its printed value
+ROW_INCHES = 1.25   # the figure's height per pair
 FIGURE_WIDTH_INCHES = 10
 FIGURE_MARGIN_INCHES = 1.6   # the two axes' labels and the legend, above and below the rows
 LEGEND_BAND = 0.07   # the fraction of the figure's height below the plot kept for the legend
@@ -88,7 +90,7 @@ def fetch(url: str) -> bytes:
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             data: bytes = response.read(MAX_LOG_BYTES + 1)
-    except urllib.error.URLError as error:
+    except (OSError, http.client.HTTPException) as error:   # URLError and a timeout are OSErrors
         raise ValueError(f"{url}: {error}") from error
     if len(data) > MAX_LOG_BYTES:
         raise ValueError(f"{url}: longer than {MAX_LOG_BYTES} bytes, so not a log or a checksum list")
@@ -100,7 +102,7 @@ def logs_from(source: str) -> dict[str, bytes]:
     base URL or a folder."""
     remote = urlsplit(source).scheme in ("http", "https")
     base = source.rstrip("/") + "/"
-    sums = (fetch(base + SUMS) if remote else (Path(source) / SUMS).read_bytes()).decode("utf-8")
+    sums = text_of(f"{source} {SUMS}", fetch(base + SUMS) if remote else (Path(source) / SUMS).read_bytes())
     logs: dict[str, bytes] = {}
     for line in sums.splitlines():
         if not line.strip():
@@ -123,10 +125,18 @@ def logs_from(source: str) -> dict[str, bytes]:
     return logs
 
 
+def text_of(name: str, data: bytes) -> str:
+    """@p data as UTF-8 text; bytes that are not are refused naming @p name."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"{name}: not UTF-8 text ({error})") from error
+
+
 def parse(name: str, data: bytes) -> dict[str, str]:
     """A log's `key = value` lines."""
     values: dict[str, str] = {}
-    for number, line in enumerate(data.decode("utf-8").splitlines(), 1):
+    for number, line in enumerate(text_of(name, data).splitlines(), 1):
         if not line.strip():
             continue
         key, separator, value = line.partition("=")
@@ -166,7 +176,7 @@ def title_of(slide: str, series: str, encoding: str, quality: int) -> str:
 
 def draw(slides: list[Example], theme: str) -> None:
     """One plot, a pair of bars a slide: size from the bottom axis, PSNR from the top, written to the theme's file."""
-    color = {name: pair[THEMES[theme]] for name, pair in COLOURS.items()}
+    color = {name: pair[THEMES[theme]] for name, pair in COLORS.items()}
 
     def tint(name: str) -> str:
         """The series color moved TINT of the way toward the surface: the PSNR bar's fill."""
@@ -206,7 +216,7 @@ def draw(slides: list[Example], theme: str) -> None:
     for label, url in zip(size_axis.get_yticklabels(), urls):
         label.set_url(url)
     size_axis.tick_params(axis="y", length=0)
-    size_axis.set_ylim(size_rows[-1] + 2 * BAR_HEIGHT + BOTTOM_PAD, -BAR_HEIGHT / 2 - TOP_PAD)   # the first slide at the top
+    size_axis.set_ylim(size_rows[-1] + BARS_PER_PAIR * BAR_HEIGHT + BOTTOM_PAD, -BAR_HEIGHT / 2 - TOP_PAD)   # the first slide at the top
     used = [series for series in SERIES if any(s.series == series for s in slides)]
     keys = [Patch(facecolor=color[SERIES[series][1]]) for series in used]
     keys += [Patch(facecolor=color["muted"]), Patch(facecolor=tint("muted"), edgecolor=color["muted"], linewidth=OUTLINE_WIDTH)]
