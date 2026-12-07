@@ -227,10 +227,12 @@ void Phantom_t::request_window(const Phantom& self, FetchRequest& request)
         landing = _builder->claim(range.size);   // IFE's Failure, ARENA_EXHAUSTED, when the arena is full
     } catch (const std::exception& e) {
         want_again(first, end);
-        // IFE's claim names the arena's capacity, its head and the bytes asked for.
+        // The bytes kept for tiles: the arena past the tile table's room (create_phantom).
+        const Iris::File::Size kept = _arena.capacity() - (claims_from(_file_size) + table_bound(_file_size));
         throw ResultFailure(codec_failure(SlideError::REMOTE_FETCH_FAILED,
-            "the phantom of " + _source + ": the window around global tile " + std::to_string(*popped) +
-            " was not handed out, and its tiles stay wanted: " + e.what()));
+            "the phantom of " + _source + ": the window of " + std::to_string(range.size) + " bytes around global tile " +
+            std::to_string(*popped) + " was not handed out past the " + std::to_string(kept) +
+            " bytes kept for tiles, and its tiles stay wanted: " + e.what()));
     }
     request = {.source = _source, .range = range, .destination = destination(landing, range.size),
                .complete = FetchCompletion(self, {.kind = Kind::TILES, .range = range, .at = landing,

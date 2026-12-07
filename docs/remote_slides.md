@@ -116,7 +116,8 @@ Only one opening request is in flight at a time: a `fetch_missing` called meanwh
 without IFE's file summary (every slide encoded before it) opens the same way in one more request: the header names
 only the tile table and the metadata, so the second request runs from the first of them to the end, and the tile
 table found there names the tile offsets, layer extents and cipher just below it, which the third request fetches.
-The hosted 50 MB test slide written so opened in 1.2 s over HTTP: 152 bytes, then 145 KB, then 1.2 MB. The span of
+The 50 MB test slide `test-slides/htj2k_rpcl.av1.iris`, as hosted before its re-encode with the summary, opened so in
+1.2 s over HTTP: 152 bytes, then 145 KB, then 1.2 MB; re-encoded, it opens in two requests in 0.7 s. The span of
 blocks runs from the first block the summary names to the file's end, so it also holds the blocks those reach that
 the summary does not list: attributes, associated images, annotations and the clinical stream, all of which the
 encoder writes after the tiles (ARCHITECTURE §3 row 20).
