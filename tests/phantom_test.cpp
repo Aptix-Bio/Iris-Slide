@@ -613,7 +613,7 @@ TEST_CASE("A window the phantom's capacity cannot hold is refused naming the siz
         CHECK(taken.failed());
         CHECK(taken.code == static_cast<std::uint32_t>(IrisSlide::SlideError::REMOTE_FETCH_FAILED));
         CHECK_THAT(taken.message, ContainsSubstring("the window of ") && ContainsSubstring("global tile") &&
-                                      ContainsSubstring(std::to_string(ROOM) + " bytes kept for tiles"));
+                                      ContainsSubstring("past the " + std::to_string(ROOM) + " bytes kept for tiles"));
         CHECK_FALSE(requested);
     }
     REQUIRE(IrisSlide::get_tile(desc, got).succeeded());
