@@ -7,7 +7,7 @@ import collections.abc
 import numpy
 import numpy.typing
 import typing
-__all__: list[str] = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'CipherAppendInfo', 'CipherInfo', 'CipherStream', 'ClinicalEncoding', 'ClinicalStreamInfo', 'CodebookDtype', 'CodebookRole', 'Context', 'Encoding', 'Metadata', 'MetadataType', 'ModelContract', 'Slide', 'SlideInfo', 'TileCorrection', 'TileGetInfo', 'TileIndicesInfo', 'TileReadInfo', 'append_cipher', 'get_codec_version', 'open_slide', 'validate_slide_path']
+__all__: list[str] = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'CipherAppendInfo', 'CipherInfo', 'CipherStream', 'ClinicalEncoding', 'ClinicalStreamInfo', 'CodebookDtype', 'CodebookRole', 'Context', 'Encoding', 'FetchRequest', 'Metadata', 'MetadataType', 'ModelContract', 'Phantom', 'Slide', 'SlideInfo', 'TileCorrection', 'TileGetInfo', 'TileIndicesInfo', 'TileReadInfo', 'append_cipher', 'create_phantom', 'fetch_missing', 'get_codec_version', 'get_phantom_slide', 'get_slide_phantom', 'open_remote_slide', 'open_slide', 'validate_slide_path']
 class Encoding:
     """
     Members:
@@ -355,6 +355,11 @@ class TileReadInfo:
         The tile length: pixels across and down
         """
     @property
+    def resident(self) -> bool:
+        """
+        False for a remote slide's tile its phantom does not hold yet; the reads of Slide wait for it, so only a phantom driven by the caller returns it
+        """
+    @property
     def scale(self) -> float:
         """
         The layer's SCALE as the file records it
@@ -394,6 +399,11 @@ class TileGetInfo:
         The tile length: pixels across and down
         """
     @property
+    def resident(self) -> bool:
+        """
+        As TileReadInfo.resident
+        """
+    @property
     def scale(self) -> float:
         """
         The layer's SCALE as the file records it
@@ -402,6 +412,38 @@ class TileGetInfo:
     def z_planes(self) -> int:
         """
         The focal planes the stream carries; 0 for a tile that is not encoded
+        """
+class Phantom:
+    """
+    A remote slide's phantom: its arena, its tile table and the requests in flight (create_phantom). open_remote_slide makes and drives one itself
+    """
+class FetchRequest:
+    """
+    One range a phantom asks the caller's transport for, and its completion
+    """
+    def complete(self, error: str | None = None) -> None:
+        """
+        Lands the request, once: with no error after destination is written, with the transport's error otherwise. Raises RuntimeError with what landing refused, the error itself included; a request dropped uncompleted is asked for again
+        """
+    @property
+    def destination(self) -> memoryview:
+        """
+        Where they go: a writable memoryview of exactly size bytes in the phantom's arena
+        """
+    @property
+    def offset(self) -> int:
+        """
+        The first byte of the range to read
+        """
+    @property
+    def size(self) -> int:
+        """
+        The bytes to read
+        """
+    @property
+    def source(self) -> str:
+        """
+        The remote file as create_phantom named it
         """
 class ModelContract:
     """
@@ -766,6 +808,10 @@ class Slide:
     """
     Iris Slide Slide (distinct from Iris Core Slide, loader class) is a light-weight wrapper around a whole slide image file used to access slide information and raw image data
     """
+    def async_read_tile(self, layer: typing.SupportsInt | typing.SupportsIndex, tile: typing.SupportsInt | typing.SupportsIndex, callback: collections.abc.Callable, z_plane: typing.SupportsInt | typing.SupportsIndex | None = None, correction: TileCorrection = ...) -> None:
+        """
+        read_tile with its callback: returns at once, and callback(future) follows the read on a thread pool, future.result() being the pixels and the TileReadInfo, or raising what the read raised
+        """
     def get_associated_image_info(self, image_label: str) -> tuple[Iris.iris_core.Result, AssociatedImageInfo]:
         """
         Return image information about an associated image such as label or thumbnail
@@ -802,9 +848,15 @@ class Slide:
         """
         The tile's red, green and blue as a [3, length, length] numpy array, length the slide's tile length
         """
+    @typing.overload
+    def read_tile(self, layer: typing.SupportsInt | typing.SupportsIndex = 0, tile: typing.SupportsInt | typing.SupportsIndex = 0, z_plane: typing.SupportsInt | typing.SupportsIndex | None = None, correction: TileCorrection = ..., *, callback: collections.abc.Callable) -> None:
+        """
+        read_tile given a callback: the read runs on a thread pool and this returns at once; callback(future) follows it, future.result() being the pixels and the TileReadInfo, or raising what the read raised
+        """
+    @typing.overload
     def read_tile(self, layer: typing.SupportsInt | typing.SupportsIndex = 0, tile: typing.SupportsInt | typing.SupportsIndex = 0, z_plane: typing.SupportsInt | typing.SupportsIndex | None = None, correction: TileCorrection = ...) -> tuple[numpy.typing.NDArray[numpy.uint8], TileReadInfo]:
         """
-        Decode one tile: its [length, length, 4] RGBA array and what the read wrote (TileReadInfo). z_plane names the focal plane, the AV1 stream's shown frame from 0 (Iris-Slide's encoder writes them in Z order); left out, the plane Iris-Slide shows. correction CIPHER, the default, returns the tile corrected by the slide's model and codebook where the slide carries them and this build has ONNX Runtime, DECODED the tile as decoded; TileReadInfo.correction says which it returned. A tile that is not encoded gives an empty array and z_planes 0. Raises RuntimeError when the tile cannot be read.
+        Decode one tile: its [length, length, 4] RGBA array and what the read wrote (TileReadInfo). On a slide opened with open_remote_slide it waits for the tile to be fetched. z_plane names the focal plane, the AV1 stream's shown frame from 0 (Iris-Slide's encoder writes them in Z order); left out, the plane Iris-Slide shows. correction CIPHER, the default, returns the tile corrected by the slide's model and codebook where the slide carries them and this build has ONNX Runtime, DECODED the tile as decoded; TileReadInfo.correction says which it returned. A tile that is not encoded gives an empty array and z_planes 0. Raises RuntimeError when the tile cannot be read.
         """
     def read_tile_indices(self, layer: typing.SupportsInt | typing.SupportsIndex, tile: typing.SupportsInt | typing.SupportsIndex) -> tuple[numpy.typing.NDArray[numpy.uint16], TileIndicesInfo]:
         """
@@ -814,9 +866,29 @@ def append_cipher(slide: str, layer_start: typing.SupportsInt | typing.SupportsI
     """
     Append a cipher to the slide at slide, in place: the ONNX model serving layer_count layers from layer_start (layer 0 the lowest resolution), and, with a codebook role, the codebook (codebook_entries entries of codebook_values values of codebook_dtype, as bytes, entry 0 all zero) and each tile of those layers' indices, one uint16 array a tile in tile offsets order, (tile length / 4) squared of them, an empty array omitting the tile's stream; coded in lanes rANS lanes. Copy the slide first to keep it unchanged. Returns where the cipher went (CipherAppendInfo); raises RuntimeError naming what it refuses, the slide left as it was
     """
+def create_phantom(source: str, file_size: typing.SupportsInt | typing.SupportsIndex, window_least: typing.SupportsInt | typing.SupportsIndex = 65536, window_most: typing.SupportsInt | typing.SupportsIndex = 262144, capacity: typing.SupportsInt | typing.SupportsIndex = 0, codec_context: Context = None) -> Phantom:
+    """
+    A phantom of the remote file source (a URL or key the transport knows) of file_size bytes, nothing read yet: drive it with fetch_missing and a transport of your own, and get its Slide with get_phantom_slide. open_remote_slide does this with the module's HTTP transport
+    """
+def fetch_missing(phantom: Phantom, fetch: collections.abc.Callable) -> bool:
+    """
+    Takes the phantom's next request, the header and summary first, then the blocks they name, then windows of tiles reads found missing, and calls fetch(request) with it; returns whether fetch was called. fetch reads request.size bytes of request.source from request.offset into request.destination, then calls request.complete(), now or later on any thread. An exception fetch raises is raised here, the request asked for again
+    """
 def get_codec_version() -> Iris.iris_core.Version:
     """
     Get version of the Iris Slide module specifically, which is distinct from the overall Iris version (Iris.Core.get_version())
+    """
+def get_phantom_slide(phantom: Phantom) -> Slide | None:
+    """
+    The phantom's Slide once its structure has landed, None before. Its reads of a tile not yet landed return resident False and queue the tile for fetch_missing. Raises RuntimeError with the phantom's refusal
+    """
+def get_slide_phantom(slide: Slide) -> Phantom | None:
+    """
+    The phantom behind a remote slide, None for a slide opened from a file
+    """
+def open_remote_slide(url: str, codec_context: Context = None, window_least: typing.SupportsInt | typing.SupportsIndex = 65536, window_most: typing.SupportsInt | typing.SupportsIndex = 262144, capacity: typing.SupportsInt | typing.SupportsIndex = 0) -> Slide:
+    """
+    Open the slide at an HTTP or HTTPS URL that serves byte ranges (an object store's, say), read through a phantom this call makes: its header and the blocks the header names are fetched now, two range requests, and each tile the first time it is read, in windows of window_least to window_most bytes, keeping at most capacity bytes of tiles (0: as many as the file holds). The Slide reads as a local one; its reads wait for their tiles. Raises RuntimeError naming the URL when the host does not serve ranges or the file is refused
     """
 def open_slide(file_path: str, codec_context: Context = None, write_access: bool = False) -> Slide:
     """
