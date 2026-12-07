@@ -97,6 +97,12 @@ Each stored quality of the test slide by its size in MB (smaller to the left) an
 ./IrisSlideEncoder -s slide.dcm -o ./output/ --model none                  # no cipher
 ```
 
+# Remote Slides
+
+> **Full reference: [docs/remote_slides.md](docs/remote_slides.md)** — opening a phantom, a miss and its fetch, a tile's states, planning a fetch, and the caller's transport.
+
+A slide in an object store or on a network share is read through a **phantom**, a local stand-in for the whole file that answers reads from what has landed and plans each byte-range request; the caller brings its own transport, so Iris Slide holds no network library. A read never waits: a tile not yet resident is reported as such and queued once, and one request then fetches it together with the wanted tiles near it in the file, straight into the phantom's memory. The phantom is being built in steps: the tiles' byte order and the fetch planner are built and tested; opening a phantom, landing a fetch and the public reads follow.
+
 # Installation
 
 **Requirements:**
