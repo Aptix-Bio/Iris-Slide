@@ -185,6 +185,11 @@ class RemoteSlideTest(unittest.TestCase):
             Slide.create_phantom(f"test:{JPEG}", 1 << 20, window_least=4096)
         with self.assertRaisesRegex(ValueError, "only window_most was given"):
             Slide.create_phantom(f"test:{JPEG}", 1 << 20, window_most=4096)
+        # open_remote_slide refuses it before it asks the host anything.
+        with RangeHost((goldens() / JPEG).read_bytes()) as host:
+            with self.assertRaisesRegex(ValueError, "only window_least was given"):
+                Slide.open_remote_slide(host.url, window_least=4096)
+            self.assertEqual(host.requests, 0)
 
     def test_a_url_of_another_scheme_is_refused_naming_it(self) -> None:
         url = "file:///slides/remote.iris"

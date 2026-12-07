@@ -137,20 +137,28 @@ inline void wait_resident (const Slide& slide, unsigned layer, unsigned tile)
         raise_if_failed(get_tile_read_info({.slide = slide, .layer = layer, .tile = tile}, info));
     }
 }
-inline Phantom _create_phantom (const std::string& source, Iris::File::Size file_size, std::optional<Iris::File::Size> window_least,
-                                std::optional<Iris::File::Size> window_most, Iris::File::Size capacity, const Context& context)
+/// The window window_least and window_most name: both fix it and neither sizes it from the link
+/// (PhantomDesc::window); one alone names no window, so it is refused naming the one given.
+inline std::optional<WindowBytes> window_of (std::optional<Iris::File::Size> window_least, std::optional<Iris::File::Size> window_most)
 {
-    // Both bounds fix the window and neither sizes it from the link (PhantomDesc::window); one alone
-    // names no window, so it is refused naming the one given.
     if (window_least.has_value() != window_most.has_value()) throw std::invalid_argument
         ("a fixed window takes both window_least and window_most, and a window sized from the link neither; only " +
          std::string(window_least ? "window_least" : "window_most") + " was given");
-    std::optional<WindowBytes> window;
-    if (window_least && window_most) window = WindowBytes {.least = *window_least, .most = *window_most};
+    if (!window_least || !window_most) return std::nullopt;
+    return WindowBytes {.least = *window_least, .most = *window_most};
+}
+inline Phantom phantom_of (const std::string& source, Iris::File::Size file_size, std::optional<WindowBytes> window,
+                           Iris::File::Size capacity, const Context& context)
+{
     Phantom phantom;
     raise_if_failed(create_phantom({.context = context, .source = source, .file_size = file_size, .window = window,
                                     .capacity = capacity}, phantom));
     return phantom;
+}
+inline Phantom _create_phantom (const std::string& source, Iris::File::Size file_size, std::optional<Iris::File::Size> window_least,
+                                std::optional<Iris::File::Size> window_most, Iris::File::Size capacity, const Context& context)
+{
+    return phantom_of(source, file_size, window_of(window_least, window_most), capacity, context);
 }
 // RTM Phantom_01
 /// A slide over HTTP, read through a phantom the call makes: its size from a HEAD request, then its
@@ -158,11 +166,13 @@ inline Phantom _create_phantom (const std::string& source, Iris::File::Size file
 inline Slide _open_remote_slide (const std::string& url, const Context& context, std::optional<Iris::File::Size> window_least,
                                  std::optional<Iris::File::Size> window_most, Iris::File::Size capacity)
 {
+    // The arguments are checked before the host is asked anything.
+    const std::optional<WindowBytes> window = window_of(window_least, window_most);
     const py::module_ remote = py::module_::import("Iris.remote");
     if (!remote.attr("serves")(url).cast<bool>()) throw std::invalid_argument
         (url + " is not an HTTP or HTTPS URL, which open_remote_slide reads");
     const auto file_size = remote.attr("content_length")(url).cast<Iris::File::Size>();
-    const Phantom phantom = _create_phantom(url, file_size, window_least, window_most, capacity, context);
+    const Phantom phantom = phantom_of(url, file_size, window, capacity, context);
     Slide slide;
     raise_if_failed(get_phantom_slide(phantom, slide));
     while (!slide) {
