@@ -1,12 +1,12 @@
 # The README's Example Slides figure: each hosted example's stored size (MB, top axis) and its
 # quality (PSNR in dB, bottom axis), a pair of adjacent bars per slide on one plot, drawn into
 # example_slides.light.svg and example_slides.dark.svg (the README picks one with a <picture> element
-# and prefers-color-scheme). Every number comes from the `key = value` log the encoder writes beside a
-# slide (src/IrisSlideEncoder.cpp, Encoder_t::write_log); nothing is typed into this script.
+# and prefers-color-scheme). Each slide's size and PSNR are read from the `key = value` log the
+# encoder writes beside it (src/IrisSlideEncoder.cpp, Encoder_t::write_log).
 #
 # What the PSNR measures: `final_psnr_db` is taken over the finest layer's tiles, on the Z-stack's
 # in-focus plane (the middle one, the plane a viewer shows), as RGB8. Each tile as a viewer decodes it,
-# with the slide's network correction and codebook when the slide carries them, is compared with the
+# with the slide's model correction and codebook when the slide carries them, is compared with the
 # same tile of the source as decoded (the DICOM source's HTJ2K tiles). This is the quality of the
 # pixels before a viewer's GPU block encode. A DICOM reference log carries `container = dicom`, and its
 # pair is drawn in the reference color.

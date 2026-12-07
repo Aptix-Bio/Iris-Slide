@@ -25,7 +25,7 @@ The caller reads the first bytes of the file itself: the file header and, when t
 names the byte range of every block a reader needs first, so a slide that carries the block opens in two requests. `create_phantom` reads
 each metadata block with the Iris File Extension's generated readers, checks the bounds its reads depend on, and
 sorts the encoded tiles by file offset once. The tiles' order is fixed for the file's life, so the sorted order is
-an array, never rebalanced, and every thread reads it without synchronization.
+a plain array written once at open, and every thread reads it without synchronization.
 
 ## A miss, the queue and one fetch (designed; the planner built)
 
@@ -39,8 +39,8 @@ sequenceDiagram
     participant V as Viewer (an engine such as Iris-Core)
     participant T as Phantom tile table
     participant Q as Pending queue
-    participant F as Fetch thread (the caller's I/O)
-    participant P as plan_fetch and the byte-order index
+    participant F as Fetch thread and fetch (the caller's)
+    participant P as Phantom fetch_missing, plan_fetch
     participant A as Phantom arena
     participant S as Object store or share
     Note over T,P: at open: the tiles sorted by file offset (built)
@@ -50,15 +50,14 @@ sequenceDiagram
     T->>Q: push tile 1234
     Note over V: the viewer draws a coarser layer meanwhile
     F->>Q: pop tile 1234
-    F->>T: still WANTED? (held by another fetch: skip it, pop the next)
-    F->>P: plan_fetch(the tile's rank, the window, the tiles' states)
-    P->>P: read toward the file's start and its end within the window, stopping before a GETTING tile
-    P->>P: the side with more wanted tiles sizes the span, then the other side's that still fit
-    P->>P: short of the window's least: free tiles beside it, up to the least
-    P-->>F: the span: its ranks, file offset and size (built)
-    F->>T: claim each tile of the span, compare-and-swap to GETTING (a claim lost shrinks the span)
-    F->>A: reserve exactly the span's bytes
-    A-->>F: the reserved region
+    F->>P: fetch_missing(tile 1234, fetch), fetch the caller's callable
+    P->>T: still WANTED? (another fetch is getting it: return, and the thread pops the next)
+    P->>P: plan_fetch: read toward the file's start and its end within the window's most, stopping before a GETTING or RESIDENT tile
+    P->>P: the side with more wanted tiles sizes the span, then the other side's that still fit, and short of the window's least the free tiles beside it (built)
+    P->>T: claim each tile of the span, compare-and-swap to GETTING (a claim lost shrinks the span)
+    P->>A: reserve exactly the span's bytes
+    A-->>P: the reserved region
+    P->>F: fetch(the file range, the reserved region, the window's identity and generation), called inline and not kept
     F->>S: one GET, Range bytes=offset to offset+size-1
     S-->>A: the reply written straight into the reserved region
     F->>T: land(window, result)

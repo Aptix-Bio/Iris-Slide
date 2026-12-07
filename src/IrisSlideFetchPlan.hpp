@@ -44,15 +44,15 @@ struct WindowBytes {
 // RTM Phantom_04
 /// Plans the fetch for the tile at @p popped, which the caller has taken from the pending queue.
 ///
-/// Each side of the tile, toward the start of the file and toward its end, is read as far as
-/// @p window_bytes reaches from the popped tile, stopping before a GETTING or RESIDENT tile so no fetch
-/// spans bytes another fetch is getting or the phantom already has: a span is one run of tiles still to
-/// fetch. The side with more WANTED tiles in reach is chosen; on a tie, the side whose farthest wanted
-/// tile is nearer, its wanted tiles being more concentrated; on a tie again, the end of the file. The span runs from the popped tile to the chosen side's farthest wanted tile, then
-/// takes the other side's wanted tiles that still fit in the window. A span shorter than the window's
-/// least then takes the free tiles beside it, the chosen side first, until it reaches the least or the
-/// walk would stop, so one round trip is not spent on one small tile. Leaves do not bound it: the
-/// byte-order index runs across them.
+/// Each side of the tile, toward the start of the file and toward its end, is read as far as the window's most
+/// (@p window) reaches from the popped tile, stopping before a GETTING or RESIDENT tile so no fetch spans bytes
+/// another fetch is getting or the phantom already has: a span is one run of tiles still to fetch. The side
+/// with more WANTED tiles in reach is chosen; on a tie, the side whose farthest wanted tile is nearer, its
+/// wanted tiles being more concentrated; on a tie again, the end of the file. The span runs from the popped
+/// tile to the chosen side's farthest wanted tile, then takes the other side's wanted tiles that still fit in
+/// the window. A span shorter than the window's least then takes the free tiles beside it, the chosen side
+/// first, until it reaches the least or the walk would stop, so one round trip is not spent on one small tile.
+/// Leaves do not bound it: the byte-order index runs across them.
 ///
 /// @p tiles are IFE's tile entries in global tile index order, those @p index was built from;
 /// @p popped is below `index.encoded()`.
@@ -89,7 +89,7 @@ RankSpan plan_fetch(const ByteOrderIndex& index, std::span<const Iris::File::Abs
     const auto state_at = [&index, &state_of](std::uint32_t rank) { return state_of(index.tile_at(ByteRank{rank})); };
 
     // From the span [first, last], one tile at a time the given way, while the span stays within the
-    // window and the next tile is neither held nor resident: the wanted tiles passed and the farthest
+    // window and the next tile is neither GETTING nor RESIDENT: the wanted tiles passed and the farthest
     // of them.
     const auto reach = [&index, &bytes, &state_at, window_bytes](Toward toward, std::uint32_t first, std::uint32_t last) {
         detail::Reach found {.farthest = toward == Toward::START ? first : last};
@@ -117,14 +117,15 @@ RankSpan plan_fetch(const ByteOrderIndex& index, std::span<const Iris::File::Abs
     if (to_end) first = reach(Toward::START, first, last).farthest;
     else        last  = reach(Toward::END, first, last).farthest;
     // Short of the least window: the free tiles beside the span, the chosen side first, as far as the
-    // least window and no farther than the walk goes (the window's most, a held or resident tile).
+    // least window and no farther than the walk goes (the window's most, a GETTING or RESIDENT tile).
     const auto pad = [&index, &bytes, &state_at, window, &first, &last](Toward toward) {
         while (bytes(first, last) < window.least && (toward == Toward::START ? first > 0 : last + 1 < index.encoded())) {
             const std::uint32_t next = toward == Toward::START ? first - 1 : last + 1;
             const TileState state = state_at(next);
             const Iris::File::Size spanned = toward == Toward::START ? bytes(next, last) : bytes(first, next);
             if (spanned > window.most || state == TileState::GETTING || state == TileState::RESIDENT) return;
-            (toward == Toward::START ? first : last) = next;
+            if (toward == Toward::START) first = next;
+            else                         last  = next;
         }
     };
     pad(to_end ? Toward::END : Toward::START);
