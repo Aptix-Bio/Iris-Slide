@@ -1,5 +1,5 @@
-# The README's Example Slides figure: each hosted example's stored size (MB, bottom axis) and its
-# quality (PSNR in dB, top axis), a pair of adjacent bars per slide on one plot, drawn into
+# The README's Example Slides figure: each hosted example's stored size (MB, top axis) and its
+# quality (PSNR in dB, bottom axis), a pair of adjacent bars per slide on one plot, drawn into
 # example_slides.light.svg and example_slides.dark.svg (the README picks one with a <picture> element
 # and prefers-color-scheme). Every number comes from the `key = value` log the encoder writes beside a
 # slide (src/IrisSlideEncoder.cpp, Encoder_t::write_log); nothing is typed into this script.
@@ -174,7 +174,7 @@ def title_of(slide: str, series: str, encoding: str) -> str:
 
 
 def draw(slides: list[Example], theme: str) -> None:
-    """One plot, a pair of bars a slide: size from the bottom axis, PSNR from the top, written to the theme's file."""
+    """One plot, a pair of bars a slide: size from the top axis, PSNR from the bottom, written to the theme's file."""
     color = {name: pair[THEMES[theme]] for name, pair in COLORS.items()}
 
     def tint(name: str) -> str:
@@ -185,8 +185,8 @@ def draw(slides: list[Example], theme: str) -> None:
     plt.rcParams.update({"svg.fonttype": "none", "svg.hashsalt": "example-slides", "font.size": FONT_SIZE,
                          "axes.edgecolor": color["muted"], "axes.labelcolor": color["ink"],
                          "xtick.color": color["muted"], "ytick.color": color["ink"]})
-    figure, size_axis = plt.subplots(figsize=(FIGURE_WIDTH_INCHES, ROW_INCHES * len(slides) + FIGURE_MARGIN_INCHES), facecolor=color["surface"])
-    psnr_axis = size_axis.twiny()   # the same rows, a second x scale
+    figure, psnr_axis = plt.subplots(figsize=(FIGURE_WIDTH_INCHES, ROW_INCHES * len(slides) + FIGURE_MARGIN_INCHES), facecolor=color["surface"])
+    size_axis = psnr_axis.twiny()   # the same rows, a second x scale: the top axis
     size_rows = [i * PAIR_STEP for i in range(len(slides))]
     psnr_rows = [row + BAR_HEIGHT for row in size_rows]
     names = [SERIES[s.series][1] for s in slides]
@@ -211,15 +211,15 @@ def draw(slides: list[Example], theme: str) -> None:
     size_axis.set_xlabel("Stored size (MB)")
     psnr_axis.set_xlabel("Quality relative to lossless (PSNR; dB \u2014 higher better)")
     centers = [row + BAR_HEIGHT / 2 for row in size_rows]
-    size_axis.set_yticks(centers, [s.title for s in slides])
-    for label, url in zip(size_axis.get_yticklabels(), urls):
+    psnr_axis.set_yticks(centers, [s.title for s in slides])   # the primary axis draws the shared rows' labels
+    for label, url in zip(psnr_axis.get_yticklabels(), urls):
         label.set_url(url)
-    size_axis.tick_params(axis="y", length=0)
-    size_axis.set_ylim(size_rows[-1] + BARS_PER_PAIR * BAR_HEIGHT + BOTTOM_PAD, -BAR_HEIGHT / 2 - TOP_PAD)   # the first slide at the top
+    psnr_axis.tick_params(axis="y", length=0)
+    psnr_axis.set_ylim(size_rows[-1] + BARS_PER_PAIR * BAR_HEIGHT + BOTTOM_PAD, -BAR_HEIGHT / 2 - TOP_PAD)   # the first slide at the top
     used = [series for series in SERIES if any(s.series == series for s in slides)]
     keys = [Patch(facecolor=color[SERIES[series][1]]) for series in used]
     keys += [Patch(facecolor=color["muted"]), Patch(facecolor=tint("muted"), edgecolor=color["muted"], linewidth=OUTLINE_WIDTH)]
-    figure.legend(keys, [SERIES[series][0] for series in used] + ["Stored size, bottom axis", "Quality, top axis (tinted)"],
+    figure.legend(keys, [SERIES[series][0] for series in used] + ["Stored size, top axis", "Quality, bottom axis (tinted)"],
                   loc="lower center", ncol=len(keys), frameon=False, labelcolor=color["ink"], fontsize=SMALL_FONT_SIZE)
     figure.tight_layout(rect=(0, LEGEND_BAND, 1, 1))
     figure.savefig(HERE / f"example_slides.{theme}.svg", facecolor=color["surface"], metadata={"Date": None})
