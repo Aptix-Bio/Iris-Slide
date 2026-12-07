@@ -121,10 +121,13 @@ public:
     IRIS_EXPORT ~FetchCompletion();
 
     /// Lands the request: @p fetched is the transport's Result. Returns what landing found: success;
-    /// @p fetched itself when it failed; SlideError::REMOTE_NOT_IRIS_FILE or REMOTE_VALIDATION_FAILED
-    /// naming the block, field or tile and its value when the bytes are refused (the phantom then
-    /// refuses every later call with it, or for a window asks for its tiles again); IFE's own Result
-    /// when IFE refused the slide's structure (D12); REMOTE_FETCH_FAILED for a second call.
+    /// @p fetched itself when it failed; when the bytes are refused, IFE's domain and code for a fault
+    /// IFE's rules define (a block failing IFE's check, a tile entry or frame IFE's lift would refuse, the
+    /// structure the lift refuses), as a local slide's open returns them (D12), and
+    /// SlideError::REMOTE_VALIDATION_FAILED for the phantom's own checks (FILE_SIZE against the store's
+    /// length, the summary within the first request), each naming the block, field or tile and its
+    /// value; the phantom then refuses every later call with it, or for a window asks for its tiles
+    /// again. REMOTE_FETCH_FAILED for a second call.
     [[nodiscard]] IRIS_EXPORT Iris::Result operator() (const Iris::Result& fetched) noexcept;
     /// Whether this completion still has a request to land.
     explicit operator bool () const noexcept { return _phantom != nullptr; }
@@ -165,8 +168,9 @@ concept FetchTransport = std::is_nothrow_invocable_v<F&, FetchRequest&&>;
 /// names; once that lands, a window of tiles reads found missing, planned around the oldest wanted
 /// tile still unclaimed (D13). @p requested says whether @p fetch was called: false when nothing is
 /// wanted, or while the header's or the structure's request is in flight. A phantom whose header or
-/// structure was refused returns that refusal; an arena too full for the window is
-/// SlideError::REMOTE_FETCH_FAILED naming both sizes, and its tiles stay wanted. Safe on any thread.
+/// structure was refused returns that refusal; an arena too full for the window is IFE's
+/// FileError::ARENA_EXHAUSTED (its Builder refused the claim) naming the window's size and the bytes
+/// kept for tiles, and its tiles stay wanted. Safe on any thread.
 template <FetchTransport Fetch>
 [[nodiscard]] Iris::Result fetch_missing (const Phantom& phantom, Fetch&& fetch, bool& requested) noexcept;
 

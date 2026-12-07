@@ -41,6 +41,12 @@ using Catch::Matchers::ContainsSubstring;
 
 namespace {
 using IrisSlide::ByteRange;
+using Iris::File::FileError;
+/// IFE's own code for a refusal the phantom forwards (D12): its domain and the FileError named.
+bool is_ife(const Iris::Result& result, FileError code)
+{
+    return result.domain == Iris::Domain::IRIS_FILE_EXTENSION && result.code == static_cast<std::uint32_t>(code);
+}
 using IrisSlide::FetchRequest;
 using Remote = std::vector<std::byte>;
 
@@ -375,6 +381,24 @@ TEST_CASE("A slide without IFE's file summary opens in one more request, and rea
     }
 }
 
+TEST_CASE("A file summary IFE's check refuses is refused with IFE's domain and the code of the check", "[Phantom_01]")
+{
+    const encoder_test::ScratchFolder folder("phantom");
+    Remote remote = remote_of(write_jpeg_slide(folder.path));
+    auto* base = reinterpret_cast<Iris::File::BYTE*>(remote.data());
+    const auto summary = Iris::File::versioned_root(base, remote.size()).summary_offset();
+    // Its VALIDATION, the block's own offset, made wrong.
+    Iris::File::store<std::uint64_t>(base + summary.__offset + Iris::File::blocks::FILE_SUMMARY::offset::VALIDATION,
+                                     summary.__offset + 1);
+    IrisSlide::Phantom phantom;
+    REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .window = WINDOW}, phantom).succeeded());
+    Iris::Result landed = Iris::Result::success();
+    REQUIRE(fetch_once(phantom, remote, landed));   // the header and summary
+    CHECK(landed.failed());
+    CHECK(is_ife(landed, FileError::BAD_VALIDATION));
+    CHECK_THAT(landed.message, ContainsSubstring("FILE_SUMMARY"));
+}
+
 TEST_CASE("A file header whose FILE_SIZE disagrees with the store's length is refused naming both", "[Phantom_01]")
 {
     const encoder_test::ScratchFolder folder("phantom");
@@ -407,7 +431,7 @@ TEST_CASE("A tile entry outside the file is refused naming the tile, its offset 
     REQUIRE(landed.succeeded());
     REQUIRE(fetch_once(phantom, remote, landed));   // the structure
     CHECK(landed.failed());
-    CHECK(landed.code == static_cast<std::uint32_t>(IrisSlide::SlideError::REMOTE_VALIDATION_FAILED));
+    CHECK(is_ife(landed, FileError::BAD_TILE_ENTRY));   // as IFE's lift refuses it for a local slide
     CHECK_THAT(landed.message, ContainsSubstring("tile " + std::to_string(DAMAGED)) &&
                                    ContainsSubstring(std::to_string(past)) && ContainsSubstring(std::to_string(size)));
 }
@@ -513,7 +537,7 @@ TEST_CASE("A window landed one byte off on a Z-stacked layer is refused naming t
     Iris::Result landed = Iris::Result::success();
     REQUIRE(fetch_once(opened.phantom, remote, landed, 1));
     CHECK(landed.failed());
-    CHECK(landed.code == static_cast<std::uint32_t>(IrisSlide::SlideError::REMOTE_VALIDATION_FAILED));
+    CHECK(is_ife(landed, FileError::BAD_TILE_ENTRY));   // as IFE's lift refuses an unframed stream
     CHECK_THAT(landed.message, ContainsSubstring("tile " + std::to_string(TILE)) && ContainsSubstring("tile frame"));
     REQUIRE(IrisSlide::get_tile(desc, got).succeeded());
     CHECK_FALSE(got.resident);
@@ -629,7 +653,7 @@ TEST_CASE("A window the phantom's capacity cannot hold is refused naming the siz
         bool requested = true;
         const Iris::Result taken = IrisSlide::fetch_missing(phantom, [](FetchRequest&&) noexcept {}, requested);
         CHECK(taken.failed());
-        CHECK(taken.code == static_cast<std::uint32_t>(IrisSlide::SlideError::REMOTE_FETCH_FAILED));
+        CHECK(is_ife(taken, FileError::ARENA_EXHAUSTED));   // IFE's Builder refused the claim
         CHECK_THAT(taken.message, ContainsSubstring("the window of ") && ContainsSubstring("global tile") &&
                                       ContainsSubstring("past the " + std::to_string(ROOM) + " bytes kept for tiles"));
         CHECK_FALSE(requested);

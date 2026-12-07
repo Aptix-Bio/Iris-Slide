@@ -283,19 +283,22 @@ fetch.
 | a file shorter than a file header | `create_phantom` | `REMOTE_NOT_IRIS_FILE`, naming its size |
 | a window whose least passes its most, or a most of 0 | `create_phantom` | `REMOTE_FETCH_FAILED`, naming both |
 | an arena past what the build addresses | `create_phantom` | `REMOTE_FETCH_FAILED`, naming the sizes |
-| bytes that are not an Iris file header | the header's completion | IFE's own Result, the source named |
+| bytes that are not an Iris file header | the header's completion | IFE's own Result (`IRIS_FILE_EXTENSION`), the source named |
 | a header whose `FILE_SIZE` is not the store's length | the header's completion | `REMOTE_VALIDATION_FAILED`, naming both |
 | a file summary past the first request | the header's completion | `REMOTE_VALIDATION_FAILED` |
-| a summary, tile table or tile offsets array IFE's checks refuse | the completions | `REMOTE_VALIDATION_FAILED`, naming IFE's check |
-| a tile entry inside the header or past the file | the structure's completion | `REMOTE_VALIDATION_FAILED`, naming the tile, its offset and size |
+| a header, summary, tile table, tile offsets array or metadata IFE's checks refuse | the completions | IFE's domain, the `FileError` of the check (`BAD_VALIDATION`, `OUT_OF_BOUNDS`, …), naming the block and field |
+| a tile entry inside the header or past the file | the structure's completion | IFE's `BAD_TILE_ENTRY`, as IFE's lift gives it, naming the tile, its offset and size |
 | a structure IFE's lift refuses | the structure's completion | IFE's own Result (D12) |
-| a tile frame refused | a window's completion | `REMOTE_VALIDATION_FAILED`, naming the tile; its window asked for again |
-| a window the arena has no room for | `fetch_missing` | `REMOTE_FETCH_FAILED`, naming both sizes; its tiles stay wanted |
+| a tile frame refused | a window's completion | IFE's `BAD_TILE_ENTRY`, naming the tile; its window asked for again |
+| a window the arena has no room for | `fetch_missing` | IFE's `ARENA_EXHAUSTED` (its Builder refused the claim), naming the window's size and the bytes kept for tiles; its tiles stay wanted |
 | a summary naming no block past the first request | the header's completion | `REMOTE_VALIDATION_FAILED` |
 | a second call of a completion | the completion | `REMOTE_FETCH_FAILED` |
 
 A refusal of the header or the structure is the phantom's for good: `fetch_missing` and `get_phantom_slide`
 return it from then on. Every refusal names the source. A failed read, or a frame refused, turns every tile of its
-window WANTED again, those that came only to fill it included. IFE keeps the `Result` form of a generated block
-check and the failure its Builder throws inside its own module, so those refusals are `SlideError`s carrying IFE's
-words; where IFE returns a `Result` (the header check, the Parser's lift) the phantom returns it as it came.
+window WANTED again, those that came only to fill it included. A fault IFE's rules define reaches the caller
+under IFE's domain and code, as a local slide's open returns it (D12): where IFE returns a `Result` (the header
+check, the Parser's lift) the phantom returns it as it came, and for a generated block check, whose mapping to a
+`Result` IFE keeps inside its module, the phantom gives the `FileError` named as the check is (`Check::OUT_OF_BOUNDS`
+is `FileError::OUT_OF_BOUNDS`), in a switch over every check, so a check IFE adds breaks the build until it is
+named. The phantom's own checks are `SlideError`s.

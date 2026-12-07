@@ -82,6 +82,8 @@ private:
     void land_window(const detail::Request& request, const Iris::Result& fetched);
     void refuse(const Iris::Result& refusal);
     [[nodiscard]] Iris::Result refusal(SlideError code, const std::string& why) const;
+    [[nodiscard]] Iris::Result ife_refusal(Iris::File::FileError code, const std::string& why) const;
+    [[nodiscard]] Iris::Result check_refusal(const Iris::File::blocks::Status& status, const std::string& block) const;
     void want_again(std::uint32_t first, std::uint32_t end);
     [[nodiscard]] bool claim(Iris::TileIndex tile, std::uint64_t identity) noexcept;
     [[nodiscard]] std::uint64_t landed_word(const detail::Request& request, Iris::TileIndex tile, Iris::Result& outcome) const;

@@ -19,6 +19,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 
 #include "IFE_Builder.hpp"
@@ -94,11 +95,35 @@ Iris::Memory reserve_arena(Iris::File::Size bytes)
     return arena;
 }
 
+// RTM Phantom_01, Phantom_05
+/// The FileError IFE gives a failed generated check (D12): IFE's Check and FileError name the same
+/// faults one to one, and IFE keeps its own mapping (to_result) inside its module, so the phantom
+/// forwards a check IFE made under the FileError of the same name. Exhaustive, with no default: a
+/// check IFE adds breaks this build until it is named here.
+Iris::File::FileError file_error_of(blocks::Check check) noexcept
+{
+    using blocks::Check;
+    using Iris::File::FileError;
+    switch (check) {
+        case Check::OK:               break;   // a check that passed is no refusal; callers pass failed ones
+        case Check::NOT_CONSTRUCTED:  return FileError::NOT_CONSTRUCTED;
+        case Check::OUT_OF_BOUNDS:    return FileError::OUT_OF_BOUNDS;
+        case Check::BAD_VALIDATION:   return FileError::BAD_VALIDATION;
+        case Check::BAD_RECOVERY:     return FileError::BAD_RECOVERY;
+        case Check::BAD_CONSTANT:     return FileError::BAD_CONSTANT;
+        case Check::BAD_STRIDE:       return FileError::BAD_STRIDE;
+        case Check::ARRAY_OVERRUN:    return FileError::ARRAY_OVERRUN;
+        case Check::CYCLE:            return FileError::CYCLE;
+        case Check::TOO_DEEP:         return FileError::TOO_DEEP;
+        case Check::BAD_NESTED_VALUE: return FileError::BAD_NESTED_VALUE;
+        case Check::CONFORMANCE:      return FileError::CONFORMANCE;
+        case Check::PAYLOAD_OVERRUN:  return FileError::PAYLOAD_OVERRUN;
+        case Check::VALUE_TOO_WIDE:   return FileError::VALUE_TOO_WIDE;
+    }
+    return Iris::File::FileError::UNRECOGNIZED_CHECK;
+}
+
 /// IFE's verdict on a block as a refusal names it: the block, the field, what was found and expected.
-/// IFE keeps the Result form of a generated check's Status, and the Failure its Builder throws,
-/// inside its own module (its to_result and Failure are not installed), so a phantom's refusal on
-/// either is a SlideError carrying IFE's words; wherever IFE returns a Result (is_iris_slide_file,
-/// the Parser's lift), the phantom returns it as it came (D12).
 std::string status_text(const blocks::Status& status)
 {
     return std::string(status.block) + "." + status.field + " at offset " + std::to_string(status.at) + " (found " +
@@ -217,6 +242,13 @@ void Phantom_t::request_window(const Phantom& self, FetchRequest& request)
     // From here the tiles are this window's: a throw before the request is handed out wants them again.
     ByteRange range;
     Iris::File::Offset landing = 0;
+    const auto not_handed_out = [this, &range, &popped](const std::string& why) {
+        // The bytes kept for tiles: the arena past the tile table's room (create_phantom).
+        const Iris::File::Size kept = _arena.capacity() - (claims_from(_file_size) + table_bound(_file_size));
+        return "the phantom of " + _source + ": the window of " + std::to_string(range.size) + " bytes around global tile " +
+               std::to_string(*popped) + " was not handed out past the " + std::to_string(kept) +
+               " bytes kept for tiles, and its tiles stay wanted: " + why;
+    };
     try {
         // A Z-stacked layer's tile frame lies just before its stream, so a window starting on one starts there.
         const Iris::TileIndex head_tile = opened.index.tile_at(ByteRank {first});
@@ -224,15 +256,16 @@ void Phantom_t::request_window(const Phantom& self, FetchRequest& request)
         const TileEntry& tail = opened.remote[opened.index.tile_at(ByteRank {end - 1})];
         const Iris::File::Size frame = layer_planes(head_tile) > 1 ? blocks::TILE_PIXEL_DATA::header_size : 0;
         range = {.offset = head.offset - frame, .size = tail.offset + tail.size - (head.offset - frame)};
-        landing = _builder->claim(range.size);   // IFE's Failure, ARENA_EXHAUSTED, when the arena is full
+        landing = _builder->claim(range.size);
+    } catch (const std::system_error& e) {   // the arena's commit refused (Windows)
+        want_again(first, end);
+        throw ResultFailure(codec_failure(SlideError::REMOTE_FETCH_FAILED, not_handed_out(e.what())));
+    } catch (const std::runtime_error& e) {  // IFE's Builder: the arena cannot hold the window (its Failure)
+        want_again(first, end);
+        throw ResultFailure(ife_refusal(Iris::File::FileError::ARENA_EXHAUSTED, not_handed_out(e.what())));
     } catch (const std::exception& e) {
         want_again(first, end);
-        // The bytes kept for tiles: the arena past the tile table's room (create_phantom).
-        const Iris::File::Size kept = _arena.capacity() - (claims_from(_file_size) + table_bound(_file_size));
-        throw ResultFailure(codec_failure(SlideError::REMOTE_FETCH_FAILED,
-            "the phantom of " + _source + ": the window of " + std::to_string(range.size) + " bytes around global tile " +
-            std::to_string(*popped) + " was not handed out past the " + std::to_string(kept) +
-            " bytes kept for tiles, and its tiles stay wanted: " + e.what()));
+        throw ResultFailure(codec_failure(SlideError::REMOTE_FETCH_FAILED, not_handed_out(e.what())));
     }
     request = {.source = _source, .range = range, .destination = destination(landing, range.size), .tiles = end - first,
                .complete = FetchCompletion(self, {.kind = Kind::TILES, .range = range, .at = landing,
@@ -303,7 +336,7 @@ Iris::File::Offset Phantom_t::first_in_summary(const blocks::FILE_SUMMARY& summa
             "its file summary, " + std::to_string(summary.extent()) + " bytes at offset " + std::to_string(summary.__offset) +
             ", lies past the first " + std::to_string(opening) + " bytes, where IFE places it"));
     const blocks::Status status = summary.validate();
-    if (!status) throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED, "its file summary fails IFE's check: " + status_text(status)));
+    if (!status) throw ResultFailure(check_refusal(status, "its file summary"));
     // The blocks the summary names, and those they reach that it does not list (attributes, images,
     // annotations, the clinical stream), every one of which the encoder writes after the tiles
     // (ARCHITECTURE §3 row 20).
@@ -318,7 +351,7 @@ Iris::File::Offset Phantom_t::first_in_header(const blocks::FILE_HEADER& header)
     // A slide written without IFE's file summary: the header names the tile table and the metadata, and
     // the tile table names the tile offsets, layer extents and cipher below it, one request later.
     const blocks::Status status = header.validate();
-    if (!status) throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED, "its file header fails IFE's check: " + status_text(status)));
+    if (!status) throw ResultFailure(check_refusal(status, "its file header"));
     return lowest_named({header.tile_table_offset().__offset, header.metadata_offset().__offset}, _file_size);
 }
 
@@ -330,10 +363,10 @@ void Phantom_t::land_structure()
     // The tile entries IFE's lift walks: the header's tile table's array.
     const auto table = header.tile_table_offset();
     blocks::Status status = table.validate();
-    if (!status) throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED, "its tile table fails IFE's check: " + status_text(status)));
+    if (!status) throw ResultFailure(check_refusal(status, "its tile table"));
     const auto metadata = header.metadata_offset();
     status = metadata.validate();
-    if (!status) throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED, "its metadata fails IFE's check: " + status_text(status)));
+    if (!status) throw ResultFailure(check_refusal(status, "its metadata"));
     // A block the tile table or the metadata names below the span cached so far is asked for first, from
     // the lowest of them up to the span: one more request for a slide written without IFE's file summary,
     // whose tile offsets, layer extents and cipher only the tile table above them names.
@@ -349,7 +382,7 @@ void Phantom_t::land_structure()
     }
     const auto offsets = table.tile_offsets_offset();
     status = offsets.validate();
-    if (!status) throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED, "its tile offsets fail IFE's check: " + status_text(status)));
+    if (!status) throw ResultFailure(check_refusal(status, "its tile offsets"));
     // Each entry kept as the reference upstream, checked, then set to NULL_TILE in the cache through
     // IFE's field offsets, so IFE's lift passes over the tiles, whose bytes land past the cache.
     const std::uint32_t count = Iris::File::readable_entries(offsets);
@@ -358,7 +391,7 @@ void Phantom_t::land_structure()
         const auto entry = offsets.entry(tile);
         remote[tile] = {.offset = entry.offset(), .size = entry.size_field()};
         const char* why = entry_error(remote[tile], _file_size, header.extent());
-        if (why) throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED,
+        if (why) throw ResultFailure(ife_refusal(Iris::File::FileError::BAD_TILE_ENTRY,   // IFE's lift's code for it
             "global tile " + std::to_string(tile) + " (OFFSET " + std::to_string(remote[tile].offset) + ", SIZE " +
             std::to_string(remote[tile].size) + ") " + why + " of " + std::to_string(_file_size) + " bytes"));
         Iris::File::store_u40(base + entry.__offset + TILE_ENTRY_OFFSET, NULL_TILE);
@@ -413,7 +446,7 @@ std::uint64_t Phantom_t::landed_word(const detail::Request& request, Iris::TileI
     const std::uint32_t version = Iris::File::versioned_root(_arena.base(), _file_size).__version;
     const char* why = Iris::File::tile_frame_error(shifted, size, version, entry.offset, tile, planes);
     if (!why) return resident(blocks::TILE_PIXEL_DATA {shifted, entry.offset, size, version}.z_planes().value_or(0), at);
-    if (outcome.succeeded()) outcome = refusal(SlideError::REMOTE_VALIDATION_FAILED,
+    if (outcome.succeeded()) outcome = ife_refusal(Iris::File::FileError::BAD_TILE_ENTRY,   // IFE's lift's code for it
         "global tile " + std::to_string(tile) + " (OFFSET " + std::to_string(entry.offset) + ", SIZE " +
         std::to_string(entry.size) + ") " + why + " in the bytes landed for [" + std::to_string(request.range.offset) +
         ", " + std::to_string(request.range.offset + request.range.size) + "); its window is asked for again");
@@ -429,6 +462,18 @@ void Phantom_t::refuse(const Iris::Result& refused)
 Iris::Result Phantom_t::refusal(SlideError code, const std::string& why) const
 {
     return codec_failure(code, "the remote slide " + _source + " was refused: " + why);
+}
+
+// RTM Phantom_01, Phantom_05
+Iris::Result Phantom_t::ife_refusal(Iris::File::FileError code, const std::string& why) const
+{
+    // A failure IFE's checks found keeps IFE's domain and code (D12), as a local slide's open returns it.
+    return Iris::Result::failure(Iris::Domain::IRIS_FILE_EXTENSION, code, "the remote slide " + _source + " was refused: " + why);
+}
+
+Iris::Result Phantom_t::check_refusal(const blocks::Status& status, const std::string& block) const
+{
+    return ife_refusal(file_error_of(status.code), block + " fails IFE's check: " + status_text(status));
 }
 
 void Phantom_t::want_again(std::uint32_t first, std::uint32_t end)
