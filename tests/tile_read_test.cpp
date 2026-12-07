@@ -25,43 +25,25 @@
 #include "IrisSlideTiles.hpp"
 #include "aom_support.hpp"
 #include "encoder_test_support.hpp"
+#include "tile_streams.hpp"
 
 using Catch::Matchers::ContainsSubstring;
 
 namespace {
 constexpr std::uint32_t HALF_LENGTH = 128;
 constexpr std::uint32_t IFE_DEFAULT_LENGTH = 256;   // IFE's TILE_LENGTH when a file stores none or 0
-constexpr std::uint16_t STACK = 3;
 constexpr std::uint32_t ODD_SHORT = 255, ODD_LONG = 257;
 constexpr std::uint8_t GREY = 128;
 constexpr int GREY_LOSS = 2;   // a flat grey through either codec
-using Stream = std::vector<std::uint8_t>;
+using tile_streams::Stream;
+using tile_streams::STACK;
+using tile_streams::LEVEL_STEP;
+using tile_streams::stack_av1;
 
-Stream grey_jpeg(std::uint32_t length)
-{
-    const std::vector<std::uint8_t> rgb(std::size_t{length} * length * IrisSlide::RGB_BYTES, GREY);
-    const std::unique_ptr<void, decltype(&tj3Destroy)> handle(tj3Init(TJINIT_COMPRESS), &tj3Destroy);
-    REQUIRE(handle);
-    REQUIRE(tj3Set(handle.get(), TJPARAM_QUALITY, IrisSlide::QUALITY_DEFAULT) == 0);
-    REQUIRE(tj3Set(handle.get(), TJPARAM_SUBSAMP, TJSAMP_444) == 0);
-    unsigned char* out = nullptr;
-    std::size_t size = 0;
-    REQUIRE(tj3Compress8(handle.get(), rgb.data(), int(length), 0, int(length), TJPF_RGB, &out, &size) == 0);
-    const std::unique_ptr<void, decltype(&tj3Free)> owned(out, &tj3Free);
-    return {out, out + size};
-}
+Stream grey_jpeg(std::uint32_t length) { return tile_streams::flat_jpeg(length, GREY); }
 Stream grey_av1(std::uint32_t length)
 {
     return aom_test::foreign_stream({"grey", length, AOM_IMG_FMT_I420, 0, AOM_CICP_MC_BT_601, AOM_CR_FULL_RANGE, ""});
-}
-/// Three planes, plane p flat at LEVEL_STEP * (p + 1).
-constexpr std::uint8_t LEVEL_STEP = 60;
-Stream stack_av1()
-{
-    std::vector<std::vector<std::uint8_t>> planes;
-    for (std::uint16_t p = 0; p < STACK; ++p) planes.emplace_back(IrisSlide::TILE_BYTES, std::uint8_t(LEVEL_STEP * (p + 1)));
-    const std::vector<std::span<const std::uint8_t>> spans(planes.begin(), planes.end());
-    return IrisSlide::encode_av1_tile(spans, IrisSlide::QUALITY_DEFAULT);
 }
 
 /// A slide of one layer, two tiles across: @p stream, then a NULL_TILE.

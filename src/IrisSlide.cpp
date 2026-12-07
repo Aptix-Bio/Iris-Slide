@@ -8,6 +8,7 @@
 #include <concepts>
 #include "IrisSlidePriv.hpp"
 #include "IrisSlideCipher.hpp"
+#include "IrisSlidePhantomPriv.hpp"
 
 namespace IrisSlide {
 Iris::Result is_iris_slide_file(const std::string &file_path) noexcept
@@ -237,9 +238,10 @@ Iris::Result get_slide_annotations(const Slide &slide, Annotations &annotations)
             e.what());
     }
 }
-Slide_t::Slide_t    (const Context& cxt, const Iris::File::Parser& parser) :
+Slide_t::Slide_t    (const Context& cxt, const Iris::File::Parser& parser, Phantom_t* phantom) :
 _context                                (cxt),
-_parser                                 (parser)
+_parser                                 (parser),
+_phantom                                (phantom)
 {
     // RTM Api_06: lift now, so a structurally damaged file is refused when it
     // is opened rather than on its first read.
@@ -273,14 +275,19 @@ const SlideCipher& Slide_t::cipher() const
 {
     return _cipher;
 }
+Phantom_t* Slide_t::phantom() const
+{
+    return _phantom;
+}
 // RTM Api_07
 TileGetInfo Slide_t::get_tile(const TileReadDesc& desc) const
 {
     // The tile's own checks, as read_tile makes them: the info of the default pixel layout and the
-    // shown plane, which every tile accepts, since nothing here is decoded (D30).
-    const TileReadInfo read = tile_read_info({.slide = desc.slide, .layer = desc.layer, .tile = desc.tile});
-    std::span<const Iris::BYTE> stream;   // in the parser's mapping, which this slide holds open
-    throw_if_failed(_parser.tile(desc.layer, desc.tile, stream));
+    // shown plane, which every tile accepts, since nothing here is decoded (D30). The desc carries no
+    // Slide, which tile_read_info does not read, so the read path copies no shared pointer.
+    const TileReadInfo read = tile_read_info({.layer = desc.layer, .tile = desc.tile});
+    // In the parser's mapping or the phantom's arena, which this slide holds open.
+    const std::span<const Iris::BYTE> stream = tile_stream(desc, read.global_index);
     return {
         .stream         = stream.empty() ? nullptr : Iris::Wrap_weak_buffer_fom_data(stream.data(), stream.size()),
         .length         = read.length,
@@ -289,7 +296,16 @@ TileGetInfo Slide_t::get_tile(const TileReadDesc& desc) const
         .z_planes       = read.z_planes,
         .scale          = read.scale,
         .global_index   = read.global_index,
+        .resident       = read.resident,
     };
+}
+// RTM Api_07, Phantom_06
+std::span<const Iris::BYTE> Slide_t::tile_stream(const TileReadDesc& desc, std::uint64_t global_index) const
+{
+    if (_phantom) return _phantom->tile(global_index).stream;
+    std::span<const Iris::BYTE> bytes;
+    throw_if_failed(_parser.tile(desc.layer, desc.tile, bytes));
+    return bytes;
 }
 // RTM Api_04, Decode_08
 TileReadInfo Slide_t::tile_read_info(const TileReadDesc& desc) const
@@ -300,6 +316,17 @@ TileReadInfo Slide_t::tile_read_info(const TileReadDesc& desc) const
          std::to_string(TILE_LENGTH_MAX) + " is read");
     uint16_t planes = 0;   // refuses a layer or tile the slide does not have, as IFE's own failure
     throw_if_failed(_parser.tile_planes(desc.layer, desc.tile, planes));
+    uint64_t global_index = desc.tile;   // IFE's global tile indexing: the tiles of every layer before this one
+    for (uint32_t layer = 0; layer < desc.layer; ++layer)
+        global_index += uint64_t(table.extent.layers[layer].xTiles) * table.extent.layers[layer].yTiles;
+    // RTM Phantom_06: a phantom's tile is its own, landed or not; one not landed has nothing to read
+    // yet, as a tile not encoded has nothing, and is queued for fetching.
+    bool resident = true;
+    if (_phantom) {
+        const PhantomTile held = _phantom->tile(global_index);
+        planes   = held.planes;
+        resident = held.resident;
+    }
     const size_t channels = bytes_per_pixel(desc.format);
     if (!channels) throw std::runtime_error
         ("pixel format " + std::to_string(int(desc.format)) + " is not 8-bit RGB, BGR, RGBA or BGRA");
@@ -311,9 +338,6 @@ TileReadInfo Slide_t::tile_read_info(const TileReadDesc& desc) const
     if (planes > 1 && table.encoding != TILE_ENCODING_AV1) throw std::runtime_error
         ("the tile's frame records " + std::to_string(planes) + " focal planes, which tile encoding " +
          std::to_string(int(table.encoding)) + " does not carry: one stream is one plane");
-    uint64_t global_index = desc.tile;   // IFE's global tile indexing: the tiles of every layer before this one
-    for (uint32_t layer = 0; layer < desc.layer; ++layer)
-        global_index += uint64_t(table.extent.layers[layer].xTiles) * table.extent.layers[layer].yTiles;
     return {
         .length         = table.tileLength,
         .bytes          = planes ? size_t(table.tileLength) * table.tileLength * channels : 0,
@@ -323,6 +347,7 @@ TileReadInfo Slide_t::tile_read_info(const TileReadDesc& desc) const
         .z_planes       = planes,
         .scale          = table.extent.layers[desc.layer].scale,
         .global_index   = global_index,
+        .resident       = resident,
     };
 }
 void Slide_t::read_tile(const TileReadDesc& desc, const TileReadInfo& info, Buffer& pixels) const
@@ -334,8 +359,7 @@ void Slide_t::read_tile(const TileReadDesc& desc, const TileReadInfo& info, Buff
     if (!pixels) pixels = Iris::Create_strong_buffer(info.bytes);
     if (!pixels || !pixels->data()) throw std::runtime_error
         ("the " + std::to_string(info.bytes) + " bytes the tile decodes to could not be allocated");
-    std::span<const Iris::BYTE> stream;
-    throw_if_failed(_parser.tile(desc.layer, desc.tile, stream));
+    const std::span<const Iris::BYTE> stream = tile_stream(desc, info.global_index);
     const Buffer decoded = _context->decompress_tile({
         .compressed             = Iris::Wrap_weak_buffer_fom_data (stream.data(), stream.size()),
         .optionalDestination    = pixels,
@@ -350,6 +374,9 @@ Buffer Slide_t::read_slide_tile(const SlideTileReadInfo &info) const
 {
     const TileReadDesc desc {.slide = info.slide, .layer = info.layerIndex, .tile = info.tileIndex, .format = info.desiredFormat};
     const TileReadInfo read = tile_read_info(desc);
+    if (!read.resident) throw std::runtime_error
+        ("layer " + std::to_string(info.layerIndex) + ", tile " + std::to_string(info.tileIndex) +
+         " is not resident in the slide's phantom yet: it is queued for fetching");
     if (!read.z_planes) throw std::runtime_error
         ("no tile at layer " + std::to_string(info.layerIndex) +
          ", tile " + std::to_string(info.tileIndex) + " (NULL_TILE)");

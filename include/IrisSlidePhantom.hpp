@@ -1,0 +1,206 @@
+/**
+ * @file IrisSlidePhantom.hpp
+ * @brief A slide in an object store or on a network share, read through its phantom (ARCHITECTURE
+ * D13): a local stand-in for the whole file that asks the caller's transport for the byte ranges it
+ * needs and does no I/O of its own.
+ *
+ * RTM Phantom_01, Phantom_03, Phantom_04, Phantom_05, Phantom_06
+ *
+ * The transport contract follows an asynchronous I/O library's completion handlers (Boost.Asio's,
+ * for one): `fetch_missing` hands the caller's `fetch` a FetchRequest naming a range of the remote
+ * file and the region of the phantom's arena the bytes go to, with a FetchCompletion that the
+ * transport calls once, from any thread, when the bytes are there or the request failed. The
+ * phantom asks for every range itself, in order: the file header and IFE's file summary after it
+ * first, then the span of blocks the summary names, then windows of tiles that reads found missing.
+ * Every request is the same type, so one transport and one loop serve them all:
+ *
+ * @code
+ *   IrisSlide::Phantom phantom;
+ *   IrisSlide::create_phantom({.source = url, .file_size = size}, phantom);   // nothing read yet
+ *   bool requested = true;
+ *   while (requested)   // a fetch thread; it waits on its own signal when nothing is requested
+ *       IrisSlide::fetch_missing(phantom, [](IrisSlide::FetchRequest&& request) noexcept {
+ *           http_get_range(request.source, request.range, request.destination, std::move(request.complete));
+ *       }, requested);
+ *   IrisSlide::Slide slide;
+ *   IrisSlide::get_phantom_slide(phantom, slide);   // the Slide, once the structure has landed
+ * @endcode
+ *
+ * A read of a tile the phantom does not hold yet is a success that says so (TileReadInfo::resident
+ * and TileGetInfo::resident false) and queues the tile once; the caller's fetch loop then requests
+ * the window holding it. The Python binding drives a phantom itself behind open_remote_slide, whose
+ * reads wait for their tiles; this header is for a caller with a transport of its own. The full
+ * reference, with the states a tile passes through, is docs/remote_slides.md.
+ */
+#ifndef IrisSlidePhantom_hpp
+#define IrisSlidePhantom_hpp
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+
+#include "IrisFileTypes.hpp"
+#include "IrisSlideTypes.hpp"
+#include "IrisTypes.hpp"
+
+namespace IrisSlide {
+class Phantom_t;
+/// A remote slide's phantom: its arena, its tile table and the requests in flight. Made only by
+/// create_phantom; its Slide comes from get_phantom_slide once the slide's structure has landed.
+using Phantom = std::shared_ptr<Phantom_t>;
+
+// RTM Phantom_04
+/// The bytes one request for tiles may span: at least `least`, so a request is not spent on one
+/// small tile when free tiles lie beside it, and at most `most`, the connection's window. Both in
+/// bytes; `least` at most `most`.
+struct WindowBytes {
+    Iris::File::Size least = 0;
+    Iris::File::Size most  = 0;
+};
+/// The window PhantomDesc takes unless told otherwise, and the one the bindings open a remote slide
+/// with: at least 64 KiB and at most 256 KiB, which on D13's simulated slide took 7.4 requests per view
+/// against 20.2 at 64 KiB, and cut a pan's requests by more than half through the least.
+constexpr WindowBytes WINDOW_DEFAULT {.least = Iris::File::Size {64} << 10, .most = Iris::File::Size {256} << 10};
+
+/// A range of the remote file's bytes: `size` bytes from byte `offset`.
+struct ByteRange {
+    Iris::File::Offset offset = 0;
+    Iris::File::Size   size   = 0;
+    bool operator== (const ByteRange&) const = default;
+};
+
+// RTM Phantom_01
+/// What create_phantom needs: the remote file's length, from the store's listing or a HEAD request,
+/// and how the phantom may spend requests and memory.
+struct PhantomDesc {
+    Context          context   = nullptr;          ///< the codec context its Slide decodes with; null makes one
+    /// The remote file as the transport names it (a URL, an object key), handed back in every
+    /// FetchRequest, so one transport serves every phantom, and named in every refusal.
+    std::string      source;
+    Iris::File::Size file_size = 0;                ///< the remote file's length in bytes
+    WindowBytes      window    = WINDOW_DEFAULT;   ///< the bytes one request for tiles may span
+    /// The bytes kept for landed tiles; 0 keeps as many as the file holds. Every landed tile stays
+    /// until the phantom's last owner lets it go (D13), so a full arena refuses further requests.
+    Iris::File::Size capacity  = 0;
+};
+
+namespace detail {
+/// What a request was for: the phantom's own record, carried by its completion. A preamble, so the
+/// completion holds it by value; the caller reads none of it.
+struct Request {
+    enum class Kind : std::uint8_t { HEADER, STRUCTURE, TILES };
+    Kind               kind     = Kind::TILES;
+    ByteRange          range    {};   ///< the file bytes asked for
+    Iris::File::Offset at       = 0;  ///< where in the arena they land
+    std::uint64_t      identity = 0;  ///< a window's: its tiles' state words carry it while it is in flight
+    std::uint32_t      first    = 0;  ///< a window's tiles, by their place in file order: [first, end)
+    std::uint32_t      end      = 0;
+};
+} // namespace detail
+
+// RTM Phantom_05
+/// The completion handler of one FetchRequest, move-only. The transport calls it once, from any
+/// thread, after writing the request's range into its destination, with success, or with its own
+/// failure when the range could not be read. It lands the bytes: the header's completion finds the
+/// span of blocks to ask for next, the structure's opens the slide, and a window's checks each
+/// tile's frame and makes the tiles resident. A failed request is asked for again by a later
+/// fetch_missing. A completion destroyed without being called completes as failed, so its range is
+/// asked for again; a second call is refused. It holds the phantom, which lives while it does.
+class FetchCompletion {
+public:
+    FetchCompletion() noexcept = default;
+    FetchCompletion(FetchCompletion&& other) noexcept = default;
+    IRIS_EXPORT FetchCompletion& operator= (FetchCompletion&& other) noexcept;
+    FetchCompletion(const FetchCompletion&) = delete;
+    FetchCompletion& operator= (const FetchCompletion&) = delete;
+    IRIS_EXPORT ~FetchCompletion();
+
+    /// Lands the request: @p fetched is the transport's Result. Returns what landing found: success;
+    /// @p fetched itself when it failed; SlideError::REMOTE_NOT_IRIS_FILE or REMOTE_VALIDATION_FAILED
+    /// naming the block, field or tile and its value when the bytes are refused (the phantom then
+    /// refuses every later call with it, or for a window asks for its tiles again); IFE's own Result
+    /// when IFE refused the slide's structure (D12); REMOTE_FETCH_FAILED for a second call.
+    [[nodiscard]] IRIS_EXPORT Iris::Result operator() (const Iris::Result& fetched) noexcept;
+    /// Whether this completion still has a request to land.
+    explicit operator bool () const noexcept { return _phantom != nullptr; }
+
+private:
+    friend class Phantom_t;
+    FetchCompletion(Phantom phantom, const detail::Request& request) noexcept
+        : _phantom(std::move(phantom)), _request(request) {}
+    Phantom         _phantom;   ///< the phantom the request is for; empty once completed
+    detail::Request _request;   ///< which request, as the phantom issued it
+};
+
+/// One range the phantom asks the caller's transport for.
+struct FetchRequest {
+    std::string_view     source;        ///< PhantomDesc::source, valid while the request is
+    ByteRange            range;         ///< the remote file's bytes to read
+    std::span<std::byte> destination;   ///< exactly range.size bytes in the phantom's arena, to write them into
+    FetchCompletion      complete;      ///< called once when they are written, or the read failed
+};
+
+/// A transport: a callable taking a FetchRequest by value, that starts the read and returns. It may
+/// complete the request before it returns or later on another thread, and throws nothing.
+template <class F>
+concept FetchTransport = std::is_nothrow_invocable_v<F&, FetchRequest&&>;
+
+// RTM Phantom_01
+/// Makes @p phantom for a remote file of @p desc's size, into @p phantom: its arena reserved,
+/// nothing read; its first request, for the file header and IFE's file summary, waits for
+/// fetch_missing. A file shorter than a file header is SlideError::REMOTE_NOT_IRIS_FILE naming its
+/// size; a window whose least passes its most, a most of 0, or an arena larger than this build
+/// addresses is REMOTE_FETCH_FAILED naming the values. A failure leaves @p phantom unchanged.
+[[nodiscard]] IRIS_EXPORT Iris::Result create_phantom (const PhantomDesc& desc, Phantom& phantom) noexcept;
+
+// RTM Phantom_04
+/// Takes the phantom's next request and calls @p fetch with it, inline, before returning. The
+/// requests come in order: the header and summary; once they land, the span of blocks the summary
+/// names; once that lands, a window of tiles reads found missing, planned around the oldest wanted
+/// tile still unclaimed (D13). @p requested says whether @p fetch was called: false when nothing is
+/// wanted, or while the header's or the structure's request is in flight. A phantom whose header or
+/// structure was refused returns that refusal; an arena too full for the window is
+/// SlideError::REMOTE_FETCH_FAILED naming both sizes, and its tiles stay wanted. Safe on any thread.
+template <FetchTransport Fetch>
+[[nodiscard]] Iris::Result fetch_missing (const Phantom& phantom, Fetch&& fetch, bool& requested) noexcept;
+
+// RTM Phantom_06
+/// The phantom's Slide, into @p slide, once the slide's structure has landed; an empty @p slide
+/// before then, and a success. The Slide reads as a local one does (get_slide_info, read_tile,
+/// get_tile, get_cipher), its tiles from the phantom: a tile not yet landed reads as not resident
+/// and is queued for fetch_missing. It holds the phantom. A phantom whose header or structure was
+/// refused returns that refusal. Safe on any thread.
+[[nodiscard]] IRIS_EXPORT Iris::Result get_phantom_slide (const Phantom& phantom, Slide& slide) noexcept;
+
+// RTM Phantom_06
+/// The phantom behind @p slide, into @p phantom, so a caller holding only the Slide (a binding that
+/// opened it from a URL, say) can fetch what its reads found missing; an empty @p phantom for a slide
+/// opened from a local file, and a success. It shares the slide's ownership. No slide is
+/// SlideError::REMOTE_FETCH_FAILED. Safe on any thread.
+[[nodiscard]] IRIS_EXPORT Iris::Result get_slide_phantom (const Slide& slide, Phantom& phantom) noexcept;
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ //
+// MARK: - Implementation
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ //
+
+namespace detail {
+/// fetch_missing's half that the library builds: the phantom's next request into @p request, its
+/// completion empty when there is none.
+[[nodiscard]] IRIS_EXPORT Iris::Result next_fetch (const Phantom& phantom, FetchRequest& request) noexcept;
+} // namespace detail
+
+template <FetchTransport Fetch>
+Iris::Result fetch_missing(const Phantom& phantom, Fetch&& fetch, bool& requested) noexcept
+{
+    FetchRequest request;
+    const Iris::Result taken = detail::next_fetch(phantom, request);
+    requested = taken.succeeded() && static_cast<bool>(request.complete);
+    if (requested) fetch(std::move(request));
+    return taken;
+}
+} // namespace IrisSlide
+#endif /* IrisSlidePhantom_hpp */

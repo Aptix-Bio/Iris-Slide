@@ -16,6 +16,7 @@
 #include <type_traits>
 
 #include "IrisSlideByteOrderIndex.hpp"
+#include "IrisSlidePhantom.hpp"   // WindowBytes
 
 namespace IrisSlide {
 /// What the planner needs to know of a tile: whether a view wants it, and whether a fetch in flight
@@ -32,14 +33,6 @@ enum class TileState : std::uint8_t {
 template <class F>
 concept TileStateOf = std::is_nothrow_invocable_v<const F&, Iris::TileIndex> &&
                       std::same_as<std::invoke_result_t<const F&, Iris::TileIndex>, TileState>;
-
-/// The bytes one range request may span: at least `least`, so a request is not spent on one small tile
-/// when free tiles lie beside it, and at most `most`, the connection's window. Both in bytes; `least`
-/// at most `most`.
-struct WindowBytes {
-    Iris::File::Size least = 0;
-    Iris::File::Size most  = 0;
-};
 
 // RTM Phantom_04
 /// Plans the fetch for the tile at @p popped, which the caller has taken from the pending queue.

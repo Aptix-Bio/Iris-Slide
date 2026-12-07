@@ -185,6 +185,7 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideCipher.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideCipherAppend.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideByteOrderIndex.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlidePhantom.cpp
 )
 # The Highway kernels and the reduction are optimised in every build type: at -O0 each vector
 # intrinsic is an out-of-line call, which makes a debug encode tens of times slower without making
@@ -267,10 +268,10 @@ add_library(
     ${IrisSlideSources}
 )
 iris_slide_compile_settings(IrisSlideLib)
-# RTM Api_04, Api_09: Iris-Slide's own public headers, installed beside Iris-Headers'.
+# RTM Api_04, Api_09, Phantom_01: Iris-Slide's own public headers, installed beside Iris-Headers'.
 target_sources(IrisSlideLib PUBLIC FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/include
                FILES ${PROJECT_SOURCE_DIR}/include/IrisSlideTiles.hpp ${PROJECT_SOURCE_DIR}/include/IrisSlideEncoderCipher.hpp
-                     ${PROJECT_SOURCE_DIR}/include/IrisSlideCipherAppend.hpp)
+                     ${PROJECT_SOURCE_DIR}/include/IrisSlideCipherAppend.hpp ${PROJECT_SOURCE_DIR}/include/IrisSlidePhantom.hpp)
 set_target_properties(
     IrisSlideLib 
     PROPERTIES CXX_VISIBILITY_PRESET hidden

@@ -23,7 +23,7 @@ if (IRIS_BUILD_ENCODER)
                    retile_test.cpp reduce_test.cpp encoder_rewrite_test.cpp
                    dicom_frames_test.cpp dicom_source_test.cpp av1_tiles_test.cpp av1_decode_test.cpp tile_read_test.cpp memory_pressure_test.cpp
                    decode_goldens_test.cpp encoder_cipher_test.cpp fidelity_test.cpp
-                   model_test.cpp codebook_test.cpp)
+                   model_test.cpp codebook_test.cpp phantom_test.cpp)
     set(test_dependencies ${IrisSlideEncoderDependencies})
 endif()
 iris_slide_compile_settings(IrisSlideTests)
