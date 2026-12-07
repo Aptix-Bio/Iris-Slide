@@ -778,7 +778,7 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
 
     // RTM Phantom_01, Phantom_04, Phantom_06
     m.def("open_remote_slide",  &_open_remote_slide,
-          "Open the slide at an HTTP or HTTPS URL that serves byte ranges (an object store's, say; another scheme raises ValueError), read through a phantom this call makes: its header and the blocks the header names are fetched now, two range requests, and each tile the first time it is read, in windows of window_least to window_most bytes, keeping at most capacity bytes of tiles (0: as many as the file holds). The Slide reads as a local one; its reads wait for their tiles. Raises RuntimeError naming the URL when the host does not serve ranges or the file is refused",
+          "Open the slide at an HTTP or HTTPS URL that serves byte ranges (an object store's, say; another scheme raises ValueError), read through a phantom this call makes: its header and the blocks the header names are fetched now, two range requests (three for a slide written without IFE's file summary), and each tile the first time it is read, in windows of window_least to window_most bytes, keeping at most capacity bytes of tiles (0: as many as the file holds). The Slide reads as a local one; its reads wait for their tiles. Raises RuntimeError naming the URL when the host does not serve ranges or the file is refused",
           py::arg("url"),
           py::arg("codec_context")  = IrisSlide::Context(),
           py::arg("window_least")   = WINDOW_DEFAULT.least,

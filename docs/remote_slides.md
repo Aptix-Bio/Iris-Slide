@@ -9,7 +9,7 @@ and its reasons; the public calls are in [`include/IrisSlidePhantom.hpp`](../inc
 
 - [Opening a remote slide](#opening-a-remote-slide)
 - [The transport's contract](#the-transports-contract)
-- [Opening: two requests](#opening-two-requests)
+- [Opening: two requests, or three](#opening-two-requests-or-three)
 - [A miss, the queue and one window](#a-miss-the-queue-and-one-window)
 - [One arena, two layers](#one-arena-two-layers)
 - [A tile's states](#a-tiles-states)
@@ -75,14 +75,16 @@ IrisSlide::get_phantom_slide(phantom, slide);   // the Slide, once the structure
 requests come in order, and every one is the same type:
 
 1. the file header and IFE's file summary after it, `FILE_HEADER` and `FILE_SUMMARY` sizes from byte 0;
-2. once they land, the span of blocks the summary names, from the first of them to the file's end;
+2. once they land, the span of blocks the summary names, from the first of them to the file's end; for a slide
+   written without the summary, the span from the first of the two blocks the header names (the tile table and the
+   metadata), then the blocks the tile table names below it (the tile offsets, the layer extents and the cipher);
 3. once that lands, windows of tiles that reads found missing.
 
 One window is one request: object stores do not serve several ranges in one request
 ([Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html),
 [Google Cloud Storage](https://docs.cloud.google.com/storage/docs/xml-api/reference-headers)).
 
-## Opening: two requests
+## Opening: two requests, or three
 
 ```mermaid
 sequenceDiagram
@@ -110,7 +112,11 @@ sequenceDiagram
     P-->>C: the Slide
 ```
 
-Only one opening request is in flight at a time: a `fetch_missing` called meanwhile asks for nothing. The span of
+Only one opening request is in flight at a time: a `fetch_missing` called meanwhile asks for nothing. A slide written
+without IFE's file summary (every slide encoded before it) opens the same way in one more request: the header names
+only the tile table and the metadata, so the second request runs from the first of them to the end, and the tile
+table found there names the tile offsets, layer extents and cipher just below it, which the third request fetches.
+The hosted 50 MB test slide written so opened in 1.2 s over HTTP: 152 bytes, then 145 KB, then 1.2 MB. The span of
 blocks runs from the first block the summary names to the file's end, so it also holds the blocks those reach that
 the summary does not list: attributes, associated images, annotations and the clinical stream, all of which the
 encoder writes after the tiles (ARCHITECTURE §3 row 20).
@@ -163,13 +169,13 @@ it is free:
 | Arena range | Holds | Written by |
 |---|---|---|
 | `[0, file size)` | the cached remote: the header and summary at 0 and the structure at its own offset, as the file holds them; the tile entries set to `NULL_TILE` | the opening requests, then the structure's completion |
-| the Builder's first claim | the phantom's tile table: one 64-bit state word per tile, in a claim of the most a file of its size can need, so the windows' room is exactly the capacity | the structure's completion |
-| each later claim | one landed window, its tiles' streams back to back | the transport, then the window's completion |
+| just past the cache | the phantom's tile table: one 64-bit state word per tile, in room for the most a file of its size can need, only the pages it uses committed | the structure's completion |
+| each of the Builder's claims, past the table's room | one landed window, its tiles' streams back to back; the room for them is exactly the capacity | the transport, then the window's completion |
 
 ```mermaid
 flowchart LR
     subgraph arena["the phantom's arena (one Iris::Memory)"]
-        H["header and summary<br/>at 0"] --- G["(never written: the file's tiles)"] --- B["structure blocks<br/>at their own offsets"] --- TT["tile table<br/>first claim"] --- W1["window"] --- W2["window"] --- MORE["..."]
+        H["header and summary<br/>at 0"] --- G["(never written: the file's tiles)"] --- B["structure blocks<br/>at their own offsets"] --- TT["tile table<br/>past the cache"] --- W1["window"] --- W2["window"] --- MORE["..."]
     end
     P["IFE's Parser<br/>(borrows [0, file size))"] --> H
     P --> B
@@ -278,7 +284,7 @@ fetch.
 | an arena past what the build addresses | `create_phantom` | `REMOTE_FETCH_FAILED`, naming the sizes |
 | bytes that are not an Iris file header | the header's completion | IFE's own Result, the source named |
 | a header whose `FILE_SIZE` is not the store's length | the header's completion | `REMOTE_VALIDATION_FAILED`, naming both |
-| a slide with no file summary, or one past the first request | the header's completion | `REMOTE_VALIDATION_FAILED` |
+| a file summary past the first request | the header's completion | `REMOTE_VALIDATION_FAILED` |
 | a summary, tile table or tile offsets array IFE's checks refuse | the completions | `REMOTE_VALIDATION_FAILED`, naming IFE's check |
 | a tile entry inside the header or past the file | the structure's completion | `REMOTE_VALIDATION_FAILED`, naming the tile, its offset and size |
 | a structure IFE's lift refuses | the structure's completion | IFE's own Result (D12) |

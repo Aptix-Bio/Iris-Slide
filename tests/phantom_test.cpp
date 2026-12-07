@@ -56,8 +56,11 @@ constexpr std::uint8_t LEVEL_FIRST = 20, LEVEL_STEP = 10;  // tile g flat at LEV
 constexpr std::array<Grid, 1> STACK_LAYERS {{{2, 2}}};
 constexpr std::uint32_t STACK_TILES = 2 * 2;
 constexpr std::uint32_t SEED = 20261207;
-/// The opening's requests: the header and summary, then the span of blocks the summary names.
+/// The opening's requests: the header and summary, then the span of blocks the summary names; and, for
+/// a slide written without the summary, the header, the span from the tile table, then the blocks the
+/// tile table names below it.
 constexpr std::size_t OPENING_REQUESTS = 2;
+constexpr std::size_t OPENING_REQUESTS_WITHOUT_SUMMARY = 3;
 /// A few JPEG tiles a request, so every tile wanted takes fewer requests than tiles.
 constexpr IrisSlide::WindowBytes WINDOW {.least = 0, .most = 4096};
 /// Long enough for a fetch thread to land every tile of a stub slide many times over.
@@ -203,12 +206,14 @@ struct Opened {
     IrisSlide::Phantom phantom;
     IrisSlide::Slide   slide;
 };
-/// A phantom of @p remote, opened by its first two requests, each recorded in @p asked.
+/// A phantom of @p remote, opened by its opening requests, each recorded in @p asked.
 Opened open_phantom(const Remote& remote, std::vector<ByteRange>& asked)
 {
     Opened opened;
     REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .window = WINDOW}, opened.phantom).succeeded());
-    for (std::size_t request = 0; request < OPENING_REQUESTS; ++request) {
+    REQUIRE(IrisSlide::get_phantom_slide(opened.phantom, opened.slide).succeeded());
+    while (!opened.slide) {
+        REQUIRE(asked.size() < OPENING_REQUESTS_WITHOUT_SUMMARY);   // a phantom that asks forever fails here
         Iris::Result landed = Iris::Result::success();
         bool requested = false;
         const Iris::Result taken = IrisSlide::fetch_missing(
@@ -224,11 +229,10 @@ Opened open_phantom(const Remote& remote, std::vector<ByteRange>& asked)
         REQUIRE(requested);
         INFO(landed.message);
         REQUIRE(landed.succeeded());
+        const Iris::Result got = IrisSlide::get_phantom_slide(opened.phantom, opened.slide);
+        INFO(got.message);
+        REQUIRE(got.succeeded());
     }
-    const Iris::Result got = IrisSlide::get_phantom_slide(opened.phantom, opened.slide);
-    INFO(got.message);
-    REQUIRE(got.succeeded());
-    REQUIRE(opened.slide);
     return opened;
 }
 Opened open_phantom(const Remote& remote)
@@ -335,24 +339,40 @@ TEST_CASE("A remote file shorter than a file header, and a window whose least pa
     CHECK_FALSE(phantom);
 }
 
-TEST_CASE("A slide without IFE's file summary is refused once its header lands, and stays refused", "[Phantom_01]")
+TEST_CASE("A slide without IFE's file summary opens in one more request, and reads as the local slide's", "[Phantom_01]")
 {
     const encoder_test::ScratchFolder folder("phantom");
-    const Remote remote = remote_of(write_jpeg_slide(folder.path, false));
-    IrisSlide::Phantom phantom;
-    REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .window = WINDOW}, phantom).succeeded());
-    FetchRequest header = hold_next(phantom);
-    write_range(remote, header);
-    const Iris::Result landed = header.complete(Iris::Result::success());
-    CHECK(landed.failed());
-    CHECK(landed.code == static_cast<std::uint32_t>(IrisSlide::SlideError::REMOTE_VALIDATION_FAILED));
-    CHECK_THAT(landed.message, ContainsSubstring("no file summary"));
-    IrisSlide::Slide slide;
-    CHECK(IrisSlide::get_phantom_slide(phantom, slide).message == landed.message);
-    bool requested = true;
-    const Iris::Result again = IrisSlide::fetch_missing(phantom, [](FetchRequest&&) noexcept {}, requested);
-    CHECK(again.message == landed.message);
-    CHECK_FALSE(requested);
+    const std::filesystem::path path = write_jpeg_slide(folder.path, false);
+    const Remote remote = remote_of(path);
+    std::vector<ByteRange> asked;
+    const Opened opened = open_phantom(remote, asked);
+    // The header names the tile table and the metadata, the span from the lower of them runs to the end,
+    // and the tile table names the tile offsets and layer extents just below it (the Builder's order above).
+    const auto* base = reinterpret_cast<const Iris::File::BYTE*>(remote.data());
+    const auto header = Iris::File::versioned_root(base, remote.size());
+    const Iris::File::Offset table = header.tile_table_offset().__offset;
+    const Iris::File::Offset offsets = header.tile_table_offset().tile_offsets_offset().__offset;
+    REQUIRE(asked.size() == OPENING_REQUESTS_WITHOUT_SUMMARY);
+    CHECK(asked[0] == ByteRange {.offset = 0, .size = HEADER_AND_SUMMARY});
+    CHECK(asked[1] == ByteRange {.offset = table, .size = remote.size() - table});
+    CHECK(asked[2] == ByteRange {.offset = offsets, .size = table - offsets});
+
+    const IrisSlide::Slide local = open_local(path);
+    for (Iris::TileIndex global = 0; global < JPEG_TILES; ++global) {
+        const auto [layer, tile] = place_of(JPEG_LAYERS, global);
+        IrisSlide::TileReadInfo info;
+        REQUIRE(IrisSlide::get_tile_read_info({.slide = opened.slide, .layer = layer, .tile = tile}, info).succeeded());
+    }
+    CHECK(drain(opened.phantom, remote) < JPEG_TILES - 1);
+    for (Iris::TileIndex global = 0; global < JPEG_TILES; ++global) {
+        const auto [layer, tile] = place_of(JPEG_LAYERS, global);
+        IrisSlide::TileReadInfo got, expected;
+        Iris::Buffer pixels, local_pixels;
+        REQUIRE(IrisSlide::read_tile({.slide = opened.slide, .layer = layer, .tile = tile}, pixels, got).succeeded());
+        REQUIRE(IrisSlide::read_tile({.slide = local, .layer = layer, .tile = tile}, local_pixels, expected).succeeded());
+        CHECK(got == expected);
+        CHECK(same_bytes(pixels, local_pixels));
+    }
 }
 
 TEST_CASE("A file header whose FILE_SIZE disagrees with the store's length is refused naming both", "[Phantom_01]")

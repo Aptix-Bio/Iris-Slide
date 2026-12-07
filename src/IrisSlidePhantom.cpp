@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <initializer_list>
 #include <bit>
 #include <climits>
 #include <limits>
@@ -72,8 +73,8 @@ constexpr Iris::File::Size TILE_ENTRY_OFFSET = blocks::TILE_OFFSETS::TILE_OFFSET
 static_assert(blocks::TILE_OFFSETS::TILE_OFFSET::size::OFFSET * CHAR_BIT == std::bit_width(Iris::File::U40_MAX),
               "store_u40 writes exactly the OFFSET field IFE generates");
 
-/// Where IFE's Builder starts claiming: the cached file's end, rounded up so the tile table, the first
-/// claim, is aligned for std::atomic_ref.
+/// Where the phantom's tile table lies: the cached file's end, rounded up so the table is aligned for
+/// std::atomic_ref. IFE's Builder claims the windows past the table's bound.
 constexpr Iris::File::Offset claims_from(Iris::File::Size file_size) noexcept
 {
     constexpr Iris::File::Size ALIGN = std::atomic_ref<std::uint64_t>::required_alignment;
@@ -105,6 +106,15 @@ std::string status_text(const blocks::Status& status)
            std::to_string(static_cast<int>(status.code)) + ")";
 }
 
+/// The lowest of @p named that is not NULL_OFFSET, or @p above when none lies below it.
+Iris::File::Offset lowest_named(std::initializer_list<Iris::File::Offset> named, Iris::File::Offset above) noexcept
+{
+    Iris::File::Offset lowest = above;
+    for (const Iris::File::Offset at : named)
+        if (at != NULL_OFFSET) lowest = std::min(lowest, at);
+    return lowest;
+}
+
 // RTM Phantom_01
 /// Why @p entry cannot be read through, or nullptr: it starts inside the file header or runs past the
 /// file, as IFE's lift checks each entry. The phantom's own check, since the lift reads the cached
@@ -125,7 +135,7 @@ _source     (desc.source),
 _file_size  (desc.file_size),
 _window     (desc.window),
 _arena      (reserve_arena(arena_bytes)),
-_builder    (Iris::File::Builder::create({.memory = &_arena, .head = claims_from(desc.file_size)}))
+_builder    (Iris::File::Builder::create({.memory = &_arena, .head = claims_from(desc.file_size) + table_bound(desc.file_size)}))
 {
     // The whole cache committed now, so every byte of it reads, as zeros where nothing was fetched:
     // a Windows anonymous arena faults on a page never committed (IrisMemory.hpp), and a hostile
@@ -270,29 +280,44 @@ void Phantom_t::land_header()
     if (header.file_size() != _file_size) throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED,
         "its header records FILE_SIZE " + std::to_string(header.file_size()) + " bytes, and the store holds " +
         std::to_string(_file_size)));
+    // The span of blocks runs from the first block the summary names, or, for a slide written without
+    // the summary, the first of the two the header names, to the file's end; land_structure asks for
+    // any block named below it.
     const auto summary = header.summary_offset();
-    if (summary.__offset == NULL_OFFSET) throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED,
-        "the slide carries no file summary (FILE_HEADER.SUMMARY_OFFSET is NULL_OFFSET), which a phantom opens from"));
+    const Iris::File::Offset named = summary.__offset == NULL_OFFSET ? first_in_header(header) : first_in_summary(summary, opening);
+    const Iris::File::Offset first = std::max(named, opening);
+    if (first == _file_size) throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED,
+        "it names no block past the first " + std::to_string(opening) + " bytes"));
+    _structure = {.offset = first, .size = _file_size - first};
+    _cached_from = first;
+    _stage.store(Stage::STRUCTURE_WANTED, std::memory_order_release);
+}
+
+// RTM Phantom_01
+Iris::File::Offset Phantom_t::first_in_summary(const blocks::FILE_SUMMARY& summary, Iris::File::Size opening) const
+{
     if (summary.__offset > opening || opening - summary.__offset < summary.extent())
         throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED,
             "its file summary, " + std::to_string(summary.extent()) + " bytes at offset " + std::to_string(summary.__offset) +
             ", lies past the first " + std::to_string(opening) + " bytes, where IFE places it"));
     const blocks::Status status = summary.validate();
     if (!status) throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED, "its file summary fails IFE's check: " + status_text(status)));
-    // The span of blocks: from the first block the summary names to the file's end, so it holds the
-    // blocks they reach that the summary does not list (attributes, images, annotations, the clinical
-    // stream), every one of which the encoder writes after the tiles (ARCHITECTURE §3 row 20).
-    const std::array<Iris::File::Offset, 6> named {
-        summary.tile_table_offset().__offset, summary.layer_extents_offset().__offset, summary.tile_offsets_offset().__offset,
-        summary.metadata_offset().__offset,   summary.icc_profile_offset().__offset,   summary.cipher_run_offset().__offset};
-    Iris::File::Offset first = _file_size;
-    for (const Iris::File::Offset at : named)
-        if (at != NULL_OFFSET) first = std::min(first, at);
-    first = std::max(first, opening);
-    if (first == _file_size) throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED,
-        "its file summary names no block past the first " + std::to_string(opening) + " bytes"));
-    _structure = {.offset = first, .size = _file_size - first};
-    _stage.store(Stage::STRUCTURE_WANTED, std::memory_order_release);
+    // The blocks the summary names, and those they reach that it does not list (attributes, images,
+    // annotations, the clinical stream), every one of which the encoder writes after the tiles
+    // (ARCHITECTURE §3 row 20).
+    return lowest_named({summary.tile_table_offset().__offset, summary.layer_extents_offset().__offset,
+                         summary.tile_offsets_offset().__offset, summary.metadata_offset().__offset,
+                         summary.icc_profile_offset().__offset, summary.cipher_run_offset().__offset}, _file_size);
+}
+
+// RTM Phantom_01
+Iris::File::Offset Phantom_t::first_in_header(const blocks::FILE_HEADER& header) const
+{
+    // A slide written without IFE's file summary: the header names the tile table and the metadata, and
+    // the tile table names the tile offsets, layer extents and cipher below it, one request later.
+    const blocks::Status status = header.validate();
+    if (!status) throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED, "its file header fails IFE's check: " + status_text(status)));
+    return lowest_named({header.tile_table_offset().__offset, header.metadata_offset().__offset}, _file_size);
 }
 
 // RTM Phantom_01, Phantom_03
@@ -304,6 +329,22 @@ void Phantom_t::land_structure()
     const auto table = header.tile_table_offset();
     blocks::Status status = table.validate();
     if (!status) throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED, "its tile table fails IFE's check: " + status_text(status)));
+    const auto metadata = header.metadata_offset();
+    status = metadata.validate();
+    if (!status) throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED, "its metadata fails IFE's check: " + status_text(status)));
+    // A block the tile table or the metadata names below the span cached so far is asked for first, from
+    // the lowest of them up to the span: one more request for a slide written without IFE's file summary,
+    // whose tile offsets, layer extents and cipher only the tile table above them names.
+    const Iris::File::Offset below = std::max(std::min(HEADER_AND_SUMMARY, _file_size), lowest_named({
+        table.tile_offsets_offset().__offset, table.layer_extents_offset().__offset, table.cipher_offset().__offset,
+        metadata.attributes_offset().__offset, metadata.images_offset().__offset, metadata.icc_color_offset().__offset,
+        metadata.annotations_offset().__offset, metadata.clinical_offset().__offset}, _cached_from));
+    if (below < _cached_from) {
+        _structure = {.offset = below, .size = _cached_from - below};
+        _cached_from = below;
+        _stage.store(Stage::STRUCTURE_WANTED, std::memory_order_release);
+        return;
+    }
     const auto offsets = table.tile_offsets_offset();
     status = offsets.validate();
     if (!status) throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED, "its tile offsets fail IFE's check: " + status_text(status)));
@@ -320,13 +361,15 @@ void Phantom_t::land_structure()
             std::to_string(remote[tile].size) + ") " + why + " of " + std::to_string(_file_size) + " bytes"));
         Iris::File::store_u40(base + entry.__offset + TILE_ENTRY_OFFSET, NULL_TILE);
     }
-    // The phantom's own tile table, the Builder's first claim past the cache: fresh pages, every tile FREE.
-    // It claims the whole bound create_phantom reserved for it, so the windows' room is exactly the
-    // capacity; the bound's pages past the table are never touched.
-    if (Iris::File::Size {count} * sizeof(std::uint64_t) > table_bound(_file_size)) throw std::logic_error
+    // The phantom's own tile table, at its fixed place past the cache, before the Builder's head: fresh
+    // pages, every tile FREE. Only the pages it uses are committed, and the windows' room past its bound
+    // is exactly the capacity.
+    const Iris::File::Size table_bytes = Iris::File::Size {count} * sizeof(std::uint64_t);
+    if (table_bytes > table_bound(_file_size)) throw std::logic_error
         ("the tile offsets array holds " + std::to_string(count) + " entries, past the table bound of a " +
          std::to_string(_file_size) + "-byte file");
-    const Iris::File::Offset table_at = _builder->claim(table_bound(_file_size));
+    const Iris::File::Offset table_at = claims_from(_file_size);
+    _arena.commit(table_at, table_bytes);
     const std::span<std::uint64_t> states(reinterpret_cast<std::uint64_t*>(base + table_at), count);
     // The Parser borrows the arena's first file-size bytes; the Slide lifts them now, refusing with
     // IFE's Result a structure IFE refuses (D12).

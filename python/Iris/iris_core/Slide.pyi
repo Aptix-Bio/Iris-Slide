@@ -896,7 +896,7 @@ def get_slide_phantom(slide: Slide) -> Phantom | None:
     """
 def open_remote_slide(url: str, codec_context: Context = None, window_least: typing.SupportsInt | typing.SupportsIndex = 65536, window_most: typing.SupportsInt | typing.SupportsIndex = 262144, capacity: typing.SupportsInt | typing.SupportsIndex = 0) -> Slide:
     """
-    Open the slide at an HTTP or HTTPS URL that serves byte ranges (an object store's, say; another scheme raises ValueError), read through a phantom this call makes: its header and the blocks the header names are fetched now, two range requests, and each tile the first time it is read, in windows of window_least to window_most bytes, keeping at most capacity bytes of tiles (0: as many as the file holds). The Slide reads as a local one; its reads wait for their tiles. Raises RuntimeError naming the URL when the host does not serve ranges or the file is refused
+    Open the slide at an HTTP or HTTPS URL that serves byte ranges (an object store's, say; another scheme raises ValueError), read through a phantom this call makes: its header and the blocks the header names are fetched now, two range requests (three for a slide written without IFE's file summary), and each tile the first time it is read, in windows of window_least to window_most bytes, keeping at most capacity bytes of tiles (0: as many as the file holds). The Slide reads as a local one; its reads wait for their tiles. Raises RuntimeError naming the URL when the host does not serve ranges or the file is refused
     """
 def open_slide(file_path: str, codec_context: Context = None, write_access: bool = False) -> Slide:
     """

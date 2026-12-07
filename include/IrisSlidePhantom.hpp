@@ -11,7 +11,8 @@
  * file and the region of the phantom's arena the bytes go to, with a FetchCompletion that the
  * transport calls once, from any thread, when the bytes are there or the request failed. The
  * phantom asks for every range itself, in order: the file header and IFE's file summary after it
- * first, then the span of blocks the summary names, then windows of tiles that reads found missing.
+ * first, then the span of blocks the summary names (for a slide written without the summary, the span from
+ * the tile table and then the blocks it names below it), then windows of tiles that reads found missing.
  * Every request is the same type, so one transport and one loop serve them all:
  *
  * @code

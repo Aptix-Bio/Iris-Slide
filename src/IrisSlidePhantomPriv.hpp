@@ -5,9 +5,9 @@
 //  The phantom behind IrisSlidePhantom.hpp (ARCHITECTURE D13, PhantomSlide_20): one arena holding
 //  both of its layers. The remote file's structure is cached at the file's own offsets, [0, file
 //  size), as the transport landed it, so IFE's Parser lifts it in place; its tile entries are set to
-//  NULL_TILE there, since the tiles' bytes land elsewhere. Past it, IFE's Builder claims, in order,
-//  the phantom's own tile table (one state word per tile) and then each window of tiles, sequentially,
-//  as fetches reserve them. The remote tile entries are kept as the reference upstream.
+//  NULL_TILE there, since the tiles' bytes land elsewhere. Past it lies the phantom's own tile table
+//  (one state word per tile), and past the table's bound IFE's Builder claims each window of tiles,
+//  sequentially, as fetches reserve them. The remote tile entries are kept as the reference upstream.
 //
 #ifndef IrisSlidePhantomPriv_hpp
 #define IrisSlidePhantomPriv_hpp
@@ -76,6 +76,8 @@ private:
     void request_window(const Phantom& self, FetchRequest& request);
     void land_opening(const Iris::Result& fetched, Stage retry, void (Phantom_t::*land)());
     void land_header();
+    [[nodiscard]] Iris::File::Offset first_in_summary(const Iris::File::blocks::FILE_SUMMARY& summary, Iris::File::Size opening) const;
+    [[nodiscard]] Iris::File::Offset first_in_header(const Iris::File::blocks::FILE_HEADER& header) const;
     void land_structure();
     void land_window(const detail::Request& request, const Iris::Result& fetched);
     void refuse(const Iris::Result& refusal);
@@ -94,6 +96,7 @@ private:
     const Iris::File::Builder  _builder;    ///< claims past the cached structure: the tile table, then windows
     std::atomic<Stage>         _stage {Stage::HEADER_WANTED};
     ByteRange                  _structure;  ///< written before STRUCTURE_WANTED is published
+    Iris::File::Offset         _cached_from = 0;   ///< where the cached structure begins; the opening's completions alone write it
     Iris::Result               _refusal;    ///< written before REFUSED is published
     std::optional<Opened>      _opened;     ///< emplaced before OPEN is published
     Iris::FIFO::Queue<Iris::TileIndex> _wanted;     ///< tiles reads found missing, oldest first
