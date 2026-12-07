@@ -26,6 +26,10 @@
 # entries' array with no header block before it: each is 18 bytes shorter and scores as before.
 # Made again 2026-12-03 with the I2S pairs sorted by key (D40, amended), so the encode is the same
 # bytes on every standard library: the same sizes and scores, the pairs' order alone changed.
+# Regenerated 2026-12-07 (SummaryAdopted_20.8) for the Iris File Extension's file summary, which its
+# Builder now writes after the header of every slide (Aptix-Bio/Iris-File-Extension#23): each .iris
+# file and each cipher golden is 106 bytes longer and decodes to the same pixels, the cipher goldens
+# score as before, and a second encode gives the same bytes; the sources are unchanged.
 set(DECODE_GOLDENS_URL "https://examples.iris.aptix.bio/decode-goldens")
 
 # <path under the prefix>|<bytes>|<SHA-256>
@@ -33,12 +37,12 @@ set(DECODE_GOLDENS
     "src/grid_8x8/grid_8x8.dcm|8789764|a781e1350af2e985b3f8113ae0630e11d7a417ceca2948e5eba1f1e912b4207e"
     "src/grid_8x8_z5/grid_8x8_z5.dcm|30923512|94f7ccd54a75f50d4a79ade944cb998be77c0ba8fa21cee67cb112610ccf8f97"
     "src/grid_8x8.rgb|12582912|dc2a056b0d8b15941cb8b1bd58f3ec699556f81dcc8f21797ec6646952392aa5"
-    "iris/grid_8x8.jpeg.iris|2089031|837fae429f8619afe6ae2d0e9209ec89cba2a04fa32628f1a21a5ec602dc64ba"
-    "iris/grid_8x8.av1.iris|2197091|feaf5e4dc0c2e633bb7e755f9a7f5f2dd0f3292492e6a79865630c7d26a6afcf"
-    "iris/grid_8x8_z5.av1.iris|4578476|4c4401512230c8b1d92f941d54d8496ca0bde2fd47cc349fa6882b6feb344a8f"
-    "iris/step4/grid_8x8.jpeg.iris|1613089|1377d931767cad2a82e832887c943fda55731ae310f705871b29625f404d934f"
-    "iris/step4/grid_8x8.av1.iris|1700181|91d2d06f368e1e1ead84be3f1ca971773e5ee494e37ef838abc19b4a831d55d6"
-    "iris/step4/grid_8x8_z5.av1.iris|3518549|9d46d7ea83ec873f83d554d9a42c37f8f8b1e72276163126ec797cde9d22f363"
-    "cipher/grid_8x8.jpeg.cpu.iris|2133267|f7e1db242cc35b3fae73d97cb91117085bc1494864f878781e18a287c36e6116"
-    "cipher/grid_8x8.av1.cpu.iris|2235145|c3b5cc1f6f587617ddedb177ac9ab0d730452e991f13d89532169102b16b8b75"
+    "iris/grid_8x8.jpeg.iris|2089137|5a989c380ceebc2511e87c99186b5325bceab5a7ad248a94b1b89c02bd9416d2"
+    "iris/grid_8x8.av1.iris|2197197|592e564fe0dfb9d944c223f12d95720ab613e70265f9c9969e4530a350ee7dd8"
+    "iris/grid_8x8_z5.av1.iris|4578582|7271d567dc8524a6fcc7bfcceec2bc31640c909966ee5ca0f7a4e80d82ca5d4e"
+    "iris/step4/grid_8x8.jpeg.iris|1613195|0ee15c4ed827fc5ff9ee81128432ff2f9ad2c60b0e697d2d2bc321c943f3ad7b"
+    "iris/step4/grid_8x8.av1.iris|1700287|62783e0f4fa284c8ac3ee983175cc8eb605c3a31f123b535d25783491d1e0ee9"
+    "iris/step4/grid_8x8_z5.av1.iris|3518655|184d0fa38a4b8ba2c7deaf5f459c8d128cc45eee2a48c777433c1250df5998f9"
+    "cipher/grid_8x8.jpeg.cpu.iris|2133373|0b6cf94c636b75f613cab0b2582f8fc94e221ea163a8271031ffb6a29c7ca1c0"
+    "cipher/grid_8x8.av1.cpu.iris|2235251|f075621e0a329b7d6a3bc6863411237be770ad9bdd3e0963285a238c40392fe9"
 )

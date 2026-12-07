@@ -310,8 +310,11 @@ TEST_CASE("The appended run is the same bytes on every platform", "[Encode_18]")
     // Windows, Linux or wasm32 build writes the bytes a macOS build does, and reads them the same way.
     // The length and hash were taken from the first macOS arm64 run (Apple clang 21, 2026-12-02), and
     // taken again for IFE's flattened CIPHER (Aptix-Bio/Iris-File-Extension#21: no header block before
-    // the entries, 18 bytes fewer) from a Windows x64 clang-cl run (2026-12-03); every other cell has
-    // to reproduce them.
+    // the entries, 18 bytes fewer) from a Windows x64 clang-cl run (2026-12-03). The hash was taken
+    // again for IFE's file summary after the header (Aptix-Bio/Iris-File-Extension#23), which moves
+    // every block and so the offsets the run records, its length unchanged, from the Linux x64 (GCC
+    // and Clang) and arm64 runs at b8df69f, which agree (2026-12-07); every other cell has to reproduce
+    // them.
     const encoder_test::ScratchFolder folder("cipher");
     const auto path = write_slide(folder.path);
     const Cipher cipher;
@@ -320,7 +323,7 @@ TEST_CASE("The appended run is the same bytes on every platform", "[Encode_18]")
     const std::uint64_t hash = fnv1a(std::span(after).subspan(static_cast<std::size_t>(appended.at)));
     INFO("FNV-1a of the run and its streams: 0x" << std::hex << hash);
     CHECK(appended.total == 536U);
-    CHECK(hash == 0x73CEC49198015E89ULL);
+    CHECK(hash == 0xCBE0593E1669F082ULL);
 }
 
 TEST_CASE("A slide with no cipher is a value: every field empty, and every tile's indices zero", "[Api_08]")

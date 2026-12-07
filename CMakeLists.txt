@@ -184,6 +184,7 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideRans.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideCipher.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideCipherAppend.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideByteOrderIndex.cpp
 )
 # The Highway kernels and the reduction are optimised in every build type: at -O0 each vector
 # intrinsic is an out-of-line call, which makes a debug encode tens of times slower without making

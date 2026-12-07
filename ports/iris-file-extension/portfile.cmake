@@ -1,15 +1,15 @@
 # VcpkgCaching_2 (FirstPartyPorts_2.7; RTM Build_01): Iris-File-Extension at a commit, verified by
 # the archive's SHA-512, in place of FetchContent at the tip of a branch. The commit is IFE's main, at
-# its merge of Aptix-Bio/Iris-File-Extension#22 (the design notes moved into development/, comments
-# alone changed in the library's sources), which carries main's merge of #21 (the 1.1 codec cipher,
-# its entries array, read by the Parser's cipher_entry and written by append_cipher, which returns a
-# Result), as a pin moves to main once its paired pull request merges (development/PIPELINE.md,
-# rule 4; PortsPinRewrite_17.10).
+# its merge of Aptix-Bio/Iris-File-Extension#23 (the Builder reserves the file summary after the header
+# and fills it at finalize, its cipher run from the placement append_cipher returns; recovery blocks
+# off each known block's fields whole), which carries #22 and #21 (the 1.1 codec cipher), as a pin
+# moves to main once its paired pull request merges (development/PIPELINE.md, rule 4;
+# SummaryAdopted_20.8).
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO Aptix-Bio/Iris-File-Extension
-    REF bb2880f4d770a608049fce0464147012878818e7
-    SHA512 52bed05f910cf649ca442ca66f557dba70b922d6d37fd354c32fecb7f8003d3177c5c1b056ad2467d97b597dd7f895a92f4b183b306f66bd2ed72a249d0e22af
+    REF 92d579b93ba9a0659558b90b344571a742b09f4f
+    SHA512 933e36850634b9a1948c628a373c9e6966f9ed61616a2f869aa43729381300de66ba9e68c42b211f45ca65cbf2db99ad53a782f6b33748ba311a401ed102e9d7
     HEAD_REF main
 )
 # IFE generates its block layer from spec/*.json at configure (generator/, standard library only).
