@@ -100,9 +100,19 @@ Each stored quality of the test slide by its size in MB (smaller to the left) an
 
 # Remote Slides
 
-> **Full reference: [docs/remote_slides.md](docs/remote_slides.md)** — opening a phantom, a miss and its fetch, a tile's states, planning a fetch, and the caller's transport.
+> **Full reference: [docs/remote_slides.md](docs/remote_slides.md)** — opening a remote slide, the transport's contract, a miss and its window, the phantom's arena, a tile's states, Z-stacked tiles and what is refused.
 
-A slide in an object store or on a network share is read through a **phantom**, a local stand-in for the whole file that answers reads from what has landed and plans each byte-range request; the caller brings its own transport, so Iris Slide holds no network library. A read never waits: a tile not yet resident is reported as such and queued once, and one request then fetches it together with the wanted tiles near it in the file, straight into the phantom's memory. The phantom is being built in steps: the tiles' byte order and the fetch planner are built and tested; opening a phantom, landing a fetch and the public reads follow.
+A slide in an object store or on a network share is read through a **phantom**, a local stand-in for the whole file that asks for each byte range it needs and answers reads from what has landed. In Python a remote slide opens as a local one does, and its reads wait for their tiles:
+
+```python
+from Iris import Slide
+
+slide = Slide.open_remote_slide("https://examples.iris.aptix.bio/decode-goldens/iris/grid_8x8.jpeg.iris")
+pixels, info = slide.read_tile(3, 0)                                    # waits for the tile
+slide.async_read_tile(3, 1, lambda future: print(future.result()[1]))   # returns at once
+```
+
+A C++ caller brings its own transport, so the library holds no network library: `create_phantom` makes the phantom, `fetch_missing` hands the transport one range at a time (the header and IFE's file summary, then the blocks they name, then windows of tiles) with a completion to call once the bytes are written, and `get_phantom_slide` gives the `Slide`, whose reads never wait: a tile not yet landed reads as not resident and is queued once, and one request then fetches it with the wanted tiles near it in the file, straight into the phantom's memory (`include/IrisSlidePhantom.hpp`).
 
 # Installation
 
