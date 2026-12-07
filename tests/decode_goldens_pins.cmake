@@ -24,16 +24,19 @@ set(DECODE_GOLDEN_ENCODES
     "Linux-x86_64-Clang|iris/step4/grid_8x8.jpeg.iris|0ee15c4ed827fc5ff9ee81128432ff2f9ad2c60b0e697d2d2bc321c943f3ad7b"
     "Linux-aarch64-Clang|iris/grid_8x8.jpeg.iris|5a989c380ceebc2511e87c99186b5325bceab5a7ad248a94b1b89c02bd9416d2"
     "Linux-aarch64-Clang|iris/step4/grid_8x8.jpeg.iris|0ee15c4ed827fc5ff9ee81128432ff2f9ad2c60b0e697d2d2bc321c943f3ad7b"
-    # Pinned from the run at c1b004c (2026-11-28), moved with the sets regenerated 2026-11-29 and
-    # 2026-12-07: the JPEG files byte for byte macOS arm64's.
+    # Pinned from the run at c1b004c (2026-11-28), moved with the set regenerated 2026-11-29: the JPEG
+    # files byte for byte macOS arm64's. Moved with the set regenerated 2026-12-07 to macOS arm64's
+    # hashes by inference from that agreement, until the Windows cells' next run confirms them.
     "Windows-AMD64-MSVC|iris/grid_8x8.jpeg.iris|5a989c380ceebc2511e87c99186b5325bceab5a7ad248a94b1b89c02bd9416d2"
     "Windows-AMD64-MSVC|iris/step4/grid_8x8.jpeg.iris|0ee15c4ed827fc5ff9ee81128432ff2f9ad2c60b0e697d2d2bc321c943f3ad7b"
     "Windows-AMD64-Clang|iris/grid_8x8.jpeg.iris|5a989c380ceebc2511e87c99186b5325bceab5a7ad248a94b1b89c02bd9416d2"
     "Windows-AMD64-Clang|iris/step4/grid_8x8.jpeg.iris|0ee15c4ed827fc5ff9ee81128432ff2f9ad2c60b0e697d2d2bc321c943f3ad7b"
     # The Windows cells' AV1 encodes, recorded from a Windows 11 x64 run (Ryzen 7 5800X) at a9aadc0,
-    # 2026-12-06; MSVC's and clang-cl's agree byte for byte, the single-plane files with macOS arm64's,
-    # so those moved with the set regenerated 2026-12-07. The Z-stacks' differ from macOS arm64's, and
-    # their rows return from the Windows cells' next run, which until then fails naming the hashes.
+    # 2026-12-06; MSVC's and clang-cl's agree byte for byte, the single-plane files with macOS arm64's.
+    # The single-plane rows moved with the set regenerated 2026-12-07 to macOS arm64's hashes by
+    # inference from that agreement, until the Windows cells' next run confirms them. The Z-stacks'
+    # differ from macOS arm64's, and their rows return from that run, which until then fails naming
+    # the hashes.
     "Windows-AMD64-MSVC|iris/grid_8x8.av1.iris|592e564fe0dfb9d944c223f12d95720ab613e70265f9c9969e4530a350ee7dd8"
     "Windows-AMD64-MSVC|iris/step4/grid_8x8.av1.iris|62783e0f4fa284c8ac3ee983175cc8eb605c3a31f123b535d25783491d1e0ee9"
     "Windows-AMD64-Clang|iris/grid_8x8.av1.iris|592e564fe0dfb9d944c223f12d95720ab613e70265f9c9969e4530a350ee7dd8"
