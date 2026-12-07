@@ -453,6 +453,11 @@ class FetchRequest:
         """
         The remote file as create_phantom named it
         """
+    @property
+    def tiles(self) -> int:
+        """
+        The encoded tiles a window carries; 0 for the opening's requests
+        """
 class ModelContract:
     """
     Members:

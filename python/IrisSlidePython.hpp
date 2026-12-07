@@ -631,6 +631,7 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .def_property_readonly("source",      [](const PythonFetchRequest& r) { return std::string(r.request.source); }, "The remote file as create_phantom named it")
         .def_property_readonly("offset",      [](const PythonFetchRequest& r) { return r.request.range.offset; }, "The first byte of the range to read")
         .def_property_readonly("size",        [](const PythonFetchRequest& r) { return r.request.range.size; }, "The bytes to read")
+        .def_property_readonly("tiles",       [](const PythonFetchRequest& r) { return r.request.tiles; }, "The encoded tiles a window carries; 0 for the opening's requests")
         .def_property_readonly("destination", [](const py::object& self) { return py::memoryview(self); },
              "Where they go: a writable memoryview of exactly size bytes in the phantom's arena, which keeps the request and the phantom alive")
         .def("complete",                      &PythonFetchRequest::complete, py::arg("error") = py::none(),

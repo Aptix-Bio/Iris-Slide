@@ -234,7 +234,7 @@ void Phantom_t::request_window(const Phantom& self, FetchRequest& request)
             std::to_string(*popped) + " was not handed out past the " + std::to_string(kept) +
             " bytes kept for tiles, and its tiles stay wanted: " + e.what()));
     }
-    request = {.source = _source, .range = range, .destination = destination(landing, range.size),
+    request = {.source = _source, .range = range, .destination = destination(landing, range.size), .tiles = end - first,
                .complete = FetchCompletion(self, {.kind = Kind::TILES, .range = range, .at = landing,
                                                   .identity = identity, .first = first, .end = end})};
 }

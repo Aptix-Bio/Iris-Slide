@@ -142,6 +142,7 @@ struct FetchRequest {
     std::string_view     source;        ///< PhantomDesc::source, valid while the request is
     ByteRange            range;         ///< the remote file's bytes to read
     std::span<std::byte> destination;   ///< exactly range.size bytes in the phantom's arena, to write them into
+    std::uint32_t        tiles = 0;     ///< the encoded tiles a window carries, for a transport's own accounting; 0 for the opening's requests
     FetchCompletion      complete;      ///< called once when they are written, or the read failed
 };
 

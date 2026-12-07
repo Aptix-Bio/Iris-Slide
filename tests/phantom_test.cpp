@@ -464,9 +464,27 @@ TEST_CASE("Every tile read through a phantom decodes to the local slide's pixels
         IrisSlide::TileReadInfo info;
         REQUIRE(IrisSlide::get_tile_read_info({.slide = opened.slide, .layer = layer, .tile = tile}, info).succeeded());
     }
-    const std::uint32_t requests = drain(opened.phantom, remote);
+    // Each window says how many tiles it carries, and every encoded tile lands in exactly one.
+    std::uint32_t requests = 0, carried = 0;
+    bool requested = true;
+    while (requested) {
+        Iris::Result landed = Iris::Result::success();
+        const Iris::Result taken = IrisSlide::fetch_missing(
+            opened.phantom,
+            [&remote, &landed, &carried](FetchRequest&& request) noexcept {
+                carried += request.tiles;
+                write_range(remote, request);
+                landed = request.complete(Iris::Result::success());
+            },
+            requested);
+        REQUIRE(taken.succeeded());
+        REQUIRE(landed.succeeded());
+        if (requested) ++requests;
+        REQUIRE(requests <= JPEG_TILES);
+    }
     CHECK(requests > 0);
     CHECK(requests < JPEG_TILES - 1);
+    CHECK(carried == JPEG_TILES - 1);   // every tile but the one not encoded
     for (Iris::TileIndex global = 0; global < JPEG_TILES; ++global) {
         const auto [layer, tile] = place_of(JPEG_LAYERS, global);
         IrisSlide::TileReadInfo got, expected;
