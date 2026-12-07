@@ -137,19 +137,26 @@ inline void wait_resident (const Slide& slide, unsigned layer, unsigned tile)
         raise_if_failed(get_tile_read_info({.slide = slide, .layer = layer, .tile = tile}, info));
     }
 }
-inline Phantom _create_phantom (const std::string& source, Iris::File::Size file_size, Iris::File::Size window_least,
-                                Iris::File::Size window_most, Iris::File::Size capacity, const Context& context)
+inline Phantom _create_phantom (const std::string& source, Iris::File::Size file_size, std::optional<Iris::File::Size> window_least,
+                                std::optional<Iris::File::Size> window_most, Iris::File::Size capacity, const Context& context)
 {
+    // Both bounds fix the window and neither sizes it from the link (PhantomDesc::window); one alone
+    // names no window, so it is refused naming the one given.
+    if (window_least.has_value() != window_most.has_value()) throw std::invalid_argument
+        ("a fixed window takes both window_least and window_most, and a window sized from the link neither; only " +
+         std::string(window_least ? "window_least" : "window_most") + " was given");
+    std::optional<WindowBytes> window;
+    if (window_least && window_most) window = WindowBytes {.least = *window_least, .most = *window_most};
     Phantom phantom;
-    raise_if_failed(create_phantom({.context = context, .source = source, .file_size = file_size,
-                                    .window = {.least = window_least, .most = window_most}, .capacity = capacity}, phantom));
+    raise_if_failed(create_phantom({.context = context, .source = source, .file_size = file_size, .window = window,
+                                    .capacity = capacity}, phantom));
     return phantom;
 }
 // RTM Phantom_01
 /// A slide over HTTP, read through a phantom the call makes: its size from a HEAD request, then its
 /// header and summary and its structure, each one range request through Iris.remote.
-inline Slide _open_remote_slide (const std::string& url, const Context& context, Iris::File::Size window_least,
-                                 Iris::File::Size window_most, Iris::File::Size capacity)
+inline Slide _open_remote_slide (const std::string& url, const Context& context, std::optional<Iris::File::Size> window_least,
+                                 std::optional<Iris::File::Size> window_most, Iris::File::Size capacity)
 {
     const py::module_ remote = py::module_::import("Iris.remote");
     if (!remote.attr("serves")(url).cast<bool>()) throw std::invalid_argument
@@ -779,17 +786,17 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
 
     // RTM Phantom_01, Phantom_04, Phantom_06
     m.def("open_remote_slide",  &_open_remote_slide,
-          "Open the slide at an HTTP or HTTPS URL that serves byte ranges (an object store's, say; another scheme raises ValueError), read through a phantom this call makes: its header and the blocks the header names are fetched now, two range requests (three for a slide written without IFE's file summary), and each tile the first time it is read, in windows of window_least to window_most bytes, keeping at most capacity bytes of tiles (0: as many as the file holds). The Slide reads as a local one; its reads wait for their tiles. Raises RuntimeError naming the URL when the host does not serve ranges or the file is refused",
+          "Open the slide at an HTTP or HTTPS URL that serves byte ranges (an object store's, say; another scheme raises ValueError), read through a phantom this call makes: its header and the blocks the header names are fetched now, two range requests (three for a slide written without IFE's file summary), and each tile the first time it is read, in windows sized from the link the requests measure, or of window_least to window_most bytes when both are given, keeping at most capacity bytes of tiles (0: as many as the file holds). The Slide reads as a local one; its reads wait for their tiles. Raises RuntimeError naming the URL when the host does not serve ranges or the file is refused",
           py::arg("url"),
           py::arg("codec_context")  = IrisSlide::Context(),
-          py::arg("window_least")   = WINDOW_DEFAULT.least,
-          py::arg("window_most")    = WINDOW_DEFAULT.most,
+          py::arg("window_least")   = py::none(),
+          py::arg("window_most")    = py::none(),
           py::arg("capacity")       = Iris::File::Size {0});
     m.def("create_phantom",     &_create_phantom,
-          "A phantom of the remote file source (a URL or key the transport knows) of file_size bytes, nothing read yet: drive it with fetch_missing and a transport of your own, and get its Slide with get_phantom_slide. open_remote_slide does this with the module's HTTP transport",
+          "A phantom of the remote file source (a URL or key the transport knows) of file_size bytes, nothing read yet, its windows sized from the link its requests measure, or of window_least to window_most bytes when both are given: drive it with fetch_missing and a transport of your own, and get its Slide with get_phantom_slide. open_remote_slide does this with the module's HTTP transport",
           py::arg("source"), py::arg("file_size"),
-          py::arg("window_least")   = WINDOW_DEFAULT.least,
-          py::arg("window_most")    = WINDOW_DEFAULT.most,
+          py::arg("window_least")   = py::none(),
+          py::arg("window_most")    = py::none(),
           py::arg("capacity")       = Iris::File::Size {0},
           py::arg("codec_context")  = IrisSlide::Context());
     m.def("fetch_missing",      &_fetch_missing,

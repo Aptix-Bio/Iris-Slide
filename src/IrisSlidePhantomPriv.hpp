@@ -13,6 +13,7 @@
 #define IrisSlidePhantomPriv_hpp
 #include <atomic>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <vector>
@@ -89,11 +90,13 @@ private:
     [[nodiscard]] std::uint64_t landed_word(const detail::Request& request, Iris::TileIndex tile, Iris::Result& outcome) const;
     [[nodiscard]] std::uint16_t layer_planes(Iris::TileIndex tile) const;
     [[nodiscard]] std::span<std::byte> destination(Iris::File::Offset at, Iris::File::Size size) const noexcept;
+    [[nodiscard]] WindowBytes window() const noexcept;
+    void time_request(const detail::Request& request) noexcept;
 
     const Context              _context;
     const std::string          _source;     ///< PhantomDesc::source
     const Iris::File::Size     _file_size;
-    const WindowBytes          _window;
+    const std::optional<WindowBytes> _window;   ///< PhantomDesc::window: fixed, or empty to size each from the link
     const Iris::Memory         _arena;
     const Iris::File::Builder  _builder;    ///< claims past the cached structure: the tile table, then windows
     std::atomic<Stage>         _stage {Stage::HEADER_WANTED};
@@ -103,6 +106,11 @@ private:
     std::optional<Opened>      _opened;     ///< emplaced before OPEN is published
     Iris::FIFO::Queue<Iris::TileIndex> _wanted;     ///< tiles reads found missing, oldest first
     std::atomic<std::uint64_t> _fetches {0};        ///< the last window identity handed out
+    /// The link as the landed requests measured it: the fewest nanoseconds one took from hand-out to
+    /// completion, and the most bytes per second one moved. Each only falls or only rises, by
+    /// compare-and-swap, and is read relaxed: a window sized from a value a moment old is as good.
+    std::atomic<std::uint64_t> _quickest {std::numeric_limits<std::uint64_t>::max()};
+    std::atomic<std::uint64_t> _rate {0};
 };
 } // namespace IrisSlide
 #endif /* IrisSlidePhantomPriv_hpp */

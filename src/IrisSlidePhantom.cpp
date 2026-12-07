@@ -14,9 +14,11 @@
 #include <array>
 #include <initializer_list>
 #include <bit>
+#include <chrono>
 #include <climits>
 #include <limits>
 #include <new>
+#include <ratio>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -40,6 +42,14 @@ using Kind = detail::Request::Kind;
 constexpr Iris::File::Size HEADER_AND_SUMMARY = blocks::FILE_HEADER::header_size + blocks::FILE_SUMMARY::header_size;
 /// The shortest file that can be an Iris file: a header of IFE 1.0, the first version.
 constexpr Iris::File::Size SHORTEST_HEADER = blocks::FILE_HEADER::header_size_at(blocks::FILE_HEADER::since);
+
+// RTM Phantom_04
+/// A window sized from the link takes about this many of the quickest request's times: one waiting
+/// for its first byte and one in transfer (LINK_WINDOW_FLOOR).
+constexpr double WINDOW_IN_QUICKEST_TIMES = 2.0;
+/// A bound on the rate a request is noted at, in bytes per second, far past any link's, so a request
+/// timed at a nanosecond converts to the rate's integer within range.
+constexpr double FASTEST_RATE = 0x1p62;
 
 // RTM Phantom_03
 /// A tile's state word: one std::uint64_t per tile in the phantom's arena, read and written through
@@ -203,7 +213,8 @@ void Phantom_t::request_opening(const Phantom& self, Stage wanted, Stage getting
     // Lost to another thread's fetch_missing, which asks for it instead.
     if (!_stage.compare_exchange_strong(wanted, getting, std::memory_order_acq_rel)) return;
     request = {.source = _source, .range = range, .destination = destination(range.offset, range.size),
-               .complete = FetchCompletion(self, {.kind = kind, .range = range, .at = range.offset})};
+               .complete = FetchCompletion(self, {.kind = kind, .range = range, .at = range.offset,
+                                                  .sent = std::chrono::steady_clock::now()})};
 }
 
 // RTM Phantom_04
@@ -225,7 +236,7 @@ void Phantom_t::request_window(const Phantom& self, FetchRequest& request)
         return state_in(std::atomic_ref<std::uint64_t>(opened.states[tile]).load(std::memory_order_acquire));
     };
     const auto at = static_cast<std::uint32_t>(opened.index.rank_of(*popped));
-    const RankSpan plan = plan_fetch(opened.index, opened.remote, ByteRank {at}, _window, state_of);
+    const RankSpan plan = plan_fetch(opened.index, opened.remote, ByteRank {at}, window(), state_of);
     // The plan's tiles claimed outward from the popped one; the first lost to another fetch ends its side.
     std::uint32_t first = at;
     std::uint32_t end = at + 1;
@@ -260,7 +271,13 @@ void Phantom_t::request_window(const Phantom& self, FetchRequest& request)
     } catch (const std::system_error& e) {   // the arena's commit refused (Windows)
         want_again(first, end);
         throw ResultFailure(codec_failure(SlideError::REMOTE_FETCH_FAILED, not_handed_out(e.what())));
-    } catch (const std::runtime_error& e) {  // IFE's Builder: the arena cannot hold the window (its Failure)
+    } catch (const std::runtime_error& e) {
+        // IFE's Failure, ARENA_EXHAUSTED: the claim passed the arena's capacity. In this try only the
+        // claim throws a std::runtime_error. IFE's claim (at 92d579b) throws its Failure, a
+        // std::runtime_error, for a window past the capacity, and std::logic_error once finalized,
+        // which the phantom never is; Iris::Memory's commit throws std::system_error, caught above;
+        // layer_planes throws std::out_of_range, a std::logic_error. IFE installs no Failure type to
+        // catch by name.
         want_again(first, end);
         throw ResultFailure(ife_refusal(Iris::File::FileError::ARENA_EXHAUSTED, not_handed_out(e.what())));
     } catch (const std::exception& e) {
@@ -269,11 +286,13 @@ void Phantom_t::request_window(const Phantom& self, FetchRequest& request)
     }
     request = {.source = _source, .range = range, .destination = destination(landing, range.size), .tiles = end - first,
                .complete = FetchCompletion(self, {.kind = Kind::TILES, .range = range, .at = landing,
-                                                  .identity = identity, .first = first, .end = end})};
+                                                  .identity = identity, .first = first, .end = end,
+                                                  .sent = std::chrono::steady_clock::now()})};
 }
 
 void Phantom_t::complete(const detail::Request& request, const Iris::Result& fetched)
 {
+    if (fetched.succeeded()) time_request(request);
     switch (request.kind) {
         case Kind::HEADER:    return land_opening(fetched, Stage::HEADER_WANTED, &Phantom_t::land_header);
         case Kind::STRUCTURE: return land_opening(fetched, Stage::STRUCTURE_WANTED, &Phantom_t::land_structure);
@@ -408,7 +427,7 @@ void Phantom_t::land_structure()
     const std::span<std::uint64_t> states(reinterpret_cast<std::uint64_t*>(base + table_at), count);
     // The Parser borrows the arena's first file-size bytes; the Slide lifts them now, refusing with
     // IFE's Result a structure IFE refuses (D12).
-    _opened.emplace(std::move(remote), _window.most, states, _context,
+    _opened.emplace(std::move(remote), window().most, states, _context,
                     Iris::File::Parser(Iris::File::FileAccessInfo {.file_ptr = base, .file_size = _file_size}), this);
     _stage.store(Stage::OPEN, std::memory_order_release);
 }
@@ -514,6 +533,41 @@ std::span<std::byte> Phantom_t::destination(Iris::File::Offset at, Iris::File::S
     return {reinterpret_cast<std::byte*>(_arena.base()) + at, static_cast<std::size_t>(size)};
 }
 
+// RTM Phantom_04
+/// The bytes a request for tiles may span: PhantomDesc's window, or one sized from the link
+/// (LINK_WINDOW_FLOOR). Before any request has landed the rate is 0, and the window is the floor.
+WindowBytes Phantom_t::window() const noexcept
+{
+    if (_window) return *_window;
+    const std::chrono::duration<double> quickest {std::chrono::nanoseconds(_quickest.load(std::memory_order_relaxed))};
+    const double moved = WINDOW_IN_QUICKEST_TIMES * static_cast<double>(_rate.load(std::memory_order_relaxed)) * quickest.count();
+    const auto least = static_cast<Iris::File::Size>(
+        std::clamp(moved, static_cast<double>(LINK_WINDOW_FLOOR), static_cast<double>(LINK_WINDOW_CEILING)));
+    return {.least = least, .most = least * LINK_WINDOW_SPREAD};
+}
+
+// RTM Phantom_04
+/// Notes what landed @p request measured of the link: the time from its hand-out to its completion,
+/// and the bytes per second it moved. A failed exchange reloads the value it lost to, and the loop
+/// ends once that value is as good, so nothing waits on another thread.
+void Phantom_t::time_request(const detail::Request& request) noexcept
+{
+    const auto took = static_cast<std::uint64_t>(std::max<std::chrono::nanoseconds::rep>(
+        1, std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - request.sent).count()));
+    std::uint64_t quickest = _quickest.load(std::memory_order_relaxed);
+    while (took < quickest) {
+        const bool stored = _quickest.compare_exchange_weak(quickest, took, std::memory_order_relaxed);
+        if (stored) break;
+    }
+    const double per_second = static_cast<double>(request.range.size) * static_cast<double>(std::nano::den) / static_cast<double>(took);
+    const auto rate = static_cast<std::uint64_t>(std::min(per_second, FASTEST_RATE));
+    std::uint64_t most = _rate.load(std::memory_order_relaxed);
+    while (rate > most) {
+        const bool stored = _rate.compare_exchange_weak(most, rate, std::memory_order_relaxed);
+        if (stored) break;
+    }
+}
+
 // RTM Phantom_06
 Slide Phantom_t::slide(const Phantom& self)
 {
@@ -572,8 +626,8 @@ Iris::Result create_phantom(const PhantomDesc& desc, Phantom& phantom) noexcept
         if (desc.file_size < SHORTEST_HEADER) return not_made(SlideError::REMOTE_NOT_IRIS_FILE,
             "the remote file holds " + std::to_string(desc.file_size) + " bytes, fewer than the " +
             std::to_string(SHORTEST_HEADER) + " of an Iris file header");
-        if (desc.window.most == 0 || desc.window.least > desc.window.most) return not_made(SlideError::REMOTE_FETCH_FAILED,
-            "a window of at least " + std::to_string(desc.window.least) + " and at most " + std::to_string(desc.window.most) +
+        if (desc.window && (desc.window->most == 0 || desc.window->least > desc.window->most)) return not_made(SlideError::REMOTE_FETCH_FAILED,
+            "a window of at least " + std::to_string(desc.window->least) + " and at most " + std::to_string(desc.window->most) +
             " bytes: its most must be above 0 and no less than its least");
         const Iris::File::Size tiles = desc.capacity ? desc.capacity : desc.file_size;
         // Each term is below the limit before they are added, so the sum cannot wrap.

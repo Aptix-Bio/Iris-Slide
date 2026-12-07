@@ -35,9 +35,11 @@
  */
 #ifndef IrisSlidePhantom_hpp
 #define IrisSlidePhantom_hpp
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -62,10 +64,21 @@ struct WindowBytes {
     Iris::File::Size least = 0;
     Iris::File::Size most  = 0;
 };
-/// The window PhantomDesc takes unless told otherwise, and the one the bindings open a remote slide
-/// with: at least 64 KiB and at most 256 KiB, which on D13's simulated slide took 7.4 requests per view
-/// against 20.2 at 64 KiB, and cut a pan's requests by more than half through the least.
-constexpr WindowBytes WINDOW_DEFAULT {.least = Iris::File::Size {64} << 10, .most = Iris::File::Size {256} << 10};
+/// A window sized from the link (PhantomDesc::window left empty): its least is the bytes the link
+/// moves in about one round trip, twice the most bytes per second a request has moved times the
+/// shortest time a request has taken, from hand-out to completion, kept between LINK_WINDOW_FLOOR and
+/// LINK_WINDOW_CEILING; its most is LINK_WINDOW_SPREAD times its least. Each landed request updates
+/// both measures, so on a link whose round trip outlasts its transfers each window spans about twice
+/// the one before, until a window spends about as long in transfer as in waiting for its first byte
+/// (decided 2026-12-07: the hosted test slide, 248 ms a request, took 29 requests and 8.1 s for a
+/// 16 x 16-tile view at a fixed 64 to 256 KiB, and 2 requests and 1.9 s at 4 to 16 MiB).
+constexpr Iris::File::Size LINK_WINDOW_FLOOR   = Iris::File::Size {64} << 10;
+/// The most a window sized from the link takes as its least: the bytes a link of 1 Gbit/s moves in
+/// about 134 ms, so one request claims at most four times this of the arena on the fastest link.
+constexpr Iris::File::Size LINK_WINDOW_CEILING = Iris::File::Size {16} << 20;
+/// A window sized from the link takes wanted tiles up to this many times its least, so a view whose
+/// tiles were all read before the fetch fills fewer, larger requests.
+constexpr Iris::File::Size LINK_WINDOW_SPREAD  = 4;
 
 /// A range of the remote file's bytes: `size` bytes from byte `offset`.
 struct ByteRange {
@@ -83,7 +96,9 @@ struct PhantomDesc {
     /// FetchRequest, so one transport serves every phantom, and named in every refusal.
     std::string      source;
     Iris::File::Size file_size = 0;                ///< the remote file's length in bytes
-    WindowBytes      window    = WINDOW_DEFAULT;   ///< the bytes one request for tiles may span
+    /// The bytes one request for tiles may span, fixed; left empty, each window is sized from the
+    /// link the requests have measured (LINK_WINDOW_FLOOR).
+    std::optional<WindowBytes> window;
     /// The bytes kept for landed tiles; 0 keeps as many as the file holds. Every landed tile stays
     /// until the phantom's last owner lets it go (D13), so a full arena refuses further requests.
     Iris::File::Size capacity  = 0;
@@ -100,6 +115,8 @@ struct Request {
     std::uint64_t      identity = 0;  ///< a window's: its tiles' state words carry it while it is in flight
     std::uint32_t      first    = 0;  ///< a window's tiles, by their place in file order: [first, end)
     std::uint32_t      end      = 0;
+    /// When the phantom handed the request out: a window sized from the link is measured from here.
+    std::chrono::steady_clock::time_point sent {};
 };
 } // namespace detail
 
@@ -158,8 +175,8 @@ concept FetchTransport = std::is_nothrow_invocable_v<F&, FetchRequest&&>;
 /// Makes @p phantom for a remote file of @p desc's size, into @p phantom: its arena reserved,
 /// nothing read; its first request, for the file header and IFE's file summary, waits for
 /// fetch_missing. A file shorter than a file header is SlideError::REMOTE_NOT_IRIS_FILE naming its
-/// size; a window whose least passes its most, a most of 0, or an arena larger than this build
-/// addresses is REMOTE_FETCH_FAILED naming the values. A failure leaves @p phantom unchanged.
+/// size; a window given whose least passes its most or whose most is 0, or an arena larger than
+/// this build addresses, is REMOTE_FETCH_FAILED naming the values. A failure leaves @p phantom unchanged.
 [[nodiscard]] IRIS_EXPORT Iris::Result create_phantom (const PhantomDesc& desc, Phantom& phantom) noexcept;
 
 // RTM Phantom_04

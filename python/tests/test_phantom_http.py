@@ -1,7 +1,9 @@
 # RTM Phantom_01, Phantom_04, Phantom_06
 """A remote slide read over HTTP through its phantom (PhantomSlide_20, ARCHITECTURE D13), against the
 installed module: open_remote_slide and its reads, which wait for their tiles; read_tile given a
-callback; a phantom driven by the caller's own transport; and a host that does not serve byte ranges.
+callback; a phantom driven by the caller's own transport; the module transport's one connection per
+thread and host, and its replacing one the host closed while idle; and a host that does not serve
+byte ranges.
 
 The slides are the hosted decode goldens, read over HTTP from IRIS_SLIDE_REMOTE (the hosted folder
 unless it is set, a local RustFS server, say) and compared with the copies the Python build's
@@ -14,6 +16,7 @@ import threading
 import unittest
 from concurrent.futures import Future
 from pathlib import Path
+from types import TracebackType
 
 import numpy
 import numpy.typing
@@ -39,6 +42,62 @@ def goldens() -> Path:
     if not folder:
         raise RuntimeError("IRIS_SLIDE_GOLDENS is unset; the Python build's python_goldens_fetch test sets it")
     return Path(folder)
+
+
+class RangeHost:
+    """A local HTTP/1.1 host serving one file's byte ranges at url, counting the TCP connections it
+    accepts and the requests it answers. With close_when_idle it closes each connection after its
+    reply without saying so, as a host does once a connection's idle timeout passes."""
+
+    def __init__(self, body: bytes, *, close_when_idle: bool = False) -> None:
+        self.connections = 0
+        self.requests = 0
+        counted = threading.Lock()   # the server answers each connection on its own thread
+        host = self
+
+        class Ranges(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"   # persistent connections unless a reply says otherwise
+
+            def setup(self) -> None:
+                super().setup()
+                with counted:
+                    host.connections += 1
+
+            def do_HEAD(self) -> None:
+                with counted:
+                    host.requests += 1
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.close_connection = close_when_idle
+
+            def do_GET(self) -> None:
+                with counted:
+                    host.requests += 1
+                asked = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
+                if asked is None:
+                    raise AssertionError(f"a request without a byte range: {self.headers.get('Range')!r}")
+                first, last = int(asked[1]), int(asked[2])
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {first}-{last}/{len(body)}")
+                self.send_header("Content-Length", str(last + 1 - first))
+                self.end_headers()
+                self.wfile.write(body[first:last + 1])
+                self.close_connection = close_when_idle
+
+            def log_message(self, format: str, *args: object) -> None:   # the test's output stays its own
+                pass
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Ranges)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}/{JPEG}"
+
+    def __enter__(self) -> "RangeHost":
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> None:
+        self._server.shutdown()
+        self._server.server_close()
 
 
 class RemoteSlideTest(unittest.TestCase):
@@ -109,6 +168,23 @@ class RemoteSlideTest(unittest.TestCase):
         self.assertGreater(windows, 0)
         self.assertLess(windows, TILES)
         self.assert_reads_as_local(slide, JPEG)
+
+    def test_reads_on_one_thread_share_one_connection_to_the_host(self) -> None:
+        with RangeHost((goldens() / JPEG).read_bytes()) as host:
+            self.assert_reads_as_local(Slide.open_remote_slide(host.url), JPEG)
+            self.assertGreater(host.requests, OPENING_REQUESTS)
+            self.assertEqual(host.connections, 1)
+
+    def test_a_connection_the_host_closed_while_idle_is_replaced_and_the_reads_go_on(self) -> None:
+        with RangeHost((goldens() / JPEG).read_bytes(), close_when_idle=True) as host:
+            self.assert_reads_as_local(Slide.open_remote_slide(host.url), JPEG)
+            self.assertEqual(host.connections, host.requests)
+
+    def test_a_window_given_one_bound_alone_is_refused_naming_it(self) -> None:
+        with self.assertRaisesRegex(ValueError, "only window_least was given"):
+            Slide.create_phantom(f"test:{JPEG}", 1 << 20, window_least=4096)
+        with self.assertRaisesRegex(ValueError, "only window_most was given"):
+            Slide.create_phantom(f"test:{JPEG}", 1 << 20, window_most=4096)
 
     def test_a_url_of_another_scheme_is_refused_naming_it(self) -> None:
         url = "file:///slides/remote.iris"

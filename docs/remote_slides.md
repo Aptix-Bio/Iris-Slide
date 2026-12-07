@@ -16,6 +16,7 @@ and its reasons; the public calls are in [`include/IrisSlidePhantom.hpp`](../inc
 - [Z-stacked tiles](#z-stacked-tiles)
 - [The tables and their mappings](#the-tables-and-their-mappings)
 - [Planning a window](#planning-a-window)
+- [Sizing a window from the link](#sizing-a-window-from-the-link)
 - [What is refused](#what-is-refused)
 
 ## Opening a remote slide
@@ -33,8 +34,12 @@ slide.async_read_tile(3, 2, lambda future: show(*future.result()))      # the sa
 
 `open_remote_slide` takes an HTTP or HTTPS URL (another scheme raises `ValueError`) and the file's length from a HEAD
 request, makes a phantom and fetches its first two ranges;
-its reads then wait for their tiles, fetching through the module's HTTP transport (`Iris/remote.py`, urllib with
-range requests). Given a callback, a read runs on a thread pool and returns at once, and the callback receives the
+its reads then wait for their tiles, fetching through the module's HTTP transport (`Iris/remote.py`, range requests
+with the standard library's `http.client`). Each thread keeps one connection to each host, since a request on a new
+connection first pays the TCP and TLS handshakes: two of the three round trips each request to the hosted test slides
+took. A kept connection the host closed while idle is replaced once, since a range GET changes nothing on the host;
+the transport follows no redirect and no proxy setting. Its windows are sized from the link unless `window_least`
+and `window_most` are both given ([Sizing a window from the link](#sizing-a-window-from-the-link)). Given a callback, a read runs on a thread pool and returns at once, and the callback receives the
 read's future. The JavaScript binding reads remote slides through its own `fetch()` reader today and moves onto the
 phantom with the WASM binding's work (WasmBinding_16). A caller with a transport of its own, an engine such as
 Iris-Core or a server, drives the phantom directly, as the rest of this document describes.
@@ -50,6 +55,7 @@ nothing, as an asynchronous I/O library hands a buffer and a completion handler 
 | `source` | the remote file as `PhantomDesc::source` named it (a URL, an object key), so one transport serves every phantom |
 | `range` | the file bytes to read: `offset` and `size` |
 | `destination` | exactly `range.size` bytes of the phantom's arena, where the reply goes |
+| `tiles` | the encoded tiles a window carries, for the transport's own accounting; 0 for the opening's requests |
 | `complete` | a move-only `FetchCompletion`, called once when the bytes are written or the read failed |
 
 The transport's duties are these. It writes `range.size` bytes of `source` from `range.offset` into `destination`,
@@ -269,19 +275,37 @@ Only the state words change after open. The planner walks ranks, reading a tile'
   since one request costs less than two.
 
 The phantom then claims the plan's tiles outward from the popped one; a claim lost to another fetch ends that side,
-so the window shrinks to the tiles won. `WINDOW_DEFAULT` is at least 64 KiB and at most 256 KiB.
+so the window shrinks to the tiles won.
 
 **What decides the number of requests is the file's order.** On a simulated slide of 200,000 tiles of 4 to 24 KiB,
 with 2,000 views of 8 × 5 tiles, a window of 128 KiB took 13.1 requests a view when the encoder's threads wrote the
 tiles shuffled in runs of 16, and 5.8 when the tiles were written row by row. Planning took 50 to 130 nanoseconds a
 fetch.
 
+## Sizing a window from the link
+
+A window should take about as long in transfer as in waiting for its first byte: a smaller one spends most of its
+time waiting, and a larger one adds memory and bytes without saving a round trip. That size is the link's
+bandwidth-delay product, which no fixed window matches across links. On the hosted test slide (248 ms a request),
+reading a 16 × 16-tile view one tile at a time took 29 requests and 8.1 s with a window of 64 to 256 KiB, 6 and
+3.0 s with 1 to 4 MiB, and 2 and 1.9 s with 4 to 16 MiB, against 2.7 s to download the whole 50 MB file; a store on
+the same machine answers in about a millisecond, where 64 KiB already fills the round trip.
+
+A phantom given no window (`PhantomDesc::window` empty, the bindings' default) therefore measures the link. It times
+each request from hand-out to completion and keeps two measures, each moved by compare-and-swap: the shortest time
+any request took, and the most bytes per second any moved. A window's least is twice their product, between
+`LINK_WINDOW_FLOOR` (64 KiB) and `LINK_WINDOW_CEILING` (16 MiB), and its most `LINK_WINDOW_SPREAD` (4) times that.
+Where the round trip outlasts the transfers, each window moves about twice the bytes of the one before in about the
+same time, so the next is about twice as large, until a window spends about as long in transfer as in waiting: the
+bandwidth-delay product. The opening's requests seed both measures. A transport that holds a request before reading
+it is timed with the hold, so its windows come out larger. A window given in `PhantomDesc` is used as given.
+
 ## What is refused
 
 | Refused | When | Result |
 |---|---|---|
 | a file shorter than a file header | `create_phantom` | `REMOTE_NOT_IRIS_FILE`, naming its size |
-| a window whose least passes its most, or a most of 0 | `create_phantom` | `REMOTE_FETCH_FAILED`, naming both |
+| a window given whose least passes its most, or whose most is 0 | `create_phantom` | `REMOTE_FETCH_FAILED`, naming both |
 | an arena past what the build addresses | `create_phantom` | `REMOTE_FETCH_FAILED`, naming the sizes |
 | bytes that are not an Iris file header | the header's completion | IFE's own Result (`IRIS_FILE_EXTENSION`), the source named |
 | a header whose `FILE_SIZE` is not the store's length | the header's completion | `REMOTE_VALIDATION_FAILED`, naming both |
