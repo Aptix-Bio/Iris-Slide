@@ -32,14 +32,6 @@ template <class F>
 concept TileStateOf = std::is_nothrow_invocable_v<const F&, Iris::TileIndex> &&
                       std::same_as<std::invoke_result_t<const F&, Iris::TileIndex>, TileState>;
 
-/// One planned range request: the ranks it covers and the file bytes it spans.
-struct FetchSpan {
-    ByteRank           first {};   ///< its first tile's rank
-    ByteRank           end {};     ///< one past its last tile's rank
-    Iris::File::Offset offset = 0; ///< the file offset of its first byte
-    Iris::File::Size   size = 0;   ///< its span in bytes
-};
-
 // RTM Phantom_04
 /// Plans the fetch for the tile at @p popped, which the caller has taken from the pending queue.
 ///
@@ -55,7 +47,7 @@ struct FetchSpan {
 /// @p tiles are IFE's tile entries in global tile index order, those @p index was built from;
 /// @p popped is below `index.encoded()`.
 template <TileStateOf StateOf>
-[[nodiscard]] FetchSpan plan_fetch(const ByteOrderIndex& index, std::span<const Iris::File::Abstraction::TileEntry> tiles,
+[[nodiscard]] RankSpan plan_fetch(const ByteOrderIndex& index, std::span<const Iris::File::Abstraction::TileEntry> tiles,
                                    ByteRank popped, Iris::File::Size window_bytes, const StateOf& state_of) noexcept;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ //
@@ -73,7 +65,7 @@ struct Reach {
 } // namespace detail
 
 template <TileStateOf StateOf>
-FetchSpan plan_fetch(const ByteOrderIndex& index, std::span<const Iris::File::Abstraction::TileEntry> tiles,
+RankSpan plan_fetch(const ByteOrderIndex& index, std::span<const Iris::File::Abstraction::TileEntry> tiles,
                      ByteRank popped, Iris::File::Size window_bytes, const StateOf& state_of) noexcept
 {
     using detail::Toward;

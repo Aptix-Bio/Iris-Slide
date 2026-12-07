@@ -150,13 +150,13 @@ TEST_CASE("Leaves are packed at open: tiles next to each other in the file share
     const IrisSlide::ByteOrderIndex index(entries, WINDOW);
     REQUIRE(index.leaves() > 0);
 
-    const auto entry_at = [&](std::uint32_t rank) -> const Iris::File::Abstraction::TileEntry& {
+    const auto entry_at = [&entries, &index](std::uint32_t rank) -> const Iris::File::Abstraction::TileEntry& {
         return entries[index.tile_at(IrisSlide::ByteRank{rank})];
     };
     std::uint32_t next_rank = 0;
     std::size_t too_wide = 0, not_full = 0, wrong_span = 0, wrong_holder = 0;
     for (std::uint32_t at = 0; at < index.leaves(); ++at) {
-        const IrisSlide::Leaf& leaf = index.leaf(IrisSlide::LeafIndex{at});
+        const IrisSlide::RankSpan& leaf = index.leaf(IrisSlide::LeafIndex{at});
         const auto first = static_cast<std::uint32_t>(leaf.first);
         const auto end   = static_cast<std::uint32_t>(leaf.end);
         REQUIRE(first == next_rank);   // the leaves partition the ranks, in order

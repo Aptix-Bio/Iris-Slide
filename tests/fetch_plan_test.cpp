@@ -50,7 +50,7 @@ struct Slide {
 };
 
 /// The plan for the popped stream, its tile marked WANTED as a popped tile is.
-IrisSlide::FetchSpan plan(Slide& slide, const IrisSlide::ByteOrderIndex& index)
+IrisSlide::RankSpan plan(Slide& slide, const IrisSlide::ByteOrderIndex& index)
 {
     slide.set(POPPED, TileState::WANTED);
     return IrisSlide::plan_fetch(index, slide.tiles, index.rank_of(slide.at_slot[POPPED]), WINDOW, slide.state_of());
@@ -65,7 +65,7 @@ TEST_CASE("A lone wanted tile is fetched at its exact range", "[Phantom_04]")
 {
     Slide slide;
     const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);
-    const IrisSlide::FetchSpan span = plan(slide, index);
+    const IrisSlide::RankSpan span = plan(slide, index);
     CHECK(span.offset == start_of(POPPED));
     CHECK(span.size == STREAM);
     CHECK(static_cast<std::uint32_t>(span.end) - static_cast<std::uint32_t>(span.first) == 1);
@@ -80,7 +80,7 @@ TEST_CASE("The side holding more wanted tiles within the window sizes the fetch"
     slide.set(7, TileState::WANTED);
     slide.set(13, TileState::WANTED);
     const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);
-    const IrisSlide::FetchSpan span = plan(slide, index);
+    const IrisSlide::RankSpan span = plan(slide, index);
     CHECK(span.offset == start_of(6));
     CHECK(span.offset + span.size == end_of(POPPED));
     CHECK(static_cast<std::uint32_t>(span.end) - static_cast<std::uint32_t>(span.first) == POPPED - 6 + 1);
@@ -95,7 +95,7 @@ TEST_CASE("After the chosen side, the other side's wanted tiles that still fit j
     slide.set(9, TileState::WANTED);
     slide.set(11, TileState::WANTED);
     const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);
-    const IrisSlide::FetchSpan span = plan(slide, index);
+    const IrisSlide::RankSpan span = plan(slide, index);
     CHECK(span.offset == start_of(8));
     CHECK(span.offset + span.size == end_of(11));
 }
@@ -107,7 +107,7 @@ TEST_CASE("On a tie, the side whose wanted tiles lie nearer is chosen", "[Phanto
     slide.set(6, TileState::WANTED);
     slide.set(12, TileState::WANTED);
     const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);
-    const IrisSlide::FetchSpan span = plan(slide, index);
+    const IrisSlide::RankSpan span = plan(slide, index);
     CHECK(span.offset == start_of(POPPED));
     CHECK(span.offset + span.size == end_of(12));
 }
@@ -122,7 +122,7 @@ TEST_CASE("A fetch never spans a tile another fetch holds", "[Phantom_04]")
     slide.set(8, TileState::HELD);
     slide.set(11, TileState::WANTED);
     const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);
-    const IrisSlide::FetchSpan span = plan(slide, index);
+    const IrisSlide::RankSpan span = plan(slide, index);
     CHECK(span.offset == start_of(POPPED));
     CHECK(span.offset + span.size == end_of(11));
     CHECK(span.offset > start_of(8));
@@ -136,7 +136,7 @@ TEST_CASE("A fetch runs across a leaf boundary to the wanted tiles beyond it", "
     slide.set(12, TileState::WANTED);
     slide.set(13, TileState::WANTED);
     const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);
-    const IrisSlide::FetchSpan span = plan(slide, index);
+    const IrisSlide::RankSpan span = plan(slide, index);
     CHECK(span.offset == start_of(POPPED));
     CHECK(span.offset + span.size == end_of(13));
     CHECK(index.leaf_of(span.first) != index.leaf_of(ByteRank{static_cast<std::uint32_t>(span.end) - 1}));
@@ -150,7 +150,7 @@ TEST_CASE("On a tie in count and in distance, the end of the file is chosen", "[
     slide.set(6, TileState::WANTED);
     slide.set(14, TileState::WANTED);
     const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);
-    const IrisSlide::FetchSpan span = plan(slide, index);
+    const IrisSlide::RankSpan span = plan(slide, index);
     CHECK(span.offset == start_of(POPPED));
     CHECK(span.offset + span.size == end_of(14));
 }

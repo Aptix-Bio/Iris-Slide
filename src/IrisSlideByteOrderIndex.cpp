@@ -29,10 +29,10 @@ std::vector<Iris::TileIndex> sorted_by_offset(std::span<const Iris::File::Abstra
 /// the span from the leaf's first byte to the tile's last stays within @p window_bytes, and opens
 /// the next leaf otherwise. Packed once, in one pass, so every leaf is as full as the window allows
 /// given where the one before it ended.
-std::vector<Leaf> leaves_of(const std::vector<Iris::TileIndex>& by_offset,
+std::vector<RankSpan> leaves_of(const std::vector<Iris::TileIndex>& by_offset,
                             std::span<const Iris::File::Abstraction::TileEntry> tiles, Iris::File::Size window_bytes)
 {
-    std::vector<Leaf> leaves;
+    std::vector<RankSpan> leaves;
     for (std::uint32_t at = 0; at < by_offset.size(); ++at) {
         const auto& entry = tiles[by_offset[at]];
         const Iris::File::Offset last = entry.offset + entry.size;
@@ -75,12 +75,12 @@ ByteRank ByteOrderIndex::rank_of(Iris::TileIndex tile) const noexcept
 
 std::uint32_t ByteOrderIndex::leaves() const noexcept { return static_cast<std::uint32_t>(_leaves.size()); }
 
-const Leaf& ByteOrderIndex::leaf(LeafIndex at) const noexcept { return _leaves[static_cast<std::uint32_t>(at)]; }
+const RankSpan& ByteOrderIndex::leaf(LeafIndex at) const noexcept { return _leaves[static_cast<std::uint32_t>(at)]; }
 
 LeafIndex ByteOrderIndex::leaf_of(ByteRank rank) const noexcept
 {
     // The leaves partition the ranks in order, so the holder is the last leaf starting at or before it.
-    const auto after = std::ranges::upper_bound(_leaves, rank, {}, &Leaf::first);
+    const auto after = std::ranges::upper_bound(_leaves, rank, {}, &RankSpan::first);
     return LeafIndex{static_cast<std::uint32_t>(after - _leaves.begin()) - 1};
 }
 } // namespace IrisSlide

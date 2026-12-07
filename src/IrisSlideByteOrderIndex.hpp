@@ -26,9 +26,9 @@ enum class ByteRank : std::uint32_t {};
 /// A leaf's position among the slide's leaves, which lie in ascending file offset.
 enum class LeafIndex : std::uint32_t {};
 
-/// One leaf: the ranks it holds and the file bytes they span, from the first byte of its first
-/// tile's stream to the last byte of its last.
-struct Leaf {
+/// A run of ranks and the file bytes they span, from the first byte of its first tile's stream to
+/// the last byte of its last: a leaf, or the span one planned fetch requests (IrisSlideFetchPlan.hpp).
+struct RankSpan {
     ByteRank                first {};   ///< its first tile's rank
     ByteRank                end {};     ///< one past its last tile's rank
     Iris::File::Offset      offset = 0; ///< the file offset of its first byte
@@ -62,14 +62,14 @@ public:
     /// The number of leaves.
     [[nodiscard]] std::uint32_t leaves() const noexcept;
     /// Leaf @p at, which is below `leaves()`.
-    [[nodiscard]] const Leaf& leaf(LeafIndex at) const noexcept;
+    [[nodiscard]] const RankSpan& leaf(LeafIndex at) const noexcept;
     /// The leaf holding the tile at @p rank, which is below `encoded()`.
     [[nodiscard]] LeafIndex leaf_of(ByteRank rank) const noexcept;
 
 private:
     const std::vector<Iris::TileIndex> _by_offset;   ///< rank to tile
     const std::vector<ByteRank>  _rank;        ///< tile to rank
-    const std::vector<Leaf>      _leaves;      ///< in ascending rank and file offset
+    const std::vector<RankSpan>  _leaves;      ///< in ascending rank and file offset
 };
 } // namespace IrisSlide
 #endif /* IrisSlideByteOrderIndex_hpp */
