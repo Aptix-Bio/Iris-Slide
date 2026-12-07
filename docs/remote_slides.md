@@ -14,6 +14,7 @@ pending queue, the claim of a planned span, the reserved arena, landing a fetch,
 - [Opening a phantom (designed)](#opening-a-phantom-designed)
 - [A miss, the queue and one fetch (designed; the planner built)](#a-miss-the-queue-and-one-fetch-designed-the-planner-built)
 - [A tile's states (designed)](#a-tiles-states-designed)
+- [The tables and their mappings](#the-tables-and-their-mappings)
 - [Planning a fetch](#planning-a-fetch)
 - [The caller's transport](#the-callers-transport)
 
@@ -51,17 +52,18 @@ sequenceDiagram
     F->>Q: pop tile 1234
     F->>T: still WANTED? (held by another fetch: skip it, pop the next)
     F->>P: plan_fetch(the tile's rank, the window, the tiles' states)
-    P->>P: read toward the file's start and its end within the window, stopping before a HELD tile
+    P->>P: read toward the file's start and its end within the window, stopping before a GETTING tile
     P->>P: the side with more wanted tiles sizes the span, then the other side's that still fit
+    P->>P: short of the window's least: free tiles beside it, up to the least
     P-->>F: the span: its ranks, file offset and size (built)
-    F->>T: claim each tile of the span, compare-and-swap to HELD (a claim lost shrinks the span)
+    F->>T: claim each tile of the span, compare-and-swap to GETTING (a claim lost shrinks the span)
     F->>A: reserve exactly the span's bytes
     A-->>F: the reserved region
     F->>S: one GET, Range bytes=offset to offset+size-1
     S-->>A: the reply written straight into the reserved region
     F->>T: land(window, result)
     T->>T: cut the span into tiles, check each tile frame, refuse a stale generation
-    T->>T: publish each arena offset, then HELD to RESIDENT (every tile in the window is kept)
+    T->>T: publish each arena offset, then GETTING to RESIDENT (every tile in the window is kept)
     Note over T,Q: a failed or stale read: its tiles turn WANTED again and are queued again
     V->>T: get_slide_tile(tile 1234) on a later frame
     T-->>V: the resident bytes, decoded by read_slide_tile
@@ -75,25 +77,56 @@ Every change of state is one compare-and-swap, so no thread waits on another; a 
 stateDiagram-v2
     [*] --> FREE: phantom opened
     FREE --> WANTED: a read misses it, queued once
-    FREE --> HELD: inside another tile's planned span
-    WANTED --> HELD: a fetch claims it
-    HELD --> RESIDENT: landed, its frame checked, its generation current
-    HELD --> WANTED: read failed or stale, queued again
+    FREE --> GETTING: inside another tile's planned span
+    WANTED --> GETTING: a fetch claims it
+    GETTING --> RESIDENT: landed, its frame checked, its generation current
+    GETTING --> WANTED: read failed or stale, queued again
     RESIDENT --> [*]: the arena freed with the last owner
 ```
+
+## The tables and their mappings
+
+Two numberings index everything. A **tile index** is IFE's global tile index, the tile's place in the file's tile
+table, the same for every reader of the file. A **rank** is the tile's place among the encoded tiles in file-byte
+order, fixed at open. A tile IFE records as not encoded (`NULL_TILE`) has a tile index and no rank.
+
+| Table | Indexed by | Holds | Written | Status |
+|---|---|---|---|---|
+| Tile entries | tile index | the file offset and size of the tile's stream | at open, from IFE's tile table | built |
+| `rank_of` | tile index | the tile's rank, or `NOT_ENCODED` | at open | built (`ByteOrderIndex`) |
+| `tile_at` | rank | the tile index at that rank | at open | built (`ByteOrderIndex`) |
+| Leaves | leaf index | the first and last rank, the file offset and the size | at open | built (`ByteOrderIndex`) |
+| States | tile index | one atomic byte: FREE, WANTED, GETTING or RESIDENT | by compare-and-swap, as reads miss and fetches claim and land | designed (`TileState` built) |
+| Arena offsets | tile index | where the tile's bytes sit in the phantom's arena | by `land`, before the state turns RESIDENT | designed |
+
+```mermaid
+flowchart LR
+    T["tile index"] -->|"tile entries"| E["file offset, size"]
+    T -->|"rank_of"| R["rank"]
+    R -->|"tile_at"| T
+    R -->|"leaf_of"| L["leaf"]
+    T -->|"states"| S["FREE, WANTED, GETTING, RESIDENT"]
+    T -->|"arena offsets"| A["arena offset"]
+```
+
+Only the states and the arena offsets change after open. The planner walks ranks, reading a tile's state as
+`states[tile_at(rank)]`. `land` stores a tile's arena offset and then its RESIDENT state with release ordering, so a
+reader that loads RESIDENT with acquire ordering sees the offset.
 
 ## Planning a fetch
 
 `plan_fetch` (built) plans the span one range request fetches for a tile taken from the queue:
 
-- It reads each side of the tile, toward the start of the file and toward its end, as far as the window reaches
-  (the caller's bytes per request, given once when the phantom opens), stopping before a tile another fetch holds
-  or the phantom already has (HELD or RESIDENT).
+- It reads each side of the tile, toward the start of the file and toward its end, as far as the window's most
+  reaches (the caller's bytes per request, given once when the phantom opens), stopping before a tile another fetch
+  is getting or the phantom already has (GETTING or RESIDENT): everything past such a tile is another fetch's,
+  finished or in flight, so a span is one run of tiles still to fetch.
 - It chooses the side with more wanted tiles (on a tie, the side whose wanted tiles lie nearer; on a tie again,
   the end of the file), spans to that side's farthest wanted tile, then takes the other side's wanted tiles that
   still fit.
-- The span ends at wanted tiles, so a lone wanted tile keeps its exact range; tiles between wanted ones are
-  fetched and kept, since one request costs less than two.
+- A span shorter than the window's least then takes the free tiles beside it, the chosen side first, so a round
+  trip is not spent on one small tile; it stops where the walk stops. Tiles between wanted ones are fetched and kept,
+  since one request costs less than two.
 
 The sorted tiles are also packed into leaves, runs of tiles whose bytes lie next to each other within the window.
 A span runs across leaf boundaries: the planner reads the sorted order itself.
