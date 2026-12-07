@@ -164,13 +164,13 @@ def slide_of(name: str, data: bytes) -> Example:
 
 
 def title_of(slide: str, series: str, encoding: str) -> str:
-    """A pair's title: its container, then its encoding; a Z-stack, named `<stem>_z<planes>.`, adds its plane count,
-    as Iris AV1, Iris Z-stack (5) AV1, Iris JPEG and DICOM JPEG."""
+    """A pair's title: its container, then its encoding; a Z-stack, named `<stem>_z<planes>.`, gives its plane count
+    on a second line, as Iris AV1, Iris Z-stack / 5 planes AV1, Iris JPEG and DICOM JPEG."""
     codec = encoding.upper()
     if series == DICOM:
         return f"DICOM {codec}"
     stack = Z_STACK.search(slide)
-    return f"Iris Z-stack ({stack.group(1)}) {codec}" if stack else f"Iris {codec}"
+    return f"Iris Z-stack\n{stack.group(1)} planes {codec}" if stack else f"Iris {codec}"
 
 
 def draw(slides: list[Example], theme: str) -> None:

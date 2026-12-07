@@ -30,7 +30,7 @@ The following slides are publicly available at [examples.iris.aptix.bio/test-sli
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/example_slides.dark.svg">
-  <img alt="Each example slide's stored size and its quality relative to the lossless source, a pair of bars each: Iris AV1, Iris Z-stack (5) AV1, Iris JPEG and the DICOM JPEG reference" src="docs/figures/example_slides.light.svg">
+  <img alt="Each example slide's stored size and its quality relative to the lossless source, a pair of bars each: Iris AV1, the Iris Z-stack of 5 planes in AV1, Iris JPEG and the DICOM JPEG reference" src="docs/figures/example_slides.light.svg">
 </picture>
 
 Each example's stored size (bottom axis) and its quality relative to the lossless source (top axis): the PSNR of the finest layer's tiles as a viewer decodes them, the Z-stack's in-focus plane, before a viewer's GPU block encode, against the source's lossless HTJ2K tiles. The AV1 slide with its cipher is about 60 % smaller than the DICOM JPEG reference at 0.25 dB higher PSNR. [docs/figures/example_slides.py](docs/figures/example_slides.py) draws it from the hosted logs.
