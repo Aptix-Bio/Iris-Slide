@@ -129,12 +129,21 @@ inline void wait_resident (const Slide& slide, unsigned layer, unsigned tile)
         if (std::chrono::steady_clock::now() > deadline) throw std::runtime_error
             ("layer " + std::to_string(layer) + ", tile " + std::to_string(tile) + " of the remote slide did not land within " +
              std::to_string(REMOTE_PATIENCE.count()) + " seconds");
-        if (!fetch_remote(phantom)) {
+        const bool requested = fetch_remote(phantom);
+        if (!requested) {
             const py::gil_scoped_release released;
             std::this_thread::sleep_for(REMOTE_POLL);
         }
         raise_if_failed(get_tile_read_info({.slide = slide, .layer = layer, .tile = tile}, info));
     }
+}
+inline Phantom _create_phantom (const std::string& source, Iris::File::Size file_size, Iris::File::Size window_least,
+                                Iris::File::Size window_most, Iris::File::Size capacity, const Context& context)
+{
+    Phantom phantom;
+    raise_if_failed(create_phantom({.context = context, .source = source, .file_size = file_size,
+                                    .window = {.least = window_least, .most = window_most}, .capacity = capacity}, phantom));
+    return phantom;
 }
 // RTM Phantom_01
 /// A slide over HTTP, read through a phantom the call makes: its size from a HEAD request, then its
@@ -146,25 +155,16 @@ inline Slide _open_remote_slide (const std::string& url, const Context& context,
     if (!remote.attr("serves")(url).cast<bool>()) throw std::invalid_argument
         (url + " is not an HTTP or HTTPS URL, which open_remote_slide reads");
     const auto file_size = remote.attr("content_length")(url).cast<Iris::File::Size>();
-    Phantom phantom;
-    raise_if_failed(create_phantom({.context = context, .source = url, .file_size = file_size,
-                                    .window = {.least = window_least, .most = window_most}, .capacity = capacity}, phantom));
+    const Phantom phantom = _create_phantom(url, file_size, window_least, window_most, capacity, context);
     Slide slide;
     raise_if_failed(get_phantom_slide(phantom, slide));
     while (!slide) {
         // No other thread holds the phantom yet, so each call asks for the next opening request.
-        if (!fetch_remote(phantom)) throw std::logic_error("the phantom of " + url + " asked for nothing before it opened");
+        const bool requested = fetch_remote(phantom);
+        if (!requested) throw std::logic_error("the phantom of " + url + " asked for nothing before it opened");
         raise_if_failed(get_phantom_slide(phantom, slide));
     }
     return slide;
-}
-inline Phantom _create_phantom (const std::string& source, Iris::File::Size file_size, Iris::File::Size window_least,
-                                Iris::File::Size window_most, Iris::File::Size capacity, const Context& context)
-{
-    Phantom phantom;
-    raise_if_failed(create_phantom({.context = context, .source = source, .file_size = file_size,
-                                    .window = {.least = window_least, .most = window_most}, .capacity = capacity}, phantom));
-    return phantom;
 }
 /// None before the structure lands, so the stubs say Slide | None.
 inline std::optional<Slide> _get_phantom_slide (const Phantom& phantom)

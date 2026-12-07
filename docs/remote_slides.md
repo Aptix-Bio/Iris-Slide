@@ -155,12 +155,15 @@ sequenceDiagram
 ## One arena, two layers
 
 The phantom keeps everything in one arena, an `Iris::Memory` reservation that costs only the pages written
-(`MAP_NORESERVE`, `SEC_RESERVE`), and places bytes in it with IFE's Builder over that memory:
+(`MAP_NORESERVE`, `SEC_RESERVE`), and places bytes in it with IFE's Builder over that memory. The cached file's
+range is committed when the phantom is made, so a byte no request fetched reads as zero on every platform, where a
+Windows page never committed would fault; on Windows this charges the file's size to the commit limit, and elsewhere
+it is free:
 
 | Arena range | Holds | Written by |
 |---|---|---|
 | `[0, file size)` | the cached remote: the header and summary at 0 and the structure at its own offset, as the file holds them; the tile entries set to `NULL_TILE` | the opening requests, then the structure's completion |
-| the Builder's first claim | the phantom's tile table: one 64-bit state word per tile | the structure's completion |
+| the Builder's first claim | the phantom's tile table: one 64-bit state word per tile, in a claim of the most a file of its size can need, so the windows' room is exactly the capacity | the structure's completion |
 | each later claim | one landed window, its tiles' streams back to back | the transport, then the window's completion |
 
 ```mermaid

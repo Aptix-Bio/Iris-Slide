@@ -101,8 +101,10 @@ class RemoteSlideTest(unittest.TestCase):
         self.assertEqual(len(requests), OPENING_REQUESTS)
         for tile in range(TILES):
             self.assertFalse(slide.get_tile_read_info(TOP_LAYER, tile).resident)
-        while Slide.fetch_missing(phantom, fetch):
+        requested = Slide.fetch_missing(phantom, fetch)
+        while requested:
             self.assertLessEqual(len(requests), OPENING_REQUESTS + TILES)
+            requested = Slide.fetch_missing(phantom, fetch)
         windows = len(requests) - OPENING_REQUESTS
         self.assertGreater(windows, 0)
         self.assertLess(windows, TILES)

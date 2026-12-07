@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <climits>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -63,6 +65,12 @@ constexpr std::uint64_t resident(std::uint16_t planes, Iris::File::Offset at) no
 }
 constexpr std::uint16_t planes_in(std::uint64_t word) noexcept { return static_cast<std::uint16_t>(word >> STATE_BITS & PLANES_MASK); }
 constexpr Iris::File::Offset offset_in(std::uint64_t word) noexcept { return word >> OFFSET_SHIFT; }
+
+/// Where a tile entry's OFFSET field lies, and its width: IFE generates no store for one field, so the
+/// entry is set to NULL_TILE with IFE's own 40-bit store, which this ties to the field's generated size.
+constexpr Iris::File::Size TILE_ENTRY_OFFSET = blocks::TILE_OFFSETS::TILE_OFFSET::offset::OFFSET;
+static_assert(blocks::TILE_OFFSETS::TILE_OFFSET::size::OFFSET * CHAR_BIT == std::bit_width(Iris::File::U40_MAX),
+              "store_u40 writes exactly the OFFSET field IFE generates");
 
 /// Where IFE's Builder starts claiming: the cached file's end, rounded up so the tile table, the first
 /// claim, is aligned for std::atomic_ref.
@@ -119,6 +127,10 @@ _window     (desc.window),
 _arena      (reserve_arena(arena_bytes)),
 _builder    (Iris::File::Builder::create({.memory = &_arena, .head = claims_from(desc.file_size)}))
 {
+    // The whole cache committed now, so every byte of it reads, as zeros where nothing was fetched:
+    // a Windows anonymous arena faults on a page never committed (IrisMemory.hpp), and a hostile
+    // offset may point into the gap the requests leave. A no-op on POSIX; the Builder commits its claims.
+    _arena.commit(0, _file_size);
 }
 
 Phantom_t::Opened::Opened(std::vector<TileEntry>&& remote_tiles, Iris::File::Size window_most, std::span<std::uint64_t> state_words,
@@ -153,8 +165,6 @@ void Phantom_t::next(const Phantom& self, FetchRequest& request)
 void Phantom_t::request_opening(const Phantom& self, Stage wanted, Stage getting, Kind kind, ByteRange range,
                                 FetchRequest& request)
 {
-    // Committed first: a Windows anonymous arena commits each range before a write (IrisMemory.hpp).
-    _arena.commit(range.offset, range.size);
     // Lost to another thread's fetch_missing, which asks for it instead.
     if (!_stage.compare_exchange_strong(wanted, getting, std::memory_order_acq_rel)) return;
     request = {.source = _source, .range = range, .destination = destination(range.offset, range.size),
@@ -172,7 +182,8 @@ void Phantom_t::request_window(const Phantom& self, FetchRequest& request)
     std::uint64_t identity = 0;
     for (; popped; popped = wanted.pop()) {
         identity = _fetches.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (claim(*popped, identity)) break;
+        const bool won = claim(*popped, identity);
+        if (won) break;
     }
     if (!popped) return;   // nothing is wanted
     const auto state_of = [&opened](Iris::TileIndex tile) noexcept {
@@ -183,8 +194,16 @@ void Phantom_t::request_window(const Phantom& self, FetchRequest& request)
     // The plan's tiles claimed outward from the popped one; the first lost to another fetch ends its side.
     std::uint32_t first = at;
     std::uint32_t end = at + 1;
-    while (first > static_cast<std::uint32_t>(plan.first) && claim(opened.index.tile_at(ByteRank {first - 1}), identity)) --first;
-    while (end < static_cast<std::uint32_t>(plan.end) && claim(opened.index.tile_at(ByteRank {end}), identity)) ++end;
+    while (first > static_cast<std::uint32_t>(plan.first)) {
+        const bool won = claim(opened.index.tile_at(ByteRank {first - 1}), identity);
+        if (!won) break;
+        --first;
+    }
+    while (end < static_cast<std::uint32_t>(plan.end)) {
+        const bool won = claim(opened.index.tile_at(ByteRank {end}), identity);
+        if (!won) break;
+        ++end;
+    }
     // From here the tiles are this window's: a throw before the request is handed out wants them again.
     ByteRange range;
     Iris::File::Offset landing = 0;
@@ -299,10 +318,15 @@ void Phantom_t::land_structure()
         if (why) throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED,
             "global tile " + std::to_string(tile) + " (OFFSET " + std::to_string(remote[tile].offset) + ", SIZE " +
             std::to_string(remote[tile].size) + ") " + why + " of " + std::to_string(_file_size) + " bytes"));
-        Iris::File::store_u40(base + entry.__offset + blocks::TILE_OFFSETS::TILE_OFFSET::offset::OFFSET, NULL_TILE);
+        Iris::File::store_u40(base + entry.__offset + TILE_ENTRY_OFFSET, NULL_TILE);
     }
     // The phantom's own tile table, the Builder's first claim past the cache: fresh pages, every tile FREE.
-    const Iris::File::Offset table_at = _builder->claim(Iris::File::Size {count} * sizeof(std::uint64_t));
+    // It claims the whole bound create_phantom reserved for it, so the windows' room is exactly the
+    // capacity; the bound's pages past the table are never touched.
+    if (Iris::File::Size {count} * sizeof(std::uint64_t) > table_bound(_file_size)) throw std::logic_error
+        ("the tile offsets array holds " + std::to_string(count) + " entries, past the table bound of a " +
+         std::to_string(_file_size) + "-byte file");
+    const Iris::File::Offset table_at = _builder->claim(table_bound(_file_size));
     const std::span<std::uint64_t> states(reinterpret_cast<std::uint64_t*>(base + table_at), count);
     // The Parser borrows the arena's first file-size bytes; the Slide lifts them now, refusing with
     // IFE's Result a structure IFE refuses (D12).
