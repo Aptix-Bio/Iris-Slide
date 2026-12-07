@@ -22,12 +22,20 @@ This repository provides extremely fast slide access through a simple API. Avail
 > **This tool is in Beta**: There may be minor bugs present (some major) with edge conditions. If you notice them, please [open an issue](https://github.com/Aptix-Bio/Iris-Slide/issues) and we will address them as soon as we are able.
 
 # Example Slides
-The following Iris slides are publicly available at [examples.iris.aptix.bio/test-slides](https://examples.iris.aptix.bio/test-slides/SHA256SUMS), each listed with its SHA-256 in [SHA256SUMS](https://examples.iris.aptix.bio/test-slides/SHA256SUMS):
-* [htj2k_rpcl.jpeg.iris](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg.iris) (158 MB): JPEG tiles
-* [htj2k_rpcl.av1.iris](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.av1.iris) (137 MB): AV1 tiles
-* [htj2k_rpcl_z5.av1.iris](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl_z5.av1.iris) (179 MB): AV1 tiles in a five-plane Z-stack, emulated from the same slide by blurring each plane by its distance from focus
+The following slides are publicly available at [examples.iris.aptix.bio/test-slides](https://examples.iris.aptix.bio/test-slides/SHA256SUMS), each listed with its SHA-256 in [SHA256SUMS](https://examples.iris.aptix.bio/test-slides/SHA256SUMS) and hosted beside the log its encode wrote:
+* [htj2k_rpcl.av1.iris](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.av1.iris) (50.3 MB, [log](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.av1.log)): AV1 tiles at quality 80 with the slide's cipher, its model and a 16-entry codebook
+* [htj2k_rpcl_z5.av1.iris](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl_z5.av1.iris) (70.1 MB, [log](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl_z5.av1.log)): AV1 tiles at quality 80 in a five-plane Z-stack, emulated from the same slide by blurring each plane by its distance from focus, with the slide's model
+* [htj2k_rpcl.jpeg.iris](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg.iris) (94.1 MB, [log](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg.log)): JPEG tiles at quality 80 with the slide's cipher
+* [htj2k_rpcl.jpeg90.dcm](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg90.dcm) (125.0 MB, [log](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg90.log)): the same slide as a DICOM whole-slide image of JPEG quality 90 tiles (4:2:2), the reference the Iris slides are compared with
 
-All three are encoded by Iris Slide from one H&E whole-slide image of rhabdomyosarcoma, *DICOM converted whole slide hematoxylin and eosin images of rhabdomyosarcoma from Children's Oncology Group trials* (Clunie et al., NCI Imaging Data Commons collection RMS-Mutation-Prediction, [doi:10.5281/zenodo.8225131](https://doi.org/10.5281/zenodo.8225131)), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: re-encoded from the DICOM source's HTJ2K tiles into Iris files, and the Z-stack's planes emulated.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/example_slides.dark.svg">
+  <img alt="Each example slide's stored size and its quality relative to the lossless source, a pair of bars each: Iris AV1 quality 80, the Iris AV1 Z-stack, Iris JPEG quality 80 and the DICOM JPEG quality 90 reference" src="docs/figures/example_slides.light.svg">
+</picture>
+
+Each example's stored size (bottom axis) and its quality relative to the lossless source (top axis): the PSNR of the finest layer's tiles as a viewer decodes them, the Z-stack's in-focus plane, before a viewer's GPU block encode, against the source's lossless HTJ2K tiles. The AV1 slide with its cipher is about 60 % smaller than the DICOM JPEG reference at 0.25 dB higher PSNR. [docs/figures/example_slides.py](docs/figures/example_slides.py) draws it from the hosted logs.
+
+All four are made from one H&E whole-slide image of rhabdomyosarcoma, *DICOM converted whole slide hematoxylin and eosin images of rhabdomyosarcoma from Children's Oncology Group trials* (Clunie et al., NCI Imaging Data Commons collection RMS-Mutation-Prediction, [doi:10.5281/zenodo.8225131](https://doi.org/10.5281/zenodo.8225131)), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: re-encoded from the DICOM source's lossless HTJ2K tiles into Iris files and a JPEG DICOM, the Z-stack's planes emulated, and the source's patient and specimen identifiers replaced by a synthetic test patient's, which each Iris slide carries as its clinical stream.
 
 # Encoding Slide Files
 
