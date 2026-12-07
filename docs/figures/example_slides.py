@@ -23,7 +23,9 @@
 import argparse
 import hashlib
 import re
+import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -42,10 +44,11 @@ SUMS = "SHA256SUMS"
 # The fixture host refuses Python's default User-Agent.
 USER_AGENT = "Iris-Slide-figures/1.0 (example_slides.py)"
 TIMEOUT_SECONDS = 30
+MAX_LOG_BYTES = 1 << 20   # a log is a few hundred bytes; anything past a MiB is not one
 BYTES_PER_MB = 1_000_000
 REQUIRED = ("slide", "encoding", "quality", "final_psnr_db", "slide_bytes")
-DICOM = "dicom"
-Z_STACK = re.compile(r"_z(\d+)\.")   # a Z-stack's file name carries its plane count   # the `container` value of the DICOM reference's log
+DICOM = "dicom"   # the `container` value of the DICOM reference's log
+Z_STACK = re.compile(r"_z(\d+)\.")   # a Z-stack's file name carries its plane count
 THEMES = {"light": 0, "dark": 1}   # a file's name part, and the index of its color in COLOURS
 
 # The series a pair can belong to: (legend text, color name in COLOURS). The DICOM reference wears the muted ink.
@@ -56,15 +59,40 @@ TINT = 0.55   # how far the PSNR bar's fill moves from its series color toward t
 HEADROOM = 1.3   # room right of the longest bar for its printed value
 LABEL_OFFSET_POINTS = 5
 ROW_INCHES = 1.25
+FIGURE_WIDTH_INCHES = 10
+FIGURE_MARGIN_INCHES = 1.6   # the two axes' labels and the legend, above and below the rows
+LEGEND_BAND = 0.07   # the fraction of the figure's height below the plot kept for the legend
+FONT_SIZE = 10
+SMALL_FONT_SIZE = 9   # the printed values and the legend
+OUTLINE_WIDTH = 1.2   # the PSNR bar's outline in its series color
+GRID_WIDTH = 0.8
+TOP_PAD = 0.4   # above the first pair, in rows
+BOTTOM_PAD = 0.5   # below the last pair, in rows
+
+
+@dataclass(frozen=True)
+class Example:
+    """One hosted slide as the figure draws it."""
+    series: str   # a key of SERIES
+    name: str     # the slide's file name on the host
+    title: str    # the pair's title, from title_of()
+    psnr_db: float
+    size_mb: float
 
 
 def fetch(url: str) -> bytes:
-    """The bytes at an http(s) URL; a failure raises with the URL."""
+    """The bytes at an http(s) URL, at most MAX_LOG_BYTES; a failure raises naming the URL."""
     if urlsplit(url).scheme not in ("http", "https"):
         raise ValueError(f"{url}: only http and https addresses are read")
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-        return response.read()
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+            data: bytes = response.read(MAX_LOG_BYTES + 1)
+    except urllib.error.URLError as error:
+        raise ValueError(f"{url}: {error}") from error
+    if len(data) > MAX_LOG_BYTES:
+        raise ValueError(f"{url}: longer than {MAX_LOG_BYTES} bytes, so not a log or a checksum list")
+    return data
 
 
 def logs_from(source: str) -> dict[str, bytes]:
@@ -108,7 +136,7 @@ def parse(name: str, data: bytes) -> dict[str, str]:
     return values
 
 
-def slide_of(name: str, data: bytes) -> dict:
+def slide_of(name: str, data: bytes) -> Example:
     """One slide's drawn numbers; a log missing a key, or holding a value that is not a number, is refused."""
     values = parse(name, data)
     for key in REQUIRED:
@@ -122,8 +150,8 @@ def slide_of(name: str, data: bytes) -> dict:
     series = DICOM if values.get("container") == DICOM else values["encoding"]
     if series not in SERIES:
         raise ValueError(f"{name}: the encoding {values['encoding']!r} has no series; known: {', '.join(SERIES)}")
-    return {"series": series, "name": values["slide"], "title": title_of(values["slide"], series, values["encoding"], quality),
-            "psnr_db": psnr, "size_mb": size / BYTES_PER_MB}
+    return Example(series=series, name=values["slide"], title=title_of(values["slide"], series, values["encoding"], quality),
+                   psnr_db=psnr, size_mb=size / BYTES_PER_MB)
 
 
 def title_of(slide: str, series: str, encoding: str, quality: int) -> str:
@@ -136,50 +164,55 @@ def title_of(slide: str, series: str, encoding: str, quality: int) -> str:
     return f"Iris Z-stack ({encoding.upper()}z{stack.group(1)}q{quality})" if stack else f"Iris ({codec})"
 
 
-def draw(slides: list[dict], theme: str) -> None:
+def draw(slides: list[Example], theme: str) -> None:
     """One plot, a pair of bars a slide: size from the bottom axis, PSNR from the top, written to the theme's file."""
     color = {name: pair[THEMES[theme]] for name, pair in COLOURS.items()}
-    tint = lambda name: to_hex([c + (s - c) * TINT for c, s in zip(to_rgb(color[name]), to_rgb(color["surface"]))])
-    plt.rcParams.update({"svg.fonttype": "none", "svg.hashsalt": "example-slides", "font.size": 10,
+
+    def tint(name: str) -> str:
+        """The series color moved TINT of the way toward the surface: the PSNR bar's fill."""
+        (r, g, b), (sr, sg, sb) = to_rgb(color[name]), to_rgb(color["surface"])
+        return to_hex((r + (sr - r) * TINT, g + (sg - g) * TINT, b + (sb - b) * TINT))
+
+    plt.rcParams.update({"svg.fonttype": "none", "svg.hashsalt": "example-slides", "font.size": FONT_SIZE,
                          "axes.edgecolor": color["muted"], "axes.labelcolor": color["ink"],
                          "xtick.color": color["muted"], "ytick.color": color["ink"]})
-    figure, size_axis = plt.subplots(figsize=(10, ROW_INCHES * len(slides) + 1.6), facecolor=color["surface"])
+    figure, size_axis = plt.subplots(figsize=(FIGURE_WIDTH_INCHES, ROW_INCHES * len(slides) + FIGURE_MARGIN_INCHES), facecolor=color["surface"])
     psnr_axis = size_axis.twiny()   # the same rows, a second x scale
     size_rows = [i * PAIR_STEP for i in range(len(slides))]
     psnr_rows = [row + BAR_HEIGHT for row in size_rows]
-    names = [SERIES[s["series"]][1] for s in slides]
-    size_values, psnr_values = [s["size_mb"] for s in slides], [s["psnr_db"] for s in slides]
+    names = [SERIES[s.series][1] for s in slides]
+    size_values, psnr_values = [s.size_mb for s in slides], [s.psnr_db for s in slides]
     # Each pair's title and bars link to its slide on the public host, whichever source the logs came from.
-    urls = [DEFAULT_SOURCE + quote(s["name"]) for s in slides]
+    urls = [DEFAULT_SOURCE + quote(s.name) for s in slides]
     size_bars = size_axis.barh(size_rows, size_values, height=BAR_HEIGHT, color=[color[n] for n in names])
     psnr_bars = psnr_axis.barh(psnr_rows, psnr_values, height=BAR_HEIGHT, color=[tint(n) for n in names],
-                               edgecolor=[color[n] for n in names], linewidth=1.2)
+                               edgecolor=[color[n] for n in names], linewidth=OUTLINE_WIDTH)
     for bars in (size_bars, psnr_bars):
         for bar, url in zip(bars, urls):
             bar.set_url(url)
     for axis, rows, values, text in ((size_axis, size_rows, size_values, "{:.1f} MB"), (psnr_axis, psnr_rows, psnr_values, "{:.2f} dB")):
         for row, value in zip(rows, values):
             axis.annotate(text.format(value), (value, row), textcoords="offset points", xytext=(LABEL_OFFSET_POINTS, 0),
-                          va="center", fontsize=9, color=color["ink"])
+                          va="center", fontsize=SMALL_FONT_SIZE, color=color["ink"])
         axis.set_xlim(0, max(values) * HEADROOM)
         axis.set_facecolor(color["surface"])
         axis.spines["left"].set_visible(False)
-    size_axis.grid(True, axis="x", color=color["grid"], linewidth=0.8)
+    size_axis.grid(True, axis="x", color=color["grid"], linewidth=GRID_WIDTH)
     size_axis.set_axisbelow(True)
     size_axis.set_xlabel("Stored size (MB)")
     psnr_axis.set_xlabel("Quality relative to lossless (PSNR; dB \u2014 higher better)")
     centers = [row + BAR_HEIGHT / 2 for row in size_rows]
-    size_axis.set_yticks(centers, [s["title"] for s in slides])
+    size_axis.set_yticks(centers, [s.title for s in slides])
     for label, url in zip(size_axis.get_yticklabels(), urls):
         label.set_url(url)
     size_axis.tick_params(axis="y", length=0)
-    size_axis.set_ylim(size_rows[-1] + 2 * BAR_HEIGHT + 0.5, -BAR_HEIGHT / 2 - 0.4)   # the first slide at the top
-    used = [series for series in SERIES if any(s["series"] == series for s in slides)]
+    size_axis.set_ylim(size_rows[-1] + 2 * BAR_HEIGHT + BOTTOM_PAD, -BAR_HEIGHT / 2 - TOP_PAD)   # the first slide at the top
+    used = [series for series in SERIES if any(s.series == series for s in slides)]
     keys = [Patch(facecolor=color[SERIES[series][1]]) for series in used]
-    keys += [Patch(facecolor=color["muted"]), Patch(facecolor=tint("muted"), edgecolor=color["muted"], linewidth=1.2)]
+    keys += [Patch(facecolor=color["muted"]), Patch(facecolor=tint("muted"), edgecolor=color["muted"], linewidth=OUTLINE_WIDTH)]
     figure.legend(keys, [SERIES[series][0] for series in used] + ["Stored size, bottom axis", "Quality, top axis (tinted)"],
-                  loc="lower center", ncol=len(keys), frameon=False, labelcolor=color["ink"], fontsize=9)
-    figure.tight_layout(rect=(0, 0.07, 1, 1))
+                  loc="lower center", ncol=len(keys), frameon=False, labelcolor=color["ink"], fontsize=SMALL_FONT_SIZE)
+    figure.tight_layout(rect=(0, LEGEND_BAND, 1, 1))
     figure.savefig(HERE / f"example_slides.{theme}.svg", facecolor=color["surface"], metadata={"Date": None})
 
 
