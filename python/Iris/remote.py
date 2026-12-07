@@ -72,7 +72,9 @@ def _reply(url: str, method: str, headers: dict[str, str]) -> Iterator[http.clie
     try:
         try:
             reply = _sent(connection, method, target, sent)
-        except (ConnectionResetError, BrokenPipeError):   # http.client's RemoteDisconnected is a ConnectionResetError
+        # How a host's close reaches a kept connection: http.client's RemoteDisconnected (a
+        # ConnectionResetError) or a reset on POSIX, an abort on Windows, a broken pipe on the send.
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
             if not reused:
                 raise
             connection.close()

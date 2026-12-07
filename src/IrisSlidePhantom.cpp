@@ -535,12 +535,17 @@ std::span<std::byte> Phantom_t::destination(Iris::File::Offset at, Iris::File::S
 
 // RTM Phantom_04
 /// The bytes a request for tiles may span: PhantomDesc's window, or one sized from the link
-/// (LINK_WINDOW_FLOOR). Before any request has landed the rate is 0, and the window is the floor.
+/// (LINK_WINDOW_FLOOR). Until both measures hold a landed request's, the window is the floor: before
+/// any request has landed, and when a relaxed read sees one measure noted and not yet the other.
 WindowBytes Phantom_t::window() const noexcept
 {
     if (_window) return *_window;
-    const std::chrono::duration<double> quickest {std::chrono::nanoseconds(_quickest.load(std::memory_order_relaxed))};
-    const double moved = WINDOW_IN_QUICKEST_TIMES * static_cast<double>(_rate.load(std::memory_order_relaxed)) * quickest.count();
+    const std::uint64_t quickest = _quickest.load(std::memory_order_relaxed);
+    const std::uint64_t rate = _rate.load(std::memory_order_relaxed);
+    if (rate == 0 || quickest == std::numeric_limits<std::uint64_t>::max())
+        return {.least = LINK_WINDOW_FLOOR, .most = LINK_WINDOW_FLOOR * LINK_WINDOW_SPREAD};
+    const std::chrono::duration<double, std::nano> took {static_cast<double>(quickest)};
+    const double moved = WINDOW_IN_QUICKEST_TIMES * static_cast<double>(rate) * std::chrono::duration<double>(took).count();
     const auto least = static_cast<Iris::File::Size>(
         std::clamp(moved, static_cast<double>(LINK_WINDOW_FLOOR), static_cast<double>(LINK_WINDOW_CEILING)));
     return {.least = least, .most = least * LINK_WINDOW_SPREAD};
