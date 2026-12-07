@@ -11,22 +11,22 @@ offset when the phantom opens, `src/IrisSlideByteOrderIndex.hpp`) and the fetch 
 `src/IrisSlideFetchPlan.hpp`). Planned, and described here as designed: opening a phantom, its tile table and
 pending queue, the claim of a planned span, the reserved arena, landing a fetch, and the public reads.
 
-- [Opening a phantom](#opening-a-phantom)
-- [A miss, the queue and one fetch](#a-miss-the-queue-and-one-fetch)
-- [A tile's states](#a-tiles-states)
+- [Opening a phantom (designed)](#opening-a-phantom-designed)
+- [A miss, the queue and one fetch (designed; the planner built)](#a-miss-the-queue-and-one-fetch-designed-the-planner-built)
+- [A tile's states (designed)](#a-tiles-states-designed)
 - [Planning a fetch](#planning-a-fetch)
 - [The caller's transport](#the-callers-transport)
 
-## Opening a phantom
+## Opening a phantom (designed)
 
 The caller reads the first bytes of the file itself: the file header and, when the file has one, the
 [Iris File Extension](https://github.com/Aptix-Bio/Iris-File-Extension)'s summary block right after it, which
-names the byte range of every block a reader needs first, so a slide opens in two requests. `create_phantom` reads
+names the byte range of every block a reader needs first, so a slide that carries the block opens in two requests. `create_phantom` reads
 each metadata block with the Iris File Extension's generated readers, checks the bounds its reads depend on, and
 sorts the encoded tiles by file offset once. The tiles' order is fixed for the file's life, so the sorted order is
 an array, never rebalanced, and every thread reads it without synchronization.
 
-## A miss, the queue and one fetch
+## A miss, the queue and one fetch (designed; the planner built)
 
 A read never waits. A tile that has not landed is reported as not resident, as a value, and queued once; a fetch
 thread of the caller's takes it from the queue, the phantom plans the range around it, and the caller's transport
@@ -67,7 +67,7 @@ sequenceDiagram
     T-->>V: the resident bytes, decoded by read_slide_tile
 ```
 
-## A tile's states
+## A tile's states (designed)
 
 Every change of state is one compare-and-swap, so no thread waits on another; a thread that loses a claim moves on.
 
@@ -99,8 +99,8 @@ A span runs across leaf boundaries: the planner reads the sorted order itself.
 
 **What decides the number of requests is the file's order.** On a simulated slide of 200,000 tiles of 4 to 24 KiB,
 with 2,000 views of 8 × 5 tiles, a window of 128 KiB took 13.1 requests a view when the encoder's threads wrote the
-tiles shuffled in runs of 16, and 5.8 when the tiles were written row by row. Planning took 50 to 130 nanoseconds,
-against a round trip of tens of milliseconds to an object store.
+tiles shuffled in runs of 16, and 5.8 when the tiles were written row by row. Planning took 50 to 130 nanoseconds a
+fetch.
 
 ## The caller's transport
 
