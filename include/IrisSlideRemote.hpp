@@ -54,24 +54,24 @@
 #include <utility>
 #include <vector>
 
-#include "IFE_Primitives.hpp"   // Iris::File::Offset and Iris::File::Size, which ByteRange and the requests name
+#include "IFE_Primitives.hpp"   // Offset and Size, which ByteRange and the requests name
 #include "IrisFileTypes.hpp"
 #include "IrisSlideTypes.hpp"
 #include "IrisTypes.hpp"
 
 namespace IrisSlide {
 /// The cache behind a remote slide, which a caller never names: the Slide holds it.
-class Phantom_t;
+class RemoteSlide_t;
 
 // RTM Phantom_04
 /// The bytes one request for tiles may span: at least `least`, so a request is not spent on one
 /// small tile when free tiles lie beside it, and at most `most`, the bytes one connection carries in a request. Both in
 /// bytes; `least` at most `most`.
 struct RequestBytes {
-    Iris::File::Size least = 0;
-    Iris::File::Size most  = 0;
+    Size least = 0;
+    Size most  = 0;
 };
-/// A request size taken from the link (RemoteSlideOpenInfo::request_size left empty): its least is the bytes the link
+/// A request size taken from the link (RemoteSlideDesc::request_size left empty): its least is the bytes the link
 /// moves in about one round trip, twice the most bytes per second a request has moved times the
 /// shortest time a request has taken, from hand-out to completion, kept between LINK_REQUEST_FLOOR and
 /// LINK_REQUEST_CEILING; its most is LINK_REQUEST_SPREAD times its least. Each request that arrives updates
@@ -79,18 +79,18 @@ struct RequestBytes {
 /// the one before, until a request spends about as long in transfer as in waiting for its first byte
 /// (decided 2026-12-07: the hosted test slide, 248 ms a request, took 29 requests and 8.1 s for a
 /// 16 x 16-tile view at a fixed 64 to 256 KiB, and 2 requests and 1.9 s at 4 to 16 MiB).
-constexpr Iris::File::Size LINK_REQUEST_FLOOR   = Iris::File::Size {64} << 10;
+constexpr Size LINK_REQUEST_FLOOR   = Size {64} << 10;
 /// The most a request size taken from the link takes as its least: the bytes a link of 1 Gbit/s moves in
 /// about 134 ms, so one request claims at most four times this of the cache on the fastest link.
-constexpr Iris::File::Size LINK_REQUEST_CEILING = Iris::File::Size {16} << 20;
+constexpr Size LINK_REQUEST_CEILING = Size {16} << 20;
 /// A request sized from the link takes wanted tiles up to this many times its least, so a view whose
 /// tiles were all read before the fetch fills fewer, larger requests.
-constexpr Iris::File::Size LINK_REQUEST_SPREAD  = 4;
+constexpr Size LINK_REQUEST_SPREAD  = 4;
 
 /// A range of the remote file's bytes: `size` bytes from byte `offset`.
 struct ByteRange {
-    Iris::File::Offset offset = 0;
-    Iris::File::Size   size   = 0;
+    Offset offset = 0;
+    Size   size   = 0;
     bool operator== (const ByteRange&) const = default;
 };
 
@@ -106,7 +106,7 @@ struct RemoteTile {
 // RTM Phantom_01
 /// What open_remote_slide needs: the remote file's name, and how the slide may spend requests and memory.
 /// The file's length comes from its own header, in the first request, so nothing is asked of the store before.
-struct RemoteSlideOpenInfo {
+struct RemoteSlideDesc {
     Context          context   = nullptr;          ///< the codec context the slide decodes with; null makes one
     /// The remote file as the network function names it (a URL, an object key), handed back in every
     /// FetchRequest, so one network function serves every remote slide, and named in every refusal.
@@ -117,7 +117,7 @@ struct RemoteSlideOpenInfo {
     /// The bytes the cache keeps for tiles; 0 keeps as many as the file holds. Every tile that arrives
     /// stays until the slide's last owner lets it go (D13). A request is held to the room left, so a
     /// full cache refuses only a wanted tile that does not fit.
-    Iris::File::Size capacity  = 0;
+    Size capacity  = 0;
     /// Whether the slide keeps the index of each tile that arrives for drain_on_received_callbacks;
     /// false, the default, keeps none, for a caller that never drains.
     bool keep_retrieved_tile_indices = false;
@@ -130,14 +130,14 @@ struct Request {
     enum class Kind : std::uint8_t { HEADER, STRUCTURE, TILES };
     Kind               kind     = Kind::TILES;
     ByteRange          range    {};   ///< the file bytes asked for
-    Iris::File::Offset at       = 0;  ///< where in the cache they go
+    Offset at       = 0;  ///< where in the cache they go
     std::uint64_t      identity = 0;  ///< a request's: its tiles' state words carry it while it is in flight
     std::uint32_t      first    = 0;  ///< a request's tiles, by their place in file order: [first, end)
     std::uint32_t      end      = 0;
     /// When the request was handed out: a request sized from the link is measured from here.
     std::chrono::steady_clock::time_point sent {};
     std::uint32_t      next     = 0;  ///< a request's first tile not yet readable, in file order
-    Iris::File::Size   received = 0;  ///< the bytes the network function has said are written, from the range's start
+    Size   received = 0;  ///< the bytes the network function has said are written, from the range's start
 };
 } // namespace detail
 
@@ -183,21 +183,21 @@ public:
     /// tile alone asked for again into its own bytes, as the completion refuses one (each frame is checked
     /// on its own, so a later tile whose frame passes is whole). The opening's requests accept it and
     /// complete whole.
-    [[nodiscard]] IRIS_EXPORT Iris::Result on_received(Iris::File::Size received) noexcept;
+    [[nodiscard]] IRIS_EXPORT Iris::Result on_received(Size received) noexcept;
     /// Whether this completion still has a request to complete.
-    explicit operator bool () const noexcept { return _phantom != nullptr; }
+    explicit operator bool () const noexcept { return _remote != nullptr; }
 
 private:
-    friend class Phantom_t;
-    FetchCompletion(std::shared_ptr<Phantom_t> phantom, const detail::Request& request) noexcept
-        : _phantom(std::move(phantom)), _request(request) {}
-    std::shared_ptr<Phantom_t> _phantom;   ///< the cache the request is for; empty once completed
+    friend class RemoteSlide_t;
+    FetchCompletion(std::shared_ptr<RemoteSlide_t> remote, const detail::Request& request) noexcept
+        : _remote(std::move(remote)), _request(request) {}
+    std::shared_ptr<RemoteSlide_t> _remote;   ///< the cache the request is for; empty once completed
     detail::Request            _request;   ///< which request, as the cache issued it
 };
 
 /// One range the slide asks the caller's network function for.
 struct FetchRequest {
-    std::string_view     source;        ///< RemoteSlideOpenInfo::source, valid while the request is
+    std::string_view     source;        ///< RemoteSlideDesc::source, valid while the request is
     ByteRange            range;         ///< the remote file's bytes to read
     std::span<std::byte> destination;   ///< exactly range.size bytes in the cache, to write them into
     std::uint32_t        tiles = 0;     ///< the encoded tiles a request carries, for the network function's own accounting; 0 for the opening's requests
@@ -215,7 +215,7 @@ template <class F>
 concept OnTilesReceived = std::is_nothrow_invocable_v<F&, std::span<const RemoteTile>>;
 
 // RTM Phantom_01
-/// Opens the remote slide @p info names into @p slide, reading its structure through @p network_fn: the
+/// Opens the remote slide @p desc names into @p slide, reading its structure through @p network_fn: the
 /// file header and IFE's file summary after it first, then the span of blocks the summary names (for a
 /// slide written without the summary, the span from the tile table and then the blocks it names below it),
 /// one request at a time, waiting for each, as a local slide's open reads its file's structure. It returns
@@ -228,7 +228,7 @@ concept OnTilesReceived = std::is_nothrow_invocable_v<F&, std::span<const Remote
 /// own Result; bytes refused return the refusal the completion returns. A failure leaves @p slide
 /// unchanged. Safe on any thread.
 template <NetworkFn Network>
-[[nodiscard]] Iris::Result open_remote_slide (const RemoteSlideOpenInfo& info, Network&& network_fn, Slide& slide) noexcept;
+[[nodiscard]] Iris::Result open_remote_slide (const RemoteSlideDesc& desc, Network&& network_fn, Slide& slide) noexcept;
 
 // RTM Phantom_04
 /// Hands @p network_fn the next request for the tiles reads of @p slide found missing, inline, before
@@ -250,7 +250,7 @@ template <NetworkFn Network>
 /// (FetchCompletion::on_received), so a caller that drains as it goes, once a frame say, is told of each
 /// tile once, soon after it arrives, on a thread of its own and never the network function's (decided
 /// 2026-12-08: nothing may slow the thread draining the socket). The tiles are kept only for a slide
-/// opened with RemoteSlideOpenInfo::keep_retrieved_tile_indices; for another, and for a slide opened from
+/// opened with RemoteSlideDesc::keep_retrieved_tile_indices; for another, and for a slide opened from
 /// a local file, nothing is drained. No slide is SlideError::REMOTE_FETCH_FAILED. Safe on any thread.
 template <OnTilesReceived OnReceived>
 [[nodiscard]] Iris::Result drain_on_received_callbacks (const Slide& slide, OnReceived&& on_tiles_received) noexcept;
@@ -288,29 +288,29 @@ template <OnTilesReleased OnReleased>
 
 namespace detail {
 /// The cache behind a remote slide, as the templates above pass it to the library's built halves.
-using Remote = std::shared_ptr<Phantom_t>;
-/// open_remote_slide's first half: the cache for @p info, nothing read.
-[[nodiscard]] IRIS_EXPORT Iris::Result create_remote (const RemoteSlideOpenInfo& info, Remote& remote) noexcept;
+using RemoteSlide = std::shared_ptr<RemoteSlide_t>;
+/// open_remote_slide's first half: the cache for @p desc, nothing read.
+[[nodiscard]] IRIS_EXPORT Iris::Result create_remote_slide (const RemoteSlideDesc& desc, RemoteSlide& remote) noexcept;
 /// The cache's next request into @p request, its completion empty when there is none.
-[[nodiscard]] IRIS_EXPORT Iris::Result next_fetch (const Remote& remote, FetchRequest& request) noexcept;
+[[nodiscard]] IRIS_EXPORT Iris::Result next_fetch (const RemoteSlide& remote, FetchRequest& request) noexcept;
 /// Waits while an opening request is in flight, then returns what it came to: the network function's
 /// failure, the refusal of its bytes, or success with @p slide set once the structure has arrived.
-[[nodiscard]] IRIS_EXPORT Iris::Result await_opening (const Remote& remote, Slide& slide) noexcept;
+[[nodiscard]] IRIS_EXPORT Iris::Result await_opening (const RemoteSlide& remote, Slide& slide) noexcept;
 /// The cache behind @p slide into @p remote; empty for a slide opened from a local file.
-[[nodiscard]] IRIS_EXPORT Iris::Result remote_of (const Slide& slide, Remote& remote) noexcept;
+[[nodiscard]] IRIS_EXPORT Iris::Result remote_of (const Slide& slide, RemoteSlide& remote) noexcept;
 /// Every tile that arrived since the last drain, appended to @p tiles.
-[[nodiscard]] IRIS_EXPORT Iris::Result take_tiles_received (const Remote& remote, std::vector<RemoteTile>& tiles) noexcept;
+[[nodiscard]] IRIS_EXPORT Iris::Result take_tiles_received (const RemoteSlide& remote, std::vector<RemoteTile>& tiles) noexcept;
 // RTM Phantom_10
 /// Wants @p wanted as of a new view; every tile let go since the last call appended to @p released.
-[[nodiscard]] IRIS_EXPORT Iris::Result want (const Remote& remote, std::span<const RemoteTile> wanted,
+[[nodiscard]] IRIS_EXPORT Iris::Result want (const RemoteSlide& remote, std::span<const RemoteTile> wanted,
                                              std::vector<RemoteTile>& released) noexcept;
 } // namespace detail
 
 template <NetworkFn Network>
-Iris::Result open_remote_slide(const RemoteSlideOpenInfo& info, Network&& network_fn, Slide& slide) noexcept
+Iris::Result open_remote_slide(const RemoteSlideDesc& desc, Network&& network_fn, Slide& slide) noexcept
 {
-    detail::Remote remote;
-    Iris::Result step = detail::create_remote(info, remote);
+    detail::RemoteSlide remote;
+    Iris::Result step = detail::create_remote_slide(desc, remote);
     Slide opened;
     while (step.succeeded() && !opened) {
         {
@@ -328,7 +328,7 @@ template <NetworkFn Network>
 Iris::Result fetch_tiles(const Slide& slide, Network&& network_fn, bool& requested) noexcept
 {
     requested = false;
-    detail::Remote remote;
+    detail::RemoteSlide remote;
     Iris::Result taken = detail::remote_of(slide, remote);
     if (taken.failed() || !remote) return taken;
     FetchRequest request;
@@ -341,7 +341,7 @@ Iris::Result fetch_tiles(const Slide& slide, Network&& network_fn, bool& request
 template <OnTilesReceived OnReceived>
 Iris::Result drain_on_received_callbacks(const Slide& slide, OnReceived&& on_tiles_received) noexcept
 {
-    detail::Remote remote;
+    detail::RemoteSlide remote;
     Iris::Result taken = detail::remote_of(slide, remote);
     if (taken.failed() || !remote) return taken;
     std::vector<RemoteTile> tiles;
@@ -353,7 +353,7 @@ Iris::Result drain_on_received_callbacks(const Slide& slide, OnReceived&& on_til
 template <OnTilesReleased OnReleased>
 Iris::Result want_tiles(const Slide& slide, std::span<const RemoteTile> wanted, OnReleased&& on_released) noexcept
 {
-    detail::Remote remote;
+    detail::RemoteSlide remote;
     Iris::Result taken = detail::remote_of(slide, remote);
     if (taken.failed() || !remote) return taken;
     std::vector<RemoteTile> released;

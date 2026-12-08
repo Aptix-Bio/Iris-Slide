@@ -14,6 +14,7 @@ add_executable(
     cipher_test.cpp
     byte_order_index_test.cpp
     fetch_plan_test.cpp
+    remote_header_test.cpp
 )
 set(test_dependencies ${IrisSlideDependencies})
 if (IRIS_BUILD_ENCODER)

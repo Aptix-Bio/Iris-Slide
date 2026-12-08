@@ -30,7 +30,7 @@
 
 namespace IrisSlide {
 /// What the library holds a remote slide's cache by; callers hold the Slide.
-using Phantom = detail::Remote;
+using detail::RemoteSlide;
 
 // RTM Phantom_06
 /// What the phantom holds of one tile, for Slide_t's reads: its stream in the arena and its focal
@@ -41,17 +41,17 @@ struct PhantomTile {
     bool                        resident = false;
 };
 
-class Phantom_t {
+class RemoteSlide_t {
 public:
-    /// The cache for @p info, which detail::create_remote has checked: nothing read, and no arena until the
+    /// The cache for @p info, which detail::create_remote_slide has checked: nothing read, and no arena until the
     /// header arrives and gives the file's size.
-    explicit Phantom_t(const RemoteSlideOpenInfo& info);
-    Phantom_t(const Phantom_t&) = delete;
-    Phantom_t& operator= (const Phantom_t&) = delete;
+    explicit RemoteSlide_t(const RemoteSlideDesc& info);
+    RemoteSlide_t(const RemoteSlide_t&) = delete;
+    RemoteSlide_t& operator= (const RemoteSlide_t&) = delete;
 
     /// The next request into @p request, its completion holding @p self; left empty when nothing is
     /// wanted. Throws ResultFailure with the phantom's refusal, or for an arena too full.
-    void next(const Phantom& self, FetchRequest& request);
+    void next(const RemoteSlide& self, FetchRequest& request);
     /// Lands @p request, whose bytes the network function wrote or failed to (@p fetched). Throws
     /// ResultFailure when they are refused.
     void complete(const detail::Request& request, const Iris::Result& fetched);
@@ -59,23 +59,23 @@ public:
     /// (FetchCompletion::on_received). Throws ResultFailure for a count that falls or passes the
     /// request's size, and for a tile frame refused, that tile wanted again.
     void receive(detail::Request& request, Iris::File::Size received);
-    /// Appends to @p tiles every tile landed since the last call (RemoteSlideOpenInfo::keep_retrieved_tile_indices).
+    /// Appends to @p tiles every tile landed since the last call (RemoteSlideDesc::keep_retrieved_tile_indices).
     void take_received(std::vector<RemoteTile>& tiles);
     /// Wants @p tiles as of a new view, then appends to @p released every tile let go since the last call
     /// (want_tiles). Throws ResultFailure naming a tile the slide does not have, before anything changes.
     void want(std::span<const RemoteTile> tiles, std::vector<RemoteTile>& released);
     /// The Slide once the structure has landed, sharing @p self; null before. Throws the refusal.
-    [[nodiscard]] Slide slide(const Phantom& self);
+    [[nodiscard]] Slide slide(const RemoteSlide& self);
     /// Waits while an opening request is in flight; then throws ResultFailure with the network function's
     /// failure when that request failed, or the refusal, and otherwise gives slide(self) into @p slide.
-    void await_opening(const Phantom& self, Slide& slide);
+    void await_opening(const RemoteSlide& self, Slide& slide);
     /// An exception of a type no landing names reached the boundary while @p request landed: an opening
     /// request refuses the slide, so its opener wakes; a request for tiles changes nothing.
     void abandon_opening(const detail::Request& request) noexcept;
     /// The tile at global index @p global, which Slide_t's reads have bounded: its stream once
     /// landed; otherwise not resident, and queued once.
     [[nodiscard]] PhantomTile tile(std::uint64_t global);
-    /// RemoteSlideOpenInfo::source.
+    /// RemoteSlideDesc::source.
     [[nodiscard]] const std::string& source() const noexcept { return _source; }
 
 private:
@@ -88,21 +88,21 @@ private:
     struct Opened {
         Opened(std::vector<Iris::File::Abstraction::TileEntry>&& remote_tiles, Iris::File::Size request_most,
                std::span<std::uint64_t> state_words, const Context& context, const Iris::File::Parser& parser,
-               Phantom_t* phantom);
+               RemoteSlide_t* phantom);
         const std::vector<Iris::File::Abstraction::TileEntry> remote;   ///< the file's tile table, global order
         const ByteOrderIndex                                  index;    ///< those tiles by file offset
         const std::span<std::uint64_t>                        states;   ///< one state word per tile, in the arena
         Slide_t                                               slide;    ///< reads the cached structure, tiles from here
     };
 
-    void request_opening(const Phantom& self, Stage wanted, Stage getting, detail::Request::Kind kind, ByteRange range,
+    void request_opening(const RemoteSlide& self, Stage wanted, Stage getting, detail::Request::Kind kind, ByteRange range,
                          FetchRequest& request);
-    void request_tiles(const Phantom& self, FetchRequest& request);
-    [[nodiscard]] bool request_retry(const Phantom& self, FetchRequest& request);
-    void hand_out(const Phantom& self, const detail::Request& record, FetchRequest& request);
+    void request_tiles(const RemoteSlide& self, FetchRequest& request);
+    [[nodiscard]] bool request_retry(const RemoteSlide& self, FetchRequest& request);
+    void hand_out(const RemoteSlide& self, const detail::Request& record, FetchRequest& request);
     void retry(const detail::Request& request, std::uint32_t first, std::uint32_t end);
     [[nodiscard]] ByteRange span_of(std::uint32_t first, std::uint32_t end) const;
-    void land_opening(const Iris::Result& fetched, Stage retry, void (Phantom_t::*land)());
+    void land_opening(const Iris::Result& fetched, Stage retry, void (RemoteSlide_t::*land)());
     void land_header();
     /// Reserves the arena for a file of @p file_size bytes, the header's FILE_SIZE, copies the header and
     /// summary into it and starts the Builder past the cache's tile table. Throws ResultFailure for a size
@@ -151,11 +151,11 @@ private:
     void time_request(const detail::Request& request) noexcept;
 
     const Context              _context;
-    const std::string          _source;     ///< RemoteSlideOpenInfo::source
+    const std::string          _source;     ///< RemoteSlideDesc::source
     Iris::File::Size           _file_size = 0;   ///< the header's FILE_SIZE, written before STRUCTURE_WANTED is published
-    const Iris::File::Size     _capacity;   ///< RemoteSlideOpenInfo::capacity
-    const bool                 _keep_retrieved_tile_indices;   ///< RemoteSlideOpenInfo::keep_retrieved_tile_indices
-    const std::optional<RequestBytes> _request_size;   ///< RemoteSlideOpenInfo::request_size: fixed, or empty to size each from the link
+    const Iris::File::Size     _capacity;   ///< RemoteSlideDesc::capacity
+    const bool                 _keep_retrieved_tile_indices;   ///< RemoteSlideDesc::keep_retrieved_tile_indices
+    const std::optional<RequestBytes> _request_size;   ///< RemoteSlideDesc::request_size: fixed, or empty to size each from the link
     /// The opening's first request, the header and summary, before the file's size is known.
     std::vector<std::byte>     _opening;
     Iris::Memory               _arena;      ///< reserved once the header gives the file's size, before STRUCTURE_WANTED is published
@@ -180,7 +180,7 @@ private:
     /// fetch claims them, and a retry needs no new room (decided 2026-12-08).
     Iris::FIFO::Queue<detail::Request> _retries;
     /// Tiles landed and not yet drained, in the order they landed: pushed on the network function's thread,
-    /// taken on the caller's (drain_on_received_callbacks). Filled only for RemoteSlideOpenInfo::keep_retrieved_tile_indices.
+    /// taken on the caller's (drain_on_received_callbacks). Filled only for RemoteSlideDesc::keep_retrieved_tile_indices.
     Iris::FIFO::Queue<RemoteTile>    _received;
     std::atomic<std::uint64_t> _fetches {0};        ///< the last request identity handed out
     /// The link as the landed requests measured it: the fewest nanoseconds one took from hand-out to

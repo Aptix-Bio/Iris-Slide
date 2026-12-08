@@ -69,7 +69,7 @@ inline TileReadDesc tile_read_desc (const Slide& slide, unsigned layer, unsigned
 /// complete(), its completion. A request dropped uncompleted is asked for again.
 struct PythonFetchRequest {
     FetchRequest   request;
-    detail::Remote remote;   ///< the cache the destination lies in, kept while Python holds the request
+    detail::RemoteSlide remote;   ///< the cache the destination lies in, kept while Python holds the request
     py::buffer_info buffer ()
     {
         return py::buffer_info(request.destination.data(), sizeof(std::uint8_t), py::format_descriptor<std::uint8_t>::format(), 1,
@@ -100,7 +100,7 @@ struct PythonFetchRequest {
 /// Takes @p remote's next request and calls @p network_fn with it, the interpreter lock held; whether
 /// it was called. An exception network_fn raises cannot cross the library's noexcept call, so it is
 /// raised here, and the request, dropped, is asked for again.
-inline bool hand_next (const detail::Remote& remote, const py::function& network_fn)
+inline bool hand_next (const detail::RemoteSlide& remote, const py::function& network_fn)
 {
     FetchRequest request;
     raise_if_failed(detail::next_fetch(remote, request));
@@ -113,7 +113,7 @@ inline bool hand_next (const detail::Remote& remote, const py::function& network
 /// opened from a local file.
 inline bool _fetch_tiles (const Slide& slide, const py::function& network_fn)
 {
-    detail::Remote remote;
+    detail::RemoteSlide remote;
     raise_if_failed(detail::remote_of(slide, remote));
     return remote && hand_next(remote, network_fn);
 }
@@ -169,9 +169,9 @@ inline void _want_tiles (const Slide& slide, const std::vector<std::pair<std::ui
 /// only their slides' reads wait. Kept by the binding, since the Slide keeps no network function, and
 /// read and written with the interpreter lock held, which orders them; an entry whose slide is gone is
 /// pruned as another is added.
-inline std::vector<std::weak_ptr<Phantom_t>>& served_by_module ()
+inline std::vector<std::weak_ptr<RemoteSlide_t>>& served_by_module ()
 {
-    static std::vector<std::weak_ptr<Phantom_t>> served;
+    static std::vector<std::weak_ptr<RemoteSlide_t>> served;
     return served;
 }
 /// A slide opened with open_remote_slide and no network function of the caller's reads as a local one
@@ -192,9 +192,9 @@ constexpr auto REMOTE_PATIENCE = std::chrono::seconds(120);
 /// with the interpreter lock released.
 inline void wait_resident (const Slide& slide, unsigned layer, unsigned tile)
 {
-    detail::Remote remote;
+    detail::RemoteSlide remote;
     raise_if_failed(detail::remote_of(slide, remote));
-    if (!remote || std::ranges::none_of(served_by_module(), [&remote](const std::weak_ptr<Phantom_t>& served) {
+    if (!remote || std::ranges::none_of(served_by_module(), [&remote](const std::weak_ptr<RemoteSlide_t>& served) {
             return served.lock() == remote;
         })) return;
     const auto deadline = std::chrono::steady_clock::now() + REMOTE_PATIENCE;
@@ -213,7 +213,7 @@ inline void wait_resident (const Slide& slide, unsigned layer, unsigned tile)
     }
 }
 /// The request size request_least and request_most name: both fix it and neither sizes it from the link
-/// (RemoteSlideOpenInfo::request_size); one alone names no request size, so it is refused naming the one given.
+/// (RemoteSlideDesc::request_size); one alone names no request size, so it is refused naming the one given.
 inline std::optional<RequestBytes> request_of (std::optional<Iris::File::Size> request_least, std::optional<Iris::File::Size> request_most)
 {
     if (request_least.has_value() != request_most.has_value()) throw std::invalid_argument
@@ -238,8 +238,8 @@ inline Slide _open_remote_slide (const std::string& source, const Context& conte
     if (!network_fn && !served) throw std::invalid_argument
         (shown_source(source) + " is not an HTTP or HTTPS URL, which open_remote_slide reads without a network_fn");   // RTM Phantom_11
     const py::function network = network_fn ? *network_fn : remote_module.attr("fetch").cast<py::function>();
-    detail::Remote remote;
-    raise_if_failed(detail::create_remote({.context = context, .source = source, .request_size = request_size,
+    detail::RemoteSlide remote;
+    raise_if_failed(detail::create_remote_slide({.context = context, .source = source, .request_size = request_size,
                                            .capacity = capacity, .keep_retrieved_tile_indices = keep_retrieved_tile_indices}, remote));
     Slide slide;
     while (!slide) {
@@ -252,7 +252,7 @@ inline Slide _open_remote_slide (const std::string& source, const Context& conte
         raise_if_failed(waited);
     }
     if (!network_fn) {
-        std::erase_if(served_by_module(), [](const std::weak_ptr<Phantom_t>& served) { return served.expired(); });
+        std::erase_if(served_by_module(), [](const std::weak_ptr<RemoteSlide_t>& served) { return served.expired(); });
         served_by_module().push_back(remote);
     }
     return slide;

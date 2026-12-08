@@ -107,7 +107,7 @@ IrisSlide::want_tiles(slide, in_view, [](std::span<const IrisSlide::RemoteTile> 
 | `drain_on_received_callbacks(slide, on_tiles_received)` | calls `on_tiles_received` on your thread with the tiles that arrived since the last drain |
 | `want_tiles(slide, wanted, on_released)` | wants `wanted` (the tiles in view) and lets go of every queued tile outside it when a fetch reaches it; calls `on_released` on your thread with the tiles let go since the last call |
 
-`RemoteSlideOpenInfo`: `source` (the name your network function reads, handed back in every request), `context`,
+`RemoteSlideDesc`: `source` (the name your network function reads, handed back in every request), `context`,
 `request_size` (empty: [sized from the link](#planning-and-sizing)), `capacity` (bytes kept for tiles; 0: as many as
 the file holds) and `keep_retrieved_tile_indices` (needed for `drain_on_received_callbacks`). The file's size comes
 from its own header.

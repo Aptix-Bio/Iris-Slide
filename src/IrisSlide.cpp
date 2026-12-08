@@ -238,7 +238,7 @@ Iris::Result get_slide_annotations(const Slide &slide, Annotations &annotations)
             e.what());
     }
 }
-Slide_t::Slide_t    (const Context& cxt, const Iris::File::Parser& parser, Phantom_t* phantom) :
+Slide_t::Slide_t    (const Context& cxt, const Iris::File::Parser& parser, RemoteSlide_t* phantom) :
 _context                                (cxt),
 _parser                                 (parser),
 _phantom                                (phantom)
@@ -275,7 +275,7 @@ const SlideCipher& Slide_t::cipher() const
 {
     return _cipher;
 }
-Phantom_t* Slide_t::phantom() const
+RemoteSlide_t* Slide_t::phantom() const
 {
     return _phantom;
 }

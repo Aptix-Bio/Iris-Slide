@@ -258,7 +258,7 @@ auto serving(const Remote& remote, std::vector<ByteRange>& asked)
 
 /// open_remote_slide of @p remote with @p info through a network function
 /// serving it, each range asked for recorded in @p asked.
-Iris::Result open_serving(const Remote& remote, IrisSlide::RemoteSlideOpenInfo info, std::vector<ByteRange>& asked,
+Iris::Result open_serving(const Remote& remote, IrisSlide::RemoteSlideDesc info, std::vector<ByteRange>& asked,
                           IrisSlide::Slide& slide)
 {
     return IrisSlide::open_remote_slide(info, serving(remote, asked), slide);
@@ -268,7 +268,7 @@ struct Opened {
     IrisSlide::Slide slide;
 };
 /// @p remote opened with @p info, each opening request recorded in @p asked.
-Opened open_described(const Remote& remote, const IrisSlide::RemoteSlideOpenInfo& info, std::vector<ByteRange>& asked)
+Opened open_described(const Remote& remote, const IrisSlide::RemoteSlideDesc& info, std::vector<ByteRange>& asked)
 {
     Opened opened;
     const Iris::Result result = open_serving(remote, info, asked, opened.slide);
@@ -277,7 +277,7 @@ Opened open_described(const Remote& remote, const IrisSlide::RemoteSlideOpenInfo
     REQUIRE(opened.slide);
     return opened;
 }
-Opened open_described(const Remote& remote, const IrisSlide::RemoteSlideOpenInfo& info)
+Opened open_described(const Remote& remote, const IrisSlide::RemoteSlideDesc& info)
 {
     std::vector<ByteRange> asked;
     return open_described(remote, info, asked);
@@ -662,7 +662,7 @@ TEST_CASE("An opening read failed or dropped fails the open with its Result; a s
 {
     const encoder_test::ScratchFolder folder("phantom");
     const Remote remote = remote_of(write_jpeg_slide(folder.path));
-    const IrisSlide::RemoteSlideOpenInfo info {.request_size = REQUEST_SIZE};
+    const IrisSlide::RemoteSlideDesc info {.request_size = REQUEST_SIZE};
     const Iris::Result broken = Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::REMOTE_FETCH_FAILED,
                                                       "the test's network function lost its connection");
     IrisSlide::Slide slide;
