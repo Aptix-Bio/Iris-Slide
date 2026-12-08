@@ -700,6 +700,33 @@ TEST_CASE("A window the phantom's capacity cannot hold is refused naming the siz
     CHECK_FALSE(got.resident);
 }
 
+TEST_CASE("A window is held to the room left for tiles: a phantom with room for one tile lands the tile a read wanted",
+          "[Phantom_04]")
+{
+    const encoder_test::ScratchFolder folder("phantom");
+    const Remote remote = remote_of(write_wide_slide(folder.path));
+    constexpr std::uint64_t ROOM = WIDE_TILE + WIDE_TILE / 4;   // one tile, and less than a second
+    IrisSlide::Phantom phantom;
+    REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .capacity = ROOM}, phantom).succeeded());
+    Iris::Result landed = Iris::Result::success();
+    for (std::size_t opening = 0; opening < OPENING_REQUESTS; ++opening) {
+        REQUIRE(fetch_once(phantom, remote, landed));
+        REQUIRE(landed.succeeded());
+    }
+    IrisSlide::Slide slide;
+    REQUIRE(IrisSlide::get_phantom_slide(phantom, slide).succeeded());
+    // A tile with free tiles on both sides in the file, so a window's least would take a neighbour.
+    const IrisSlide::TileReadDesc desc {.slide = slide, .layer = 1, .tile = 0};
+    IrisSlide::TileGetInfo got;
+    REQUIRE(IrisSlide::get_tile(desc, got).succeeded());
+    REQUIRE_FALSE(got.resident);
+    REQUIRE(fetch_once(phantom, remote, landed));
+    INFO(landed.message);
+    CHECK(landed.succeeded());
+    REQUIRE(IrisSlide::get_tile(desc, got).succeeded());
+    CHECK(got.resident);
+}
+
 TEST_CASE("A phantom given no window sizes it from the link: where the round trip outlasts the transfers, its windows grow",
           "[Phantom_04]")
 {

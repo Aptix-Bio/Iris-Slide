@@ -298,7 +298,9 @@ any request took, and the most bytes per second any moved. A window's least is t
 Where the round trip outlasts the transfers, each window moves about twice the bytes of the one before in about the
 same time, so the next is about twice as large, until a window spends about as long in transfer as in waiting: the
 bandwidth-delay product. The opening's requests seed both measures. A transport that holds a request before reading
-it is timed with the hold, so its windows come out larger. A window given in `PhantomDesc` is used as given.
+it is timed with the hold, so its windows come out larger. A window given in `PhantomDesc` is used as given. Either
+is held to the room left for tiles (`PhantomDesc::capacity`), so a full arena refuses only a wanted tile that does not
+fit, never the free tiles a least would pad it with.
 
 ## What is refused
 
@@ -314,7 +316,7 @@ it is timed with the hold, so its windows come out larger. A window given in `Ph
 | a tile entry inside the header or past the file | the structure's completion | IFE's `BAD_TILE_ENTRY`, as IFE's lift gives it, naming the tile, its offset and size |
 | a structure IFE's lift refuses | the structure's completion | IFE's own Result (D12) |
 | a tile frame refused | a window's completion | IFE's `BAD_TILE_ENTRY`, naming the tile; its window asked for again |
-| a window the arena has no room for | `fetch_missing` | IFE's `ARENA_EXHAUSTED` (its Builder refused the claim), naming the window's size and the bytes kept for tiles; its tiles stay wanted |
+| a wanted tile the arena has no room for | `fetch_missing` | IFE's `ARENA_EXHAUSTED` (its Builder refused the claim), naming the window's size and the bytes kept for tiles; its tiles stay wanted |
 | a summary naming no block past the first request | the header's completion | `REMOTE_VALIDATION_FAILED` |
 | a second call of a completion | the completion | `REMOTE_FETCH_FAILED` |
 

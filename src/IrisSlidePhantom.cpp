@@ -236,7 +236,13 @@ void Phantom_t::request_window(const Phantom& self, FetchRequest& request)
         return state_in(std::atomic_ref<std::uint64_t>(opened.states[tile]).load(std::memory_order_acquire));
     };
     const auto at = static_cast<std::uint32_t>(opened.index.rank_of(*popped));
-    const RankSpan plan = plan_fetch(opened.index, opened.remote, ByteRank {at}, window(), state_of);
+    // The window held to the room left for tiles, so the free tiles a least would pad the wanted tile
+    // with never take the room it needs. Another fetch's claim between this read of the head and the
+    // claim below can still leave too little; the claim is then refused and the tiles wanted again.
+    WindowBytes held = window();
+    held.most = std::min(held.most, _builder->capacity() - _builder->head());
+    held.least = std::min(held.least, held.most);
+    const RankSpan plan = plan_fetch(opened.index, opened.remote, ByteRank {at}, held, state_of);
     // The plan's tiles claimed outward from the popped one; the first lost to another fetch ends its side.
     std::uint32_t first = at;
     std::uint32_t end = at + 1;

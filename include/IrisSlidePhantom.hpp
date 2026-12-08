@@ -100,7 +100,8 @@ struct PhantomDesc {
     /// link the requests have measured (LINK_WINDOW_FLOOR).
     std::optional<WindowBytes> window;
     /// The bytes kept for landed tiles; 0 keeps as many as the file holds. Every landed tile stays
-    /// until the phantom's last owner lets it go (D13), so a full arena refuses further requests.
+    /// until the phantom's last owner lets it go (D13). A window, given or sized from the link, is
+    /// held to the room left, so a full arena refuses only a wanted tile that does not fit.
     Iris::File::Size capacity  = 0;
 };
 
