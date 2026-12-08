@@ -7,7 +7,7 @@ import collections.abc
 import numpy
 import numpy.typing
 import typing
-__all__: list[str] = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'CipherAppendInfo', 'CipherInfo', 'CipherStream', 'ClinicalEncoding', 'ClinicalStreamInfo', 'CodebookDtype', 'CodebookRole', 'Context', 'Encoding', 'FetchRequest', 'Metadata', 'MetadataType', 'ModelContract', 'Phantom', 'Slide', 'SlideInfo', 'TileCorrection', 'TileGetInfo', 'TileIndicesInfo', 'TileReadInfo', 'append_cipher', 'create_phantom', 'fetch_missing', 'get_codec_version', 'get_phantom_slide', 'get_slide_phantom', 'open_remote_slide', 'open_slide', 'validate_slide_path']
+__all__: list[str] = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'CipherAppendInfo', 'CipherInfo', 'CipherStream', 'ClinicalEncoding', 'ClinicalStreamInfo', 'CodebookDtype', 'CodebookRole', 'Context', 'Encoding', 'FetchRequest', 'Metadata', 'MetadataType', 'ModelContract', 'Phantom', 'RequestsInFlight', 'Slide', 'SlideInfo', 'TileCorrection', 'TileGetInfo', 'TileIndicesInfo', 'TileReadInfo', 'append_cipher', 'create_phantom', 'fetch_missing', 'get_codec_version', 'get_phantom_slide', 'get_slide_phantom', 'open_remote_slide', 'open_slide', 'validate_slide_path']
 class Encoding:
     """
     Members:
@@ -413,6 +413,53 @@ class TileGetInfo:
         """
         The focal planes the stream carries; 0 for a tile that is not encoded
         """
+class RequestsInFlight:
+    """
+    How many requests for tiles a phantom's transport carries at once: ONE plans each to take every wanted tile within its most and pad to its least; MANY plans each as one run of wanted tiles, padded only for a lone read
+    
+    Members:
+    
+      ONE
+    
+      MANY
+    """
+    MANY: typing.ClassVar[RequestsInFlight]
+    ONE: typing.ClassVar[RequestsInFlight]
+    __members__: typing.ClassVar[dict[str, RequestsInFlight]]
+    @typing.overload
+    def __eq__(self, other: RequestsInFlight) -> bool:
+        ...
+    @typing.overload
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    @typing.overload
+    def __ne__(self, other: RequestsInFlight) -> bool:
+        ...
+    @typing.overload
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
 class Phantom:
     """
     A remote slide's phantom: its arena, its tile table and the requests in flight (create_phantom). open_remote_slide makes and drives one itself
@@ -456,7 +503,7 @@ class FetchRequest:
     @property
     def tiles(self) -> int:
         """
-        The encoded tiles a window carries; 0 for the opening's requests
+        The encoded tiles a request carries; 0 for the opening's requests
         """
 class ModelContract:
     """
@@ -879,13 +926,13 @@ def append_cipher(slide: str, layer_start: typing.SupportsInt | typing.SupportsI
     """
     Append a cipher to the slide at slide, in place: the ONNX model serving layer_count layers from layer_start (layer 0 the lowest resolution), and, with a codebook role, the codebook (codebook_entries entries of codebook_values values of codebook_dtype, as bytes, entry 0 all zero) and each tile of those layers' indices, one uint16 array a tile in tile offsets order, (tile length / 4) squared of them, an empty array omitting the tile's stream; coded in lanes rANS lanes. Copy the slide first to keep it unchanged. Returns where the cipher went (CipherAppendInfo); raises RuntimeError naming what it refuses, the slide left as it was
     """
-def create_phantom(source: str, file_size: typing.SupportsInt | typing.SupportsIndex, window_least: typing.SupportsInt | typing.SupportsIndex | None = None, window_most: typing.SupportsInt | typing.SupportsIndex | None = None, capacity: typing.SupportsInt | typing.SupportsIndex = 0, codec_context: Context = None) -> Phantom:
+def create_phantom(source: str, file_size: typing.SupportsInt | typing.SupportsIndex, request_least: typing.SupportsInt | typing.SupportsIndex | None = None, request_most: typing.SupportsInt | typing.SupportsIndex | None = None, capacity: typing.SupportsInt | typing.SupportsIndex = 0, in_flight: RequestsInFlight = ..., codec_context: Context = None) -> Phantom:
     """
-    A phantom of the remote file source (a URL or key the transport knows) of file_size bytes, nothing read yet, its windows sized from the link its requests measure, or of window_least to window_most bytes when both are given: drive it with fetch_missing and a transport of your own, and get its Slide with get_phantom_slide. open_remote_slide does this with the module's HTTP transport
+    A phantom of the remote file source (a URL or key the transport knows) of file_size bytes, nothing read yet, its requests sized from the link they measure, or of request_least to request_most bytes when both are given, planned for a transport carrying in_flight requests at once (ONE, the default, or MANY): drive it with fetch_missing and a transport of your own, and get its Slide with get_phantom_slide. open_remote_slide does this with the module's HTTP transport
     """
 def fetch_missing(phantom: Phantom, fetch: collections.abc.Callable) -> bool:
     """
-    Takes the phantom's next request, the header and summary first, then the blocks they name, then windows of tiles reads found missing, and calls fetch(request) with it; returns whether fetch was called. fetch reads request.size bytes of request.source from request.offset into request.destination, then calls request.complete(), now or later on any thread. An exception fetch raises is raised here, the request asked for again
+    Takes the phantom's next request, the header and summary first, then the blocks they name, then requests for the tiles reads found missing, and calls fetch(request) with it; returns whether fetch was called. fetch reads request.size bytes of request.source from request.offset into request.destination, then calls request.complete(), now or later on any thread. An exception fetch raises is raised here, the request asked for again
     """
 def get_codec_version() -> Iris.iris_core.Version:
     """
@@ -899,9 +946,9 @@ def get_slide_phantom(slide: Slide) -> Phantom | None:
     """
     The phantom behind a remote slide, None for a slide opened from a file
     """
-def open_remote_slide(url: str, codec_context: Context = None, window_least: typing.SupportsInt | typing.SupportsIndex | None = None, window_most: typing.SupportsInt | typing.SupportsIndex | None = None, capacity: typing.SupportsInt | typing.SupportsIndex = 0) -> Slide:
+def open_remote_slide(url: str, codec_context: Context = None, request_least: typing.SupportsInt | typing.SupportsIndex | None = None, request_most: typing.SupportsInt | typing.SupportsIndex | None = None, capacity: typing.SupportsInt | typing.SupportsIndex = 0, in_flight: RequestsInFlight = ...) -> Slide:
     """
-    Open the slide at an HTTP or HTTPS URL that serves byte ranges (an object store's, say; another scheme raises ValueError), read through a phantom this call makes: its header and the blocks the header names are fetched now, two range requests (three for a slide written without IFE's file summary), and each tile the first time it is read, in windows sized from the link the requests measure, or of window_least to window_most bytes when both are given, keeping at most capacity bytes of tiles (0: as many as the file holds). The Slide reads as a local one; its reads wait for their tiles. Raises RuntimeError naming the URL when the host does not serve ranges or the file is refused
+    Open the slide at an HTTP or HTTPS URL that serves byte ranges (an object store's, say; another scheme raises ValueError), read through a phantom this call makes: its header and the blocks the header names are fetched now, two range requests (three for a slide written without IFE's file summary), and each tile the first time it is read, in requests sized from the link the requests measure, or of request_least to request_most bytes when both are given, keeping at most capacity bytes of tiles (0: as many as the file holds). in_flight, MANY by default, says the module's transport carries many requests at once (reads given a callback fetch on its thread pool together), so each request is one run of wanted tiles and a read alone is padded as before. The Slide reads as a local one; its reads wait for their tiles. Raises RuntimeError naming the URL when the host does not serve ranges or the file is refused
     """
 def open_slide(file_path: str, codec_context: Context = None, write_access: bool = False) -> Slide:
     """

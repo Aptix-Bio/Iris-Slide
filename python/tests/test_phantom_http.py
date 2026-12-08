@@ -29,6 +29,8 @@ STACK = "iris/grid_8x8_z5.av1.iris"
 TOP_LAYER = 3          # an 8 x 8-tile golden at layer step 2 has four layers
 TILES = 64
 OPENING_REQUESTS = 2   # the header and summary, then the blocks they name
+# The refusal of one request size bound alone, up to the bound it names.
+REFUSAL = "a fixed request size takes both request_least and request_most, and a request size taken from the link neither; "
 PATIENCE_SECONDS = 60.0
 TileRead = tuple[numpy.typing.NDArray[numpy.uint8], Slide.TileReadInfo]
 
@@ -164,10 +166,63 @@ class RemoteSlideTest(unittest.TestCase):
         while requested:
             self.assertLessEqual(len(requests), OPENING_REQUESTS + TILES)
             requested = Slide.fetch_missing(phantom, fetch)
-        windows = len(requests) - OPENING_REQUESTS
-        self.assertGreater(windows, 0)
-        self.assertLess(windows, TILES)
+        tile_requests = len(requests) - OPENING_REQUESTS
+        self.assertGreater(tile_requests, 0)
+        self.assertLess(tile_requests, TILES)
         self.assert_reads_as_local(slide, JPEG)
+
+    def test_a_phantom_carrying_many_requests_asks_for_one_request_a_run_of_wanted_tiles(self) -> None:
+        golden = (goldens() / JPEG).read_bytes()
+
+        def local(request: Slide.FetchRequest) -> None:
+            """The test's own transport: the bytes from the golden's local copy."""
+            request.destination[:] = golden[request.offset:request.offset + request.size]
+            request.complete()
+
+        def opened(phantom: Slide.Phantom) -> Slide.Slide:
+            slide = Slide.get_phantom_slide(phantom)
+            while slide is None:
+                self.assertTrue(Slide.fetch_missing(phantom, local))
+                slide = Slide.get_phantom_slide(phantom)
+            return slide
+
+        # Where each top-layer tile lies in the file, from a phantom whose requests carry one tile each.
+        spans: dict[int, tuple[int, int]] = {}
+        current = [0]
+
+        def record(request: Slide.FetchRequest) -> None:
+            spans[current[0]] = (request.offset, request.size)
+            local(request)
+        finder = Slide.create_phantom(f"test:{JPEG}", len(golden), request_least=0, request_most=1)
+        found = opened(finder)
+        for tile in range(TILES):
+            current[0] = tile
+            self.assertFalse(found.get_tile_read_info(TOP_LAYER, tile).resident)   # queued
+            self.assertTrue(Slide.fetch_missing(finder, record))
+        by_offset = sorted(spans, key=lambda tile: spans[tile][0])
+
+        def back_to_back(first: int, second: int) -> bool:
+            return spans[first][0] + spans[first][1] == spans[second][0]
+        start = next((at for at in range(len(by_offset) - 4)
+                      if all(back_to_back(by_offset[at + k], by_offset[at + k + 1]) for k in range(4))), None)
+        if start is None:
+            self.fail("the golden's top layer holds no five tiles back to back")
+        # Two runs of two wanted tiles with a free tile between: one request a run, each carrying its two
+        # tiles, where a phantom carrying one request at a time takes both runs and pads past them.
+        first_run, free, second_run = by_offset[start:start + 2], by_offset[start + 2], by_offset[start + 3:start + 5]
+        phantom = Slide.create_phantom(f"test:{JPEG}", len(golden), in_flight=Slide.RequestsInFlight.MANY)
+        slide = opened(phantom)
+        for tile in first_run + second_run:
+            self.assertFalse(slide.get_tile_read_info(TOP_LAYER, tile).resident)   # queued
+        held: list[Slide.FetchRequest] = []
+        while Slide.fetch_missing(phantom, held.append):
+            self.assertLessEqual(len(held), 2)
+        self.assertEqual([request.tiles for request in held], [2, 2])
+        for request in held:
+            local(request)
+        for tile in first_run + second_run:
+            self.assertTrue(slide.get_tile_read_info(TOP_LAYER, tile).resident)
+        self.assertFalse(slide.get_tile_read_info(TOP_LAYER, free).resident)
 
     def test_reads_on_one_thread_share_one_connection_to_the_host(self) -> None:
         with RangeHost((goldens() / JPEG).read_bytes()) as host:
@@ -180,15 +235,15 @@ class RemoteSlideTest(unittest.TestCase):
             self.assert_reads_as_local(Slide.open_remote_slide(host.url), JPEG)
             self.assertEqual(host.connections, host.requests)
 
-    def test_a_window_given_one_bound_alone_is_refused_naming_it(self) -> None:
-        with self.assertRaisesRegex(ValueError, "only window_least was given"):
-            Slide.create_phantom(f"test:{JPEG}", 1 << 20, window_least=4096)
-        with self.assertRaisesRegex(ValueError, "only window_most was given"):
-            Slide.create_phantom(f"test:{JPEG}", 1 << 20, window_most=4096)
+    def test_a_request_size_given_one_bound_alone_is_refused_naming_it(self) -> None:
+        with self.assertRaisesRegex(ValueError, REFUSAL + "only request_least was given"):
+            Slide.create_phantom(f"test:{JPEG}", 1 << 20, request_least=4096)
+        with self.assertRaisesRegex(ValueError, REFUSAL + "only request_most was given"):
+            Slide.create_phantom(f"test:{JPEG}", 1 << 20, request_most=4096)
         # open_remote_slide refuses it before it asks the host anything.
         with RangeHost((goldens() / JPEG).read_bytes()) as host:
-            with self.assertRaisesRegex(ValueError, "only window_least was given"):
-                Slide.open_remote_slide(host.url, window_least=4096)
+            with self.assertRaisesRegex(ValueError, REFUSAL + "only request_least was given"):
+                Slide.open_remote_slide(host.url, request_least=4096)
             self.assertEqual(host.requests, 0)
 
     def test_a_url_of_another_scheme_is_refused_naming_it(self) -> None:

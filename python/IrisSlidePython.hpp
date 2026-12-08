@@ -137,42 +137,46 @@ inline void wait_resident (const Slide& slide, unsigned layer, unsigned tile)
         raise_if_failed(get_tile_read_info({.slide = slide, .layer = layer, .tile = tile}, info));
     }
 }
-/// The window window_least and window_most name: both fix it and neither sizes it from the link
-/// (PhantomDesc::window); one alone names no window, so it is refused naming the one given.
-inline std::optional<WindowBytes> window_of (std::optional<Iris::File::Size> window_least, std::optional<Iris::File::Size> window_most)
+/// The request size request_least and request_most name: both fix it and neither sizes it from the link
+/// (PhantomDesc::request_size); one alone names no request size, so it is refused naming the one given.
+inline std::optional<RequestBytes> request_of (std::optional<Iris::File::Size> request_least, std::optional<Iris::File::Size> request_most)
 {
-    if (window_least.has_value() != window_most.has_value()) throw std::invalid_argument
-        ("a fixed window takes both window_least and window_most, and a window sized from the link neither; only " +
-         std::string(window_least ? "window_least" : "window_most") + " was given");
-    if (!window_least || !window_most) return std::nullopt;
-    return WindowBytes {.least = *window_least, .most = *window_most};
+    if (request_least.has_value() != request_most.has_value()) throw std::invalid_argument
+        ("a fixed request size takes both request_least and request_most, and a request size taken from the link neither; only " +
+         std::string(request_least ? "request_least" : "request_most") + " was given");
+    if (!request_least || !request_most) return std::nullopt;
+    return RequestBytes {.least = *request_least, .most = *request_most};
 }
-inline Phantom phantom_of (const std::string& source, Iris::File::Size file_size, std::optional<WindowBytes> window,
-                           Iris::File::Size capacity, const Context& context)
+inline Phantom phantom_of (const std::string& source, Iris::File::Size file_size, std::optional<RequestBytes> request_size,
+                           Iris::File::Size capacity, RequestsInFlight in_flight, const Context& context)
 {
     Phantom phantom;
-    raise_if_failed(create_phantom({.context = context, .source = source, .file_size = file_size, .window = window,
-                                    .capacity = capacity}, phantom));
+    raise_if_failed(create_phantom({.context = context, .source = source, .file_size = file_size, .request_size = request_size,
+                                    .capacity = capacity, .in_flight = in_flight}, phantom));
     return phantom;
 }
-inline Phantom _create_phantom (const std::string& source, Iris::File::Size file_size, std::optional<Iris::File::Size> window_least,
-                                std::optional<Iris::File::Size> window_most, Iris::File::Size capacity, const Context& context)
+inline Phantom _create_phantom (const std::string& source, Iris::File::Size file_size, std::optional<Iris::File::Size> request_least,
+                                std::optional<Iris::File::Size> request_most, Iris::File::Size capacity,
+                                RequestsInFlight in_flight, const Context& context)
 {
-    return phantom_of(source, file_size, window_of(window_least, window_most), capacity, context);
+    return phantom_of(source, file_size, request_of(request_least, request_most), capacity, in_flight, context);
 }
 // RTM Phantom_01
 /// A slide over HTTP, read through a phantom the call makes: its size from a HEAD request, then its
-/// header and summary and its structure, each one range request through Iris.remote.
-inline Slide _open_remote_slide (const std::string& url, const Context& context, std::optional<Iris::File::Size> window_least,
-                                 std::optional<Iris::File::Size> window_most, Iris::File::Size capacity)
+/// header and summary and its structure, each one range request through Iris.remote. Its phantom is
+/// declared to carry many requests at once by default, since reads given a callback fetch on Iris.remote's
+/// thread pool together, one kept connection a thread (D13, decided 2026-12-08).
+inline Slide _open_remote_slide (const std::string& url, const Context& context, std::optional<Iris::File::Size> request_least,
+                                 std::optional<Iris::File::Size> request_most, Iris::File::Size capacity,
+                                 RequestsInFlight in_flight)
 {
     // The arguments are checked before the host is asked anything.
-    const std::optional<WindowBytes> window = window_of(window_least, window_most);
+    const std::optional<RequestBytes> request_size = request_of(request_least, request_most);
     const py::module_ remote = py::module_::import("Iris.remote");
     if (!remote.attr("serves")(url).cast<bool>()) throw std::invalid_argument
         (url + " is not an HTTP or HTTPS URL, which open_remote_slide reads");
     const auto file_size = remote.attr("content_length")(url).cast<Iris::File::Size>();
-    const Phantom phantom = phantom_of(url, file_size, window, capacity, context);
+    const Phantom phantom = phantom_of(url, file_size, request_size, capacity, in_flight, context);
     Slide slide;
     raise_if_failed(get_phantom_slide(phantom, slide));
     while (!slide) {
@@ -640,6 +644,12 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .def_readonly("resident",           &TileGetInfo::resident,      "As TileReadInfo.resident")
         .doc() = "What get_tile says of a tile, beside its stream";
 
+    // RTM Phantom_04
+    py::enum_<RequestsInFlight>                             (m, "RequestsInFlight",
+        "How many requests for tiles a phantom's transport carries at once: ONE plans each to take every wanted tile within its most and pad to its least; MANY plans each as one run of wanted tiles, padded only for a lone read")
+        .value("ONE",                       RequestsInFlight::ONE)
+        .value("MANY",                      RequestsInFlight::MANY);
+
     // RTM Phantom_01, Phantom_04, Phantom_05, Phantom_06: a remote slide's phantom, for a caller with its own transport.
     py::class_<Phantom_t, Phantom>                         (m, "Phantom")
         .doc() = "A remote slide's phantom: its arena, its tile table and the requests in flight (create_phantom). open_remote_slide makes and drives one itself";
@@ -648,7 +658,7 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .def_property_readonly("source",      [](const PythonFetchRequest& r) { return std::string(r.request.source); }, "The remote file as create_phantom named it")
         .def_property_readonly("offset",      [](const PythonFetchRequest& r) { return r.request.range.offset; }, "The first byte of the range to read")
         .def_property_readonly("size",        [](const PythonFetchRequest& r) { return r.request.range.size; }, "The bytes to read")
-        .def_property_readonly("tiles",       [](const PythonFetchRequest& r) { return r.request.tiles; }, "The encoded tiles a window carries; 0 for the opening's requests")
+        .def_property_readonly("tiles",       [](const PythonFetchRequest& r) { return r.request.tiles; }, "The encoded tiles a request carries; 0 for the opening's requests")
         .def_property_readonly("destination", [](const py::object& self) { return py::memoryview(self); },
              "Where they go: a writable memoryview of exactly size bytes in the phantom's arena, which keeps the request and the phantom alive")
         .def("complete",                      &PythonFetchRequest::complete, py::arg("error") = py::none(),
@@ -796,21 +806,23 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
 
     // RTM Phantom_01, Phantom_04, Phantom_06
     m.def("open_remote_slide",  &_open_remote_slide,
-          "Open the slide at an HTTP or HTTPS URL that serves byte ranges (an object store's, say; another scheme raises ValueError), read through a phantom this call makes: its header and the blocks the header names are fetched now, two range requests (three for a slide written without IFE's file summary), and each tile the first time it is read, in windows sized from the link the requests measure, or of window_least to window_most bytes when both are given, keeping at most capacity bytes of tiles (0: as many as the file holds). The Slide reads as a local one; its reads wait for their tiles. Raises RuntimeError naming the URL when the host does not serve ranges or the file is refused",
+          "Open the slide at an HTTP or HTTPS URL that serves byte ranges (an object store's, say; another scheme raises ValueError), read through a phantom this call makes: its header and the blocks the header names are fetched now, two range requests (three for a slide written without IFE's file summary), and each tile the first time it is read, in requests sized from the link the requests measure, or of request_least to request_most bytes when both are given, keeping at most capacity bytes of tiles (0: as many as the file holds). in_flight, MANY by default, says the module's transport carries many requests at once (reads given a callback fetch on its thread pool together), so each request is one run of wanted tiles and a read alone is padded as before. The Slide reads as a local one; its reads wait for their tiles. Raises RuntimeError naming the URL when the host does not serve ranges or the file is refused",
           py::arg("url"),
           py::arg("codec_context")  = IrisSlide::Context(),
-          py::arg("window_least")   = py::none(),
-          py::arg("window_most")    = py::none(),
-          py::arg("capacity")       = Iris::File::Size {0});
-    m.def("create_phantom",     &_create_phantom,
-          "A phantom of the remote file source (a URL or key the transport knows) of file_size bytes, nothing read yet, its windows sized from the link its requests measure, or of window_least to window_most bytes when both are given: drive it with fetch_missing and a transport of your own, and get its Slide with get_phantom_slide. open_remote_slide does this with the module's HTTP transport",
-          py::arg("source"), py::arg("file_size"),
-          py::arg("window_least")   = py::none(),
-          py::arg("window_most")    = py::none(),
+          py::arg("request_least")  = py::none(),
+          py::arg("request_most")   = py::none(),
           py::arg("capacity")       = Iris::File::Size {0},
+          py::arg("in_flight")      = RequestsInFlight::MANY);
+    m.def("create_phantom",     &_create_phantom,
+          "A phantom of the remote file source (a URL or key the transport knows) of file_size bytes, nothing read yet, its requests sized from the link they measure, or of request_least to request_most bytes when both are given, planned for a transport carrying in_flight requests at once (ONE, the default, or MANY): drive it with fetch_missing and a transport of your own, and get its Slide with get_phantom_slide. open_remote_slide does this with the module's HTTP transport",
+          py::arg("source"), py::arg("file_size"),
+          py::arg("request_least")  = py::none(),
+          py::arg("request_most")   = py::none(),
+          py::arg("capacity")       = Iris::File::Size {0},
+          py::arg("in_flight")      = RequestsInFlight::ONE,
           py::arg("codec_context")  = IrisSlide::Context());
     m.def("fetch_missing",      &_fetch_missing,
-          "Takes the phantom's next request, the header and summary first, then the blocks they name, then windows of tiles reads found missing, and calls fetch(request) with it; returns whether fetch was called. fetch reads request.size bytes of request.source from request.offset into request.destination, then calls request.complete(), now or later on any thread. An exception fetch raises is raised here, the request asked for again",
+          "Takes the phantom's next request, the header and summary first, then the blocks they name, then requests for the tiles reads found missing, and calls fetch(request) with it; returns whether fetch was called. fetch reads request.size bytes of request.source from request.offset into request.destination, then calls request.complete(), now or later on any thread. An exception fetch raises is raised here, the request asked for again",
           py::arg("phantom"), py::arg("fetch"));
     m.def("get_phantom_slide",  &_get_phantom_slide,
           "The phantom's Slide once its structure has landed, None before. Its reads of a tile not yet landed return resident False and queue the tile for fetch_missing. Raises RuntimeError with the phantom's refusal",

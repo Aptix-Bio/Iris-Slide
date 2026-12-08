@@ -6,7 +6,7 @@
 //  both of its layers. The remote file's structure is cached at the file's own offsets, [0, file
 //  size), as the transport landed it, so IFE's Parser lifts it in place; its tile entries are set to
 //  NULL_TILE there, since the tiles' bytes land elsewhere. Past it lies the phantom's own tile table
-//  (one state word per tile), and past the table's bound IFE's Builder claims each window of tiles,
+//  (one state word per tile), and past the table's bound IFE's Builder claims each request's tiles,
 //  sequentially, as fetches reserve them. The remote tile entries are kept as the reference upstream.
 //
 #ifndef IrisSlidePhantomPriv_hpp
@@ -63,7 +63,7 @@ private:
     };
     /// What the structure's landing builds, once.
     struct Opened {
-        Opened(std::vector<Iris::File::Abstraction::TileEntry>&& remote_tiles, Iris::File::Size window_most,
+        Opened(std::vector<Iris::File::Abstraction::TileEntry>&& remote_tiles, Iris::File::Size request_most,
                std::span<std::uint64_t> state_words, const Context& context, const Iris::File::Parser& parser,
                Phantom_t* phantom);
         const std::vector<Iris::File::Abstraction::TileEntry> remote;   ///< the file's tile table, global order
@@ -74,13 +74,13 @@ private:
 
     void request_opening(const Phantom& self, Stage wanted, Stage getting, detail::Request::Kind kind, ByteRange range,
                          FetchRequest& request);
-    void request_window(const Phantom& self, FetchRequest& request);
+    void request_tiles(const Phantom& self, FetchRequest& request);
     void land_opening(const Iris::Result& fetched, Stage retry, void (Phantom_t::*land)());
     void land_header();
     [[nodiscard]] Iris::File::Offset first_in_summary(const Iris::File::blocks::FILE_SUMMARY& summary, Iris::File::Size opening) const;
     [[nodiscard]] Iris::File::Offset first_in_header(const Iris::File::blocks::FILE_HEADER& header) const;
     void land_structure();
-    void land_window(const detail::Request& request, const Iris::Result& fetched);
+    void land_tiles(const detail::Request& request, const Iris::Result& fetched);
     void refuse(const Iris::Result& refusal);
     [[nodiscard]] Iris::Result refusal(SlideError code, const std::string& why) const;
     [[nodiscard]] Iris::Result ife_refusal(Iris::File::FileError code, const std::string& why) const;
@@ -90,25 +90,26 @@ private:
     [[nodiscard]] std::uint64_t landed_word(const detail::Request& request, Iris::TileIndex tile, Iris::Result& outcome) const;
     [[nodiscard]] std::uint16_t layer_planes(Iris::TileIndex tile) const;
     [[nodiscard]] std::span<std::byte> destination(Iris::File::Offset at, Iris::File::Size size) const noexcept;
-    [[nodiscard]] WindowBytes window() const noexcept;
+    [[nodiscard]] RequestBytes request_size() const noexcept;
     void time_request(const detail::Request& request) noexcept;
 
     const Context              _context;
     const std::string          _source;     ///< PhantomDesc::source
     const Iris::File::Size     _file_size;
-    const std::optional<WindowBytes> _window;   ///< PhantomDesc::window: fixed, or empty to size each from the link
+    const RequestsInFlight     _in_flight;  ///< PhantomDesc::in_flight
+    const std::optional<RequestBytes> _request_size;   ///< PhantomDesc::request_size: fixed, or empty to size each from the link
     const Iris::Memory         _arena;
-    const Iris::File::Builder  _builder;    ///< claims past the cached structure: the tile table, then windows
+    const Iris::File::Builder  _builder;    ///< claims past the cached structure: the tile table, then each request's tiles
     std::atomic<Stage>         _stage {Stage::HEADER_WANTED};
     ByteRange                  _structure;  ///< written before STRUCTURE_WANTED is published
     Iris::File::Offset         _cached_from = 0;   ///< where the cached structure begins; the opening's completions alone write it
     Iris::Result               _refusal;    ///< written before REFUSED is published
     std::optional<Opened>      _opened;     ///< emplaced before OPEN is published
     Iris::FIFO::Queue<Iris::TileIndex> _wanted;     ///< tiles reads found missing, oldest first
-    std::atomic<std::uint64_t> _fetches {0};        ///< the last window identity handed out
+    std::atomic<std::uint64_t> _fetches {0};        ///< the last request identity handed out
     /// The link as the landed requests measured it: the fewest nanoseconds one took from hand-out to
     /// completion, and the most bytes per second one moved. Each only falls or only rises, by
-    /// compare-and-swap, and is read relaxed: a window sized from a value a moment old is as good.
+    /// compare-and-swap, and is read relaxed: a request sized from a value a moment old is as good.
     std::atomic<std::uint64_t> _quickest {std::numeric_limits<std::uint64_t>::max()};
     std::atomic<std::uint64_t> _rate {0};
 };

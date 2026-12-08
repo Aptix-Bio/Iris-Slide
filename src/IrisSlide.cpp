@@ -287,7 +287,7 @@ TileGetInfo Slide_t::get_tile(const TileReadDesc& desc) const
     // Slide, which tile_read_info does not read, so the read path copies no shared pointer.
     const TileReadInfo read = tile_read_info({.layer = desc.layer, .tile = desc.tile});
     // In the parser's mapping or the phantom's arena, which this slide holds open; none for a tile
-    // the info calls not resident, so a window landing between the two reads cannot pair them.
+    // the info calls not resident, so a request landing between the two reads cannot pair them.
     const std::span<const Iris::BYTE> stream = read.resident ? tile_stream(desc, read.global_index) : std::span<const Iris::BYTE> {};
     return {
         .stream         = stream.empty() ? nullptr : Iris::Wrap_weak_buffer_fom_data(stream.data(), stream.size()),

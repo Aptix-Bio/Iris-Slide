@@ -6,7 +6,7 @@
 //  ByteOrderIndex_20.2). IFE's tile offsets array is ordered by global tile index, and the encoder
 //  writes tile streams in any order, so tiles that are neighbours on the slide need not be
 //  neighbours in the file. The index also packs the sorted tiles into leaves when the phantom opens:
-//  runs of tiles whose bytes lie next to each other, each spanning at most the connection's window.
+//  runs of tiles whose bytes lie next to each other, each spanning at most the bytes one request may span.
 //  A fetch is planned over the sorted order itself (IrisSlideFetchPlan.hpp), so it takes parts of
 //  leaves and crosses their boundaries.
 //
@@ -47,9 +47,9 @@ public:
     /// Sorts @p tiles, IFE's tile entries in global tile index order (entry i is tile i), by file
     /// offset, and packs them into leaves. Two entries at one offset, which IFE forbids, sort by tile
     /// index, so the same entries always give the same index. Leaves are packed from the first byte
-    /// up: a tile joins the current leaf while the leaf's span stays within @p window_bytes, and
-    /// starts the next leaf otherwise, so a tile longer than the window has a leaf of its own.
-    ByteOrderIndex(std::span<const Iris::File::Abstraction::TileEntry> tiles, Iris::File::Size window_bytes);
+    /// up: a tile joins the current leaf while the leaf's span stays within @p request_bytes, and
+    /// starts the next leaf otherwise, so a tile longer than  request_bytes has a leaf of its own.
+    ByteOrderIndex(std::span<const Iris::File::Abstraction::TileEntry> tiles, Iris::File::Size request_bytes);
 
     /// The number of encoded tiles: one past the greatest rank.
     [[nodiscard]] std::uint32_t encoded() const noexcept;

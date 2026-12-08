@@ -66,7 +66,7 @@ constexpr std::array<Grid, 2> WIDE_LAYERS {{{2, 2}, {8, 8}}};
 constexpr std::uint32_t WIDE_TILES = 2 * 2 + 8 * 8;
 constexpr std::size_t WIDE_TILE = std::size_t {32} << 10;
 /// The round trip a test's transport waits before each reply, standing in for a link whose round trip
-/// outlasts its transfers; long beside a scheduler's oversleep, so the windows it sizes grow regardless.
+/// outlasts its transfers; long beside a scheduler's oversleep, so the requests it sizes grow regardless.
 constexpr auto ROUND_TRIP = std::chrono::milliseconds(50);
 /// The opening's requests: the header and summary, then the span of blocks the summary names; and, for
 /// a slide written without the summary, the header, the span from the tile table, then the blocks the
@@ -74,7 +74,7 @@ constexpr auto ROUND_TRIP = std::chrono::milliseconds(50);
 constexpr std::size_t OPENING_REQUESTS = 2;
 constexpr std::size_t OPENING_REQUESTS_WITHOUT_SUMMARY = 3;
 /// A few JPEG tiles a request, so every tile wanted takes fewer requests than tiles.
-constexpr IrisSlide::WindowBytes WINDOW {.least = 0, .most = 4096};
+constexpr IrisSlide::RequestBytes REQUEST_SIZE {.least = 0, .most = 4096};
 /// Long enough for a fetch thread to land every tile of a stub slide many times over.
 constexpr auto PATIENCE = std::chrono::seconds(30);
 constexpr std::size_t READERS = 4, FETCHERS = 4;
@@ -157,7 +157,7 @@ std::filesystem::path write_stack_slide(const std::filesystem::path& folder)
     return path;
 }
 
-/// A slide whose tiles span far more than the least a window takes: every tile WIDE_TILE
+/// A slide whose tiles span far more than the least a request takes: every tile WIDE_TILE
 /// bytes, appended in global order. Their bytes are no JPEG stream, which a fetch never decodes.
 std::filesystem::path write_wide_slide(const std::filesystem::path& folder)
 {
@@ -239,7 +239,7 @@ struct Opened {
 Opened open_phantom(const Remote& remote, std::vector<ByteRange>& asked)
 {
     Opened opened;
-    REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .window = WINDOW}, opened.phantom).succeeded());
+    REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .request_size = REQUEST_SIZE}, opened.phantom).succeeded());
     REQUIRE(IrisSlide::get_phantom_slide(opened.phantom, opened.slide).succeeded());
     while (!opened.slide) {
         REQUIRE(asked.size() < OPENING_REQUESTS_WITHOUT_SUMMARY);   // a phantom that asks forever fails here
@@ -337,7 +337,7 @@ TEST_CASE("While an opening request is in flight the phantom asks for nothing mo
     const encoder_test::ScratchFolder folder("phantom");
     const Remote remote = remote_of(write_jpeg_slide(folder.path));
     IrisSlide::Phantom phantom;
-    REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .window = WINDOW}, phantom).succeeded());
+    REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .request_size = REQUEST_SIZE}, phantom).succeeded());
     IrisSlide::Slide slide;
     for (std::size_t opening = 0; opening < OPENING_REQUESTS; ++opening) {
         FetchRequest held = hold_next(phantom);
@@ -354,17 +354,17 @@ TEST_CASE("While an opening request is in flight the phantom asks for nothing mo
     CHECK(slide);
 }
 
-TEST_CASE("A remote file shorter than a file header, and a window whose least passes its most, are refused naming them",
+TEST_CASE("A remote file shorter than a file header, and a request size whose least passes its most, are refused naming them",
           "[Phantom_01]")
 {
     IrisSlide::Phantom phantom;
-    const Iris::Result short_file = IrisSlide::create_phantom({.file_size = 10, .window = WINDOW}, phantom);
+    const Iris::Result short_file = IrisSlide::create_phantom({.file_size = 10, .request_size = REQUEST_SIZE}, phantom);
     CHECK(short_file.failed());
     CHECK(short_file.code == static_cast<std::uint32_t>(IrisSlide::SlideError::REMOTE_NOT_IRIS_FILE));
     CHECK_THAT(short_file.message, ContainsSubstring("10 bytes"));
-    const Iris::Result window = IrisSlide::create_phantom({.file_size = 1 << 20, .window = IrisSlide::WindowBytes {.least = 9000, .most = 8000}}, phantom);
-    CHECK(window.failed());
-    CHECK_THAT(window.message, ContainsSubstring("9000") && ContainsSubstring("8000"));
+    const Iris::Result refused = IrisSlide::create_phantom({.file_size = 1 << 20, .request_size = IrisSlide::RequestBytes {.least = 9000, .most = 8000}}, phantom);
+    CHECK(refused.failed());
+    CHECK_THAT(refused.message, ContainsSubstring("a request size of at least 9000 and at most 8000"));
     CHECK_FALSE(phantom);
 }
 
@@ -414,7 +414,7 @@ TEST_CASE("A file summary IFE's check refuses is refused with IFE's domain and t
     Iris::File::store<std::uint64_t>(base + summary.__offset + Iris::File::blocks::FILE_SUMMARY::offset::VALIDATION,
                                      summary.__offset + 1);
     IrisSlide::Phantom phantom;
-    REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .window = WINDOW}, phantom).succeeded());
+    REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .request_size = REQUEST_SIZE}, phantom).succeeded());
     Iris::Result landed = Iris::Result::success();
     REQUIRE(fetch_once(phantom, remote, landed));   // the header and summary
     CHECK(landed.failed());
@@ -428,7 +428,7 @@ TEST_CASE("A file header whose FILE_SIZE disagrees with the store's length is re
     const Remote remote = remote_of(write_jpeg_slide(folder.path));
     constexpr std::uint64_t LONGER = 64;
     IrisSlide::Phantom phantom;
-    REQUIRE(IrisSlide::create_phantom({.file_size = remote.size() + LONGER, .window = WINDOW}, phantom).succeeded());
+    REQUIRE(IrisSlide::create_phantom({.file_size = remote.size() + LONGER, .request_size = REQUEST_SIZE}, phantom).succeeded());
     FetchRequest header = hold_next(phantom);
     write_range(remote, header);
     const Iris::Result landed = header.complete(Iris::Result::success());
@@ -448,7 +448,7 @@ TEST_CASE("A tile entry outside the file is refused naming the tile, its offset 
     const std::uint32_t size = entry.size_field();
     Iris::File::store_u40(base + entry.__offset + Iris::File::blocks::TILE_OFFSETS::TILE_OFFSET::offset::OFFSET, past);
     IrisSlide::Phantom phantom;
-    REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .window = WINDOW}, phantom).succeeded());
+    REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .request_size = REQUEST_SIZE}, phantom).succeeded());
     Iris::Result landed = Iris::Result::success();
     REQUIRE(fetch_once(phantom, remote, landed));   // the header
     REQUIRE(landed.succeeded());
@@ -459,7 +459,7 @@ TEST_CASE("A tile entry outside the file is refused naming the tile, its offset 
                                    ContainsSubstring(std::to_string(past)) && ContainsSubstring(std::to_string(size)));
 }
 
-TEST_CASE("A tile read before its window lands is not resident and nothing is read; landed, it reads as the local slide's",
+TEST_CASE("A tile read before its request lands is not resident and nothing is read; landed, it reads as the local slide's",
           "[Phantom_06]")
 {
     const encoder_test::ScratchFolder folder("phantom");
@@ -511,7 +511,7 @@ TEST_CASE("Every tile read through a phantom decodes to the local slide's pixels
         IrisSlide::TileReadInfo info;
         REQUIRE(IrisSlide::get_tile_read_info({.slide = opened.slide, .layer = layer, .tile = tile}, info).succeeded());
     }
-    // Each window says how many tiles it carries, and every encoded tile lands in exactly one.
+    // Each request says how many tiles it carries, and every encoded tile lands in exactly one.
     std::uint32_t requests = 0, carried = 0;
     bool requested = true;
     while (requested) {
@@ -545,7 +545,7 @@ TEST_CASE("Every tile read through a phantom decodes to the local slide's pixels
     }
 }
 
-TEST_CASE("A window landed one byte off on a Z-stacked layer is refused naming the tile, and is asked for again",
+TEST_CASE("A request landed one byte off on a Z-stacked layer is refused naming the tile, and is asked for again",
           "[Phantom_05]")
 {
     const encoder_test::ScratchFolder folder("phantom");
@@ -581,7 +581,7 @@ TEST_CASE("A failed read, a completion dropped uncalled and a second call: the r
     const encoder_test::ScratchFolder folder("phantom");
     const Remote remote = remote_of(write_jpeg_slide(folder.path));
     IrisSlide::Phantom phantom;
-    REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .window = WINDOW}, phantom).succeeded());
+    REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .request_size = REQUEST_SIZE}, phantom).succeeded());
     const Iris::Result broken = Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::REMOTE_FETCH_FAILED,
                                                       "the test's transport lost its connection");
     // The header: failed, then dropped, then landed; each time the same range is asked for again.
@@ -602,14 +602,14 @@ TEST_CASE("A failed read, a completion dropped uncalled and a second call: the r
     IrisSlide::Slide slide;
     REQUIRE(IrisSlide::get_phantom_slide(phantom, slide).succeeded());
 
-    // A window: failed, then dropped; its tile stays not resident and is asked for again.
+    // A request for tiles: failed, then dropped; its tile stays not resident and is asked for again.
     const IrisSlide::TileReadDesc desc {.slide = slide, .layer = 1, .tile = 7};
     IrisSlide::TileGetInfo got;
     REQUIRE(IrisSlide::get_tile(desc, got).succeeded());
-    FetchRequest window = hold_next(phantom);
-    const ByteRange window_range = window.range;
-    CHECK(window.complete(broken).message == broken.message);
-    { const FetchRequest dropped = hold_next(phantom); CHECK(dropped.range == window_range); }
+    FetchRequest tiles_request = hold_next(phantom);
+    const ByteRange tiles_range = tiles_request.range;
+    CHECK(tiles_request.complete(broken).message == broken.message);
+    { const FetchRequest dropped = hold_next(phantom); CHECK(dropped.range == tiles_range); }
     REQUIRE(IrisSlide::get_tile(desc, got).succeeded());
     CHECK_FALSE(got.resident);
     CHECK(drain(phantom, remote) == 1);
@@ -623,7 +623,7 @@ TEST_CASE("Header bytes that are not an Iris file are refused with IFE's own Res
     Remote remote = remote_of(write_jpeg_slide(folder.path));
     remote[0] = std::byte {0};   // the magic number's first byte
     IrisSlide::Phantom phantom;
-    REQUIRE(IrisSlide::create_phantom({.source = "test:damaged", .file_size = remote.size(), .window = WINDOW}, phantom).succeeded());
+    REQUIRE(IrisSlide::create_phantom({.source = "test:damaged", .file_size = remote.size(), .request_size = REQUEST_SIZE}, phantom).succeeded());
     FetchRequest header = hold_next(phantom);
     write_range(remote, header);
     const Iris::Result landed = header.complete(Iris::Result::success());
@@ -642,7 +642,7 @@ TEST_CASE("A structure IFE's lift refuses is refused with IFE's own Result", "[P
     Iris::File::store<std::uint32_t>(base + extent.__offset + Iris::File::blocks::LAYER_EXTENTS::LAYER_EXTENT::offset::X_TILES,
                                      JPEG_LAYERS[0].across + 1);
     IrisSlide::Phantom phantom;
-    REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .window = WINDOW}, phantom).succeeded());
+    REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .request_size = REQUEST_SIZE}, phantom).succeeded());
     Iris::Result landed = Iris::Result::success();
     REQUIRE(fetch_once(phantom, remote, landed));   // the header
     REQUIRE(landed.succeeded());
@@ -653,7 +653,7 @@ TEST_CASE("A structure IFE's lift refuses is refused with IFE's own Result", "[P
     CHECK(IrisSlide::get_phantom_slide(phantom, slide).message == landed.message);
 }
 
-TEST_CASE("A window the phantom's capacity cannot hold is refused naming the sizes, and its tiles stay wanted",
+TEST_CASE("A request the phantom's capacity cannot hold is refused naming the sizes, and its tiles stay wanted",
           "[Phantom_04]")
 {
     const encoder_test::ScratchFolder folder("phantom");
@@ -663,7 +663,7 @@ TEST_CASE("A window the phantom's capacity cannot hold is refused naming the siz
     // A phantom of @p capacity, opened, its Slide in @p slide and layer 1's tile 0 read, so wanted.
     const auto wanting = [&remote](std::uint64_t capacity, IrisSlide::Slide& slide) {
         IrisSlide::Phantom phantom;
-        REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .window = WINDOW, .capacity = capacity}, phantom).succeeded());
+        REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .request_size = REQUEST_SIZE, .capacity = capacity}, phantom).succeeded());
         Iris::Result landed = Iris::Result::success();
         for (std::size_t opening = 0; opening < OPENING_REQUESTS; ++opening) {
             REQUIRE(fetch_once(phantom, remote, landed));
@@ -675,12 +675,12 @@ TEST_CASE("A window the phantom's capacity cannot hold is refused naming the siz
         REQUIRE_FALSE(got.resident);
         return phantom;
     };
-    // The window a phantom with room for every tile asks for, from the same read.
+    // The request a phantom with room for every tile asks for, from the same read.
     IrisSlide::Slide roomy_slide;
     const IrisSlide::Phantom roomy = wanting(0, roomy_slide);
-    Iris::File::Size window = 0;
+    Iris::File::Size asked_size = 0;
     bool asked = false;
-    REQUIRE(IrisSlide::fetch_missing(roomy, [&window](FetchRequest&& request) noexcept { window = request.range.size; }, asked)
+    REQUIRE(IrisSlide::fetch_missing(roomy, [&asked_size](FetchRequest&& request) noexcept { asked_size = request.range.size; }, asked)
                 .succeeded());
     REQUIRE(asked);
     IrisSlide::Slide slide;
@@ -690,7 +690,7 @@ TEST_CASE("A window the phantom's capacity cannot hold is refused naming the siz
         const Iris::Result taken = IrisSlide::fetch_missing(phantom, [](FetchRequest&&) noexcept {}, requested);
         CHECK(taken.failed());
         CHECK(is_ife(taken, FileError::ARENA_EXHAUSTED));   // IFE's Builder refused the claim
-        CHECK_THAT(taken.message, ContainsSubstring("the window of " + std::to_string(window) + " bytes around global tile " +
+        CHECK_THAT(taken.message, ContainsSubstring("the request of " + std::to_string(asked_size) + " bytes around global tile " +
                                                     std::to_string(GLOBAL)) &&
                                       ContainsSubstring("past the " + std::to_string(ROOM) + " bytes kept for tiles"));
         CHECK_FALSE(requested);
@@ -700,7 +700,7 @@ TEST_CASE("A window the phantom's capacity cannot hold is refused naming the siz
     CHECK_FALSE(got.resident);
 }
 
-TEST_CASE("A window is held to the room left for tiles: a phantom with room for one tile lands the tile a read wanted",
+TEST_CASE("A request is held to the room left for tiles: a phantom with room for one tile lands the tile a read wanted",
           "[Phantom_04]")
 {
     const encoder_test::ScratchFolder folder("phantom");
@@ -715,7 +715,7 @@ TEST_CASE("A window is held to the room left for tiles: a phantom with room for 
     }
     IrisSlide::Slide slide;
     REQUIRE(IrisSlide::get_phantom_slide(phantom, slide).succeeded());
-    // A tile with free tiles on both sides in the file, so a window's least would take a neighbour.
+    // A tile with free tiles on both sides in the file, so a request's least would take a neighbor.
     const IrisSlide::TileReadDesc desc {.slide = slide, .layer = 1, .tile = 0};
     IrisSlide::TileGetInfo got;
     REQUIRE(IrisSlide::get_tile(desc, got).succeeded());
@@ -727,19 +727,19 @@ TEST_CASE("A window is held to the room left for tiles: a phantom with room for 
     CHECK(got.resident);
 }
 
-TEST_CASE("A phantom given no window sizes it from the link: where the round trip outlasts the transfers, its windows grow",
+TEST_CASE("A phantom given no request size sizes it from the link: where the round trip outlasts the transfers, its requests grow",
           "[Phantom_04]")
 {
     const encoder_test::ScratchFolder folder("phantom");
     const Remote remote = remote_of(write_wide_slide(folder.path));
     IrisSlide::Phantom phantom;
     REQUIRE(IrisSlide::create_phantom({.file_size = remote.size()}, phantom).succeeded());
-    std::vector<Iris::File::Size> windows;
+    std::vector<Iris::File::Size> sizes;
     std::vector<Iris::Result> landed;
-    const auto slow = [&remote, &windows, &landed](FetchRequest&& request) noexcept {
+    const auto slow = [&remote, &sizes, &landed](FetchRequest&& request) noexcept {
         std::this_thread::sleep_for(ROUND_TRIP);
         write_range(remote, request);
-        if (request.tiles > 0) windows.push_back(request.range.size);
+        if (request.tiles > 0) sizes.push_back(request.range.size);
         landed.push_back(request.complete(Iris::Result::success()));
     };
     for (std::size_t opening = 0; opening < OPENING_REQUESTS; ++opening) {
@@ -750,8 +750,8 @@ TEST_CASE("A phantom given no window sizes it from the link: where the round tri
     IrisSlide::Slide slide;
     REQUIRE(IrisSlide::get_phantom_slide(phantom, slide).succeeded());
     REQUIRE(slide);
-    // One tile at a time, in file order: each read finds the next tile not resident, and its window
-    // takes the free tiles after it up to the window's least.
+    // One tile at a time, in file order: each read finds the next tile not resident, and its request
+    // takes the free tiles after it up to the request's least.
     for (Iris::TileIndex global = 0; global < WIDE_TILES; ++global) {
         const auto [layer, tile] = place_of(WIDE_LAYERS, global);
         IrisSlide::TileGetInfo got;
@@ -765,11 +765,71 @@ TEST_CASE("A phantom given no window sizes it from the link: where the round tri
         INFO(result.message);
         CHECK(result.succeeded());
     }
-    INFO("windows: " << Catch::Detail::stringify(windows));
-    REQUIRE(windows.size() >= 3);
-    // Each window took about one round trip, so the next spans about twice its bytes: the largest
-    // spans at least four times the first, where a fixed window spans the same each time.
-    CHECK(*std::ranges::max_element(windows) >= 4 * windows.front());
+    INFO("request sizes: " << Catch::Detail::stringify(sizes));
+    REQUIRE(sizes.size() >= 3);
+    // Each request took about one round trip, so the next spans about twice its bytes: the largest
+    // spans at least four times the first, where a fixed request size spans the same each time.
+    CHECK(*std::ranges::max_element(sizes) >= 4 * sizes.front());
+}
+
+TEST_CASE("A phantom whose transport carries many requests hands out one request a run of wanted tiles, before any lands",
+          "[Phantom_04]")
+{
+    const encoder_test::ScratchFolder folder("phantom");
+    const Remote remote = remote_of(write_wide_slide(folder.path));
+    IrisSlide::Phantom phantom;
+    REQUIRE(IrisSlide::create_phantom({.file_size = remote.size(), .in_flight = IrisSlide::RequestsInFlight::MANY}, phantom)
+                .succeeded());
+    Iris::Result landed = Iris::Result::success();
+    for (std::size_t opening = 0; opening < OPENING_REQUESTS; ++opening) {
+        REQUIRE(fetch_once(phantom, remote, landed));
+        INFO(landed.message);
+        REQUIRE(landed.succeeded());
+    }
+    IrisSlide::Slide slide;
+    REQUIRE(IrisSlide::get_phantom_slide(phantom, slide).succeeded());
+    REQUIRE(slide);
+    // write_wide_slide writes its tiles in index order, WIDE_TILE bytes each, so the finest layer's tiles
+    // follow one another in the file, a few bytes of block framing between them. The opening moves under 32 KiB, and the highest rate times the
+    // shortest time is at most the largest request's bytes, so the least is LINK_REQUEST_FLOOR (64 KiB,
+    // two tiles) and the most four times that, whatever the timing: a request planned for one at a time
+    // would carry two runs and the free tile between them.
+    constexpr std::uint32_t FINEST = 1;
+    constexpr std::array<std::array<std::uint32_t, 2>, 4> RUNS {{{0, 1}, {3, 4}, {6, 7}, {9, 10}}};
+    for (const auto& run : RUNS) {
+        for (const std::uint32_t tile : run) {
+            IrisSlide::TileGetInfo got;
+            REQUIRE(IrisSlide::get_tile({.slide = slide, .layer = FINEST, .tile = tile}, got).succeeded());
+            REQUIRE_FALSE(got.resident);   // queued for the fetch
+        }
+    }
+    std::vector<FetchRequest> held;
+    bool requested = true;
+    while (requested) {
+        REQUIRE(held.size() <= RUNS.size());   // a phantom that hands out more than one request a run fails here
+        const Iris::Result taken = IrisSlide::fetch_missing(
+            phantom, [&held](FetchRequest&& request) noexcept { held.push_back(std::move(request)); }, requested);
+        INFO(taken.message);
+        REQUIRE(taken.succeeded());
+    }
+    std::vector<std::uint32_t> carried;
+    for (const FetchRequest& request : held) carried.push_back(request.tiles);
+    INFO("tiles a request: " << Catch::Detail::stringify(carried));
+    REQUIRE(held.size() == RUNS.size());
+    for (FetchRequest& request : held) {
+        CHECK(request.tiles == 2);
+        CHECK(request.range.size < 3 * WIDE_TILE);   // its run's two tiles, short of the free tile's bytes
+        write_range(remote, request);
+        const Iris::Result done = request.complete(Iris::Result::success());
+        INFO(done.message);
+        CHECK(done.succeeded());
+    }
+    // The free tiles between the runs were not fetched.
+    for (const std::uint32_t tile : {2U, 5U, 8U}) {
+        IrisSlide::TileGetInfo got;
+        REQUIRE(IrisSlide::get_tile({.slide = slide, .layer = FINEST, .tile = tile}, got).succeeded());
+        CHECK_FALSE(got.resident);
+    }
 }
 
 TEST_CASE("Eight threads reading, fetching and landing at once leave every tile resident with the file's bytes",

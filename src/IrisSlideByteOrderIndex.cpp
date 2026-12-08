@@ -26,17 +26,17 @@ std::vector<Iris::TileIndex> sorted_by_offset(std::span<const Iris::File::Abstra
 
 // RTM Phantom_02
 /// The sorted tiles packed into leaves from the first byte up: a tile joins the current leaf while
-/// the span from the leaf's first byte to the tile's last stays within @p window_bytes, and opens
-/// the next leaf otherwise. Packed once, in one pass, so every leaf is as full as the window allows
+/// the span from the leaf's first byte to the tile's last stays within @p request_bytes, and opens
+/// the next leaf otherwise. Packed once, in one pass, so every leaf is as full as the request's bytes allow
 /// given where the one before it ended.
 std::vector<RankSpan> leaves_of(const std::vector<Iris::TileIndex>& by_offset,
-                            std::span<const Iris::File::Abstraction::TileEntry> tiles, Iris::File::Size window_bytes)
+                            std::span<const Iris::File::Abstraction::TileEntry> tiles, Iris::File::Size request_bytes)
 {
     std::vector<RankSpan> leaves;
     for (std::uint32_t at = 0; at < by_offset.size(); ++at) {
         const auto& entry = tiles[by_offset[at]];
         const Iris::File::Offset last = entry.offset + entry.size;
-        if (!leaves.empty() && last - leaves.back().offset <= window_bytes) {
+        if (!leaves.empty() && last - leaves.back().offset <= request_bytes) {
             leaves.back().end  = ByteRank{at + 1};
             leaves.back().size = last - leaves.back().offset;
             continue;
@@ -55,9 +55,9 @@ std::vector<ByteRank> ranks_of(const std::vector<Iris::TileIndex>& by_offset, st
 }
 } // namespace
 
-ByteOrderIndex::ByteOrderIndex(std::span<const Iris::File::Abstraction::TileEntry> tiles, Iris::File::Size window_bytes)
+ByteOrderIndex::ByteOrderIndex(std::span<const Iris::File::Abstraction::TileEntry> tiles, Iris::File::Size request_bytes)
     : _by_offset(sorted_by_offset(tiles)), _rank(ranks_of(_by_offset, tiles.size())),
-      _leaves(leaves_of(_by_offset, tiles, window_bytes))
+      _leaves(leaves_of(_by_offset, tiles, request_bytes))
 {
 }
 

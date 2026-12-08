@@ -12,7 +12,7 @@
  * transport calls once, from any thread, when the bytes are there or the request failed. The
  * phantom asks for every range itself, in order: the file header and IFE's file summary after it
  * first, then the span of blocks the summary names (for a slide written without the summary, the span from
- * the tile table and then the blocks it names below it), then windows of tiles that reads found missing.
+ * the tile table and then the blocks it names below it), then requests for the tiles that reads found missing.
  * Every request is the same type, so one transport and one loop serve them all:
  *
  * @code
@@ -29,7 +29,7 @@
  *
  * A read of a tile the phantom does not hold yet is a success that says so (TileReadInfo::resident
  * and TileGetInfo::resident false) and queues the tile once; the caller's fetch loop then requests
- * the window holding it. The Python binding drives a phantom itself behind open_remote_slide, whose
+ * the request that holds it. The Python binding drives a phantom itself behind open_remote_slide, whose
  * reads wait for their tiles; this header is for a caller with a transport of its own. The full
  * reference, with the states a tile passes through, is docs/remote_slides.md.
  */
@@ -58,27 +58,39 @@ using Phantom = std::shared_ptr<Phantom_t>;
 
 // RTM Phantom_04
 /// The bytes one request for tiles may span: at least `least`, so a request is not spent on one
-/// small tile when free tiles lie beside it, and at most `most`, the connection's window. Both in
+/// small tile when free tiles lie beside it, and at most `most`, the bytes one connection carries in a request. Both in
 /// bytes; `least` at most `most`.
-struct WindowBytes {
+struct RequestBytes {
     Iris::File::Size least = 0;
     Iris::File::Size most  = 0;
 };
-/// A window sized from the link (PhantomDesc::window left empty): its least is the bytes the link
+/// A request size taken from the link (PhantomDesc::request_size left empty): its least is the bytes the link
 /// moves in about one round trip, twice the most bytes per second a request has moved times the
-/// shortest time a request has taken, from hand-out to completion, kept between LINK_WINDOW_FLOOR and
-/// LINK_WINDOW_CEILING; its most is LINK_WINDOW_SPREAD times its least. Each landed request updates
-/// both measures, so on a link whose round trip outlasts its transfers each window spans about twice
-/// the one before, until a window spends about as long in transfer as in waiting for its first byte
+/// shortest time a request has taken, from hand-out to completion, kept between LINK_REQUEST_FLOOR and
+/// LINK_REQUEST_CEILING; its most is LINK_REQUEST_SPREAD times its least. Each landed request updates
+/// both measures, so on a link whose round trip outlasts its transfers each request spans about twice
+/// the one before, until a request spends about as long in transfer as in waiting for its first byte
 /// (decided 2026-12-07: the hosted test slide, 248 ms a request, took 29 requests and 8.1 s for a
 /// 16 x 16-tile view at a fixed 64 to 256 KiB, and 2 requests and 1.9 s at 4 to 16 MiB).
-constexpr Iris::File::Size LINK_WINDOW_FLOOR   = Iris::File::Size {64} << 10;
-/// The most a window sized from the link takes as its least: the bytes a link of 1 Gbit/s moves in
+constexpr Iris::File::Size LINK_REQUEST_FLOOR   = Iris::File::Size {64} << 10;
+/// The most a request size taken from the link takes as its least: the bytes a link of 1 Gbit/s moves in
 /// about 134 ms, so one request claims at most four times this of the arena on the fastest link.
-constexpr Iris::File::Size LINK_WINDOW_CEILING = Iris::File::Size {16} << 20;
-/// A window sized from the link takes wanted tiles up to this many times its least, so a view whose
+constexpr Iris::File::Size LINK_REQUEST_CEILING = Iris::File::Size {16} << 20;
+/// A request sized from the link takes wanted tiles up to this many times its least, so a view whose
 /// tiles were all read before the fetch fills fewer, larger requests.
-constexpr Iris::File::Size LINK_WINDOW_SPREAD  = 4;
+constexpr Iris::File::Size LINK_REQUEST_SPREAD  = 4;
+
+// RTM Phantom_04
+/// How many requests for tiles the caller's transport carries at once, which decides how each is planned
+/// (decided 2026-12-08, D13). Measured over links of 4 to 64 MiB/s and round trips of 10 to 160 ms, a
+/// transport carrying many fetched a view and two pans fastest when each request was one run of wanted
+/// tiles, their round trips overlapping; one carrying a request at a time did best with requests that take
+/// every wanted tile within the request's most and pad to its least, since its next reads use the tiles
+/// between.
+enum class RequestsInFlight : std::uint8_t {
+    ONE,    ///< one request at a time: each takes every wanted tile within its most and pads to its least
+    MANY,   ///< several at once: each is one run of wanted tiles, padded to its least only for a lone read
+};
 
 /// A range of the remote file's bytes: `size` bytes from byte `offset`.
 struct ByteRange {
@@ -96,13 +108,15 @@ struct PhantomDesc {
     /// FetchRequest, so one transport serves every phantom, and named in every refusal.
     std::string      source;
     Iris::File::Size file_size = 0;                ///< the remote file's length in bytes
-    /// The bytes one request for tiles may span, fixed; left empty, each window is sized from the
-    /// link the requests have measured (LINK_WINDOW_FLOOR).
-    std::optional<WindowBytes> window;
+    /// The bytes one request for tiles may span, fixed; left empty, each request is sized from the
+    /// link the requests have measured (LINK_REQUEST_FLOOR).
+    std::optional<RequestBytes> request_size;
     /// The bytes kept for landed tiles; 0 keeps as many as the file holds. Every landed tile stays
-    /// until the phantom's last owner lets it go (D13). A window, given or sized from the link, is
+    /// until the phantom's last owner lets it go (D13). A request, given a size or sized from the link, is
     /// held to the room left, so a full arena refuses only a wanted tile that does not fit.
     Iris::File::Size capacity  = 0;
+    /// How many requests the transport carries at once; ONE, the default, plans as a phantom always has.
+    RequestsInFlight in_flight = RequestsInFlight::ONE;
 };
 
 namespace detail {
@@ -113,10 +127,10 @@ struct Request {
     Kind               kind     = Kind::TILES;
     ByteRange          range    {};   ///< the file bytes asked for
     Iris::File::Offset at       = 0;  ///< where in the arena they land
-    std::uint64_t      identity = 0;  ///< a window's: its tiles' state words carry it while it is in flight
-    std::uint32_t      first    = 0;  ///< a window's tiles, by their place in file order: [first, end)
+    std::uint64_t      identity = 0;  ///< a request's: its tiles' state words carry it while it is in flight
+    std::uint32_t      first    = 0;  ///< a request's tiles, by their place in file order: [first, end)
     std::uint32_t      end      = 0;
-    /// When the phantom handed the request out: a window sized from the link is measured from here.
+    /// When the phantom handed the request out: a request sized from the link is measured from here.
     std::chrono::steady_clock::time_point sent {};
 };
 } // namespace detail
@@ -125,7 +139,7 @@ struct Request {
 /// The completion handler of one FetchRequest, move-only. The transport calls it once, from any
 /// thread, after writing the request's range into its destination, with success, or with its own
 /// failure when the range could not be read. It lands the bytes: the header's completion finds the
-/// span of blocks to ask for next, the structure's opens the slide, and a window's checks each
+/// span of blocks to ask for next, the structure's opens the slide, and the completion of a request for tiles checks each
 /// tile's frame and makes the tiles resident. A failed request is asked for again by a later
 /// fetch_missing. A completion destroyed without being called completes as failed, so its range is
 /// asked for again; a second call is refused. It holds the phantom, which lives while it does.
@@ -144,7 +158,7 @@ public:
     /// structure the lift refuses), as a local slide's open returns them (D12), and
     /// SlideError::REMOTE_VALIDATION_FAILED for the phantom's own checks (FILE_SIZE against the store's
     /// length, the summary within the first request), each naming the block, field or tile and its
-    /// value; the phantom then refuses every later call with it, or for a window asks for its tiles
+    /// value; the phantom then refuses every later call with it, or for a request for tiles asks for its tiles
     /// again. REMOTE_FETCH_FAILED for a second call.
     [[nodiscard]] IRIS_EXPORT Iris::Result operator() (const Iris::Result& fetched) noexcept;
     /// Whether this completion still has a request to land.
@@ -163,7 +177,7 @@ struct FetchRequest {
     std::string_view     source;        ///< PhantomDesc::source, valid while the request is
     ByteRange            range;         ///< the remote file's bytes to read
     std::span<std::byte> destination;   ///< exactly range.size bytes in the phantom's arena, to write them into
-    std::uint32_t        tiles = 0;     ///< the encoded tiles a window carries, for a transport's own accounting; 0 for the opening's requests
+    std::uint32_t        tiles = 0;     ///< the encoded tiles a request carries, for a transport's own accounting; 0 for the opening's requests
     FetchCompletion      complete;      ///< called once when they are written, or the read failed
 };
 
@@ -176,18 +190,18 @@ concept FetchTransport = std::is_nothrow_invocable_v<F&, FetchRequest&&>;
 /// Makes @p phantom for a remote file of @p desc's size, into @p phantom: its arena reserved,
 /// nothing read; its first request, for the file header and IFE's file summary, waits for
 /// fetch_missing. A file shorter than a file header is SlideError::REMOTE_NOT_IRIS_FILE naming its
-/// size; a window given whose least passes its most or whose most is 0, or an arena larger than
+/// size; a request size given whose least passes its most or whose most is 0, or an arena larger than
 /// this build addresses, is REMOTE_FETCH_FAILED naming the values. A failure leaves @p phantom unchanged.
 [[nodiscard]] IRIS_EXPORT Iris::Result create_phantom (const PhantomDesc& desc, Phantom& phantom) noexcept;
 
 // RTM Phantom_04
 /// Takes the phantom's next request and calls @p fetch with it, inline, before returning. The
 /// requests come in order: the header and summary; once they land, the span of blocks the summary
-/// names; once that lands, a window of tiles reads found missing, planned around the oldest wanted
+/// names; once that lands, a request for the tiles reads found missing, planned around the oldest wanted
 /// tile still unclaimed (D13). @p requested says whether @p fetch was called: false when nothing is
 /// wanted, or while the header's or the structure's request is in flight. A phantom whose header or
-/// structure was refused returns that refusal; an arena too full for the window is IFE's
-/// FileError::ARENA_EXHAUSTED (its Builder refused the claim) naming the window's size and the bytes
+/// structure was refused returns that refusal; an arena too full for the request is IFE's
+/// FileError::ARENA_EXHAUSTED (its Builder refused the claim) naming the request's size and the bytes
 /// kept for tiles, and its tiles stay wanted. Safe on any thread.
 template <FetchTransport Fetch>
 [[nodiscard]] Iris::Result fetch_missing (const Phantom& phantom, Fetch&& fetch, bool& requested) noexcept;

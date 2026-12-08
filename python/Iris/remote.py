@@ -8,7 +8,7 @@ follows no redirect and no proxy setting, which urllib would.
 
 Slide.open_remote_slide asks content_length for the file's size, then hands fetch to the slide's
 phantom for every range it asks for: the header and summary, the span of blocks they name, and
-windows of tiles. submit runs a read given a callback on this module's thread pool. A caller with a
+requests for tiles. submit runs a read given a callback on this module's thread pool. A caller with a
 transport of its own drives a phantom directly (Slide.create_phantom, Slide.fetch_missing).
 """
 from __future__ import annotations
