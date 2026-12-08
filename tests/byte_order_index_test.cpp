@@ -1,7 +1,7 @@
 // RTM Phantom_02
 // ByteOrderIndex_20.2 (ARCHITECTURE D13): a phantom fetches a leaf of tiles whose bytes lie next to
 // each other in one range request, so the index must give each tile's neighbours in the file and
-// pack them into leaves no wider than the window. The slide is written through
+// pack them into leaves no wider than one request. The slide is written through
 // IFE's Builder in the test, its tiles appended in a shuffled order as a multithreaded encoder
 // appends them, and read back through IFE's Parser, so the index is built from the entries a reader
 // sees.
@@ -28,8 +28,8 @@ constexpr std::uint32_t SEED = 20261206;
 constexpr std::size_t   STREAM_BASE = 16;            // stream lengths vary so offsets are uneven
 constexpr std::size_t   STREAM_SPREAD = 7;
 constexpr Iris::File::BYTE FILLER = 0xA5;
-/// A window of a few streams: 16 to 22 bytes each, so leaves hold three or four tiles.
-constexpr Iris::File::Size WINDOW = 64;
+/// A request of a few streams: 16 to 22 bytes each, so leaves hold three or four tiles.
+constexpr Iris::File::Size REQUEST = 64;
 
 /// The written slide, and the order its encoded tiles were appended in, which is their file order.
 struct Written {
@@ -89,7 +89,7 @@ TEST_CASE("On a slide written in a shuffled tile order, each tile's neighbours i
     const auto entries = read_entries(written.path);
     REQUIRE(entries.size() == TILES);
 
-    const IrisSlide::ByteOrderIndex index(entries, WINDOW);
+    const IrisSlide::ByteOrderIndex index(entries, REQUEST);
     REQUIRE(index.encoded() == written.append_order.size());
 
     // The Builder appends one stream after another, so the append order is the file order, and
@@ -122,7 +122,7 @@ TEST_CASE("A tile IFE records as not encoded has no rank in the byte-order index
     const auto entries = read_entries(written.path);
     REQUIRE(entries[NOT_ENCODED_TILE].offset == Iris::File::constants::NULL_TILE);
 
-    const IrisSlide::ByteOrderIndex index(entries, WINDOW);
+    const IrisSlide::ByteOrderIndex index(entries, REQUEST);
     CHECK(index.rank_of(NOT_ENCODED_TILE) == IrisSlide::ByteOrderIndex::NOT_ENCODED);
     CHECK(index.encoded() == TILES - 1);
 }
@@ -133,7 +133,7 @@ TEST_CASE("Two entries at one offset rank by tile index, so the same entries alw
     // Built directly: IFE's Builder never writes two tiles at one offset, and its validator refuses it.
     const std::vector<Iris::File::Abstraction::TileEntry> entries {
         {.offset = 300, .size = 4}, {.offset = 100, .size = 4}, {.offset = 100, .size = 4}, {.offset = 200, .size = 4}};
-    const IrisSlide::ByteOrderIndex index(entries, WINDOW);
+    const IrisSlide::ByteOrderIndex index(entries, REQUEST);
     REQUIRE(index.encoded() == entries.size());
     CHECK(index.tile_at(IrisSlide::ByteRank{0}) == 1);
     CHECK(index.tile_at(IrisSlide::ByteRank{1}) == 2);
@@ -141,13 +141,13 @@ TEST_CASE("Two entries at one offset rank by tile index, so the same entries alw
     CHECK(index.tile_at(IrisSlide::ByteRank{3}) == 0);
 }
 
-TEST_CASE("Leaves are packed at open: tiles next to each other in the file share a leaf while its span stays within the window",
+TEST_CASE("Leaves are packed at open: tiles next to each other in the file share a leaf while its span stays within the request",
           "[Phantom_02]")
 {
     const encoder_test::ScratchFolder folder("byte_order_leaves");
     const Written written = write_shuffled_slide(folder.path);
     const auto entries = read_entries(written.path);
-    const IrisSlide::ByteOrderIndex index(entries, WINDOW);
+    const IrisSlide::ByteOrderIndex index(entries, REQUEST);
     REQUIRE(index.leaves() > 0);
 
     const auto entry_at = [&entries, &index](std::uint32_t rank) -> const Iris::File::Abstraction::TileEntry& {
@@ -166,10 +166,10 @@ TEST_CASE("Leaves are packed at open: tiles next to each other in the file share
         const auto& head = entry_at(first);
         const auto& tail = entry_at(end - 1);
         wrong_span += leaf.offset != head.offset || leaf.size != tail.offset + tail.size - head.offset;
-        too_wide += leaf.size > WINDOW && end - first > 1;   // only a lone tile may exceed the window
+        too_wide += leaf.size > REQUEST && end - first > 1;   // only a lone tile may exceed the request
         if (end < index.encoded()) {                          // the next tile would not have fitted
             const auto& after = entry_at(end);
-            not_full += after.offset + after.size - leaf.offset <= WINDOW;
+            not_full += after.offset + after.size - leaf.offset <= REQUEST;
         }
         for (std::uint32_t rank = first; rank < end; ++rank)
             wrong_holder += index.leaf_of(IrisSlide::ByteRank{rank}) != IrisSlide::LeafIndex{at};
@@ -179,16 +179,16 @@ TEST_CASE("Leaves are packed at open: tiles next to each other in the file share
     CHECK(too_wide == 0);
     CHECK(not_full == 0);
     CHECK(wrong_holder == 0);
-    CHECK(index.leaves() < index.encoded());   // the window holds more than one of these streams
+    CHECK(index.leaves() < index.encoded());   // the request holds more than one of these streams
 }
 
-TEST_CASE("A tile longer than the window is a leaf of its own, and the leaves either side of it are unaffected",
+TEST_CASE("A tile longer than the request is a leaf of its own, and the leaves either side of it are unaffected",
           "[Phantom_02]")
 {
-    // Built directly: four streams back to back, the second longer than the window.
+    // Built directly: four streams back to back, the second longer than the request.
     const std::vector<Iris::File::Abstraction::TileEntry> entries {
         {.offset = 100, .size = 20}, {.offset = 120, .size = 100}, {.offset = 220, .size = 20}, {.offset = 240, .size = 20}};
-    const IrisSlide::ByteOrderIndex index(entries, WINDOW);
+    const IrisSlide::ByteOrderIndex index(entries, REQUEST);
     REQUIRE(index.leaves() == 3);
     CHECK(index.leaf(IrisSlide::LeafIndex{0}).size == 20);
     CHECK(index.leaf(IrisSlide::LeafIndex{1}).offset == 120);

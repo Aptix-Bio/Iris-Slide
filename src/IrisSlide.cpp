@@ -287,7 +287,7 @@ TileGetInfo Slide_t::get_tile(const TileReadDesc& desc) const
     // Slide, which tile_read_info does not read, so the read path copies no shared pointer.
     const TileReadInfo read = tile_read_info({.layer = desc.layer, .tile = desc.tile});
     // In the parser's mapping or the phantom's arena, which this slide holds open; none for a tile
-    // the info calls not resident, so a window landing between the two reads cannot pair them.
+    // the info calls not resident, so a request landing between the two reads cannot pair them.
     const std::span<const Iris::BYTE> stream = read.resident ? tile_stream(desc, read.global_index) : std::span<const Iris::BYTE> {};
     return {
         .stream         = stream.empty() ? nullptr : Iris::Wrap_weak_buffer_fom_data(stream.data(), stream.size()),
@@ -377,7 +377,7 @@ Buffer Slide_t::read_slide_tile(const SlideTileReadInfo &info) const
     const TileReadInfo read = tile_read_info(desc);
     if (!read.resident) throw std::runtime_error
         ("layer " + std::to_string(info.layerIndex) + ", tile " + std::to_string(info.tileIndex) +
-         " is not resident in the slide's phantom yet: it is queued for fetching");
+         " has not arrived in the remote slide's cache yet: it is queued for fetching");
     if (!read.z_planes) throw std::runtime_error
         ("no tile at layer " + std::to_string(info.layerIndex) +
          ", tile " + std::to_string(info.tileIndex) + " (NULL_TILE)");

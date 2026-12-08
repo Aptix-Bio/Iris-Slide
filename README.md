@@ -100,9 +100,9 @@ Each stored quality of the test slide by its size in MB (smaller to the left) an
 
 # Remote Slides
 
-> **Full reference: [docs/remote_slides.md](docs/remote_slides.md)** — opening a remote slide, the transport's contract, a miss and its window, the phantom's arena, a tile's states, Z-stacked tiles and what is refused.
+> **Full reference: [docs/remote_slides.md](docs/remote_slides.md)** — using remote slides (pseudo code, then the C++, Python and JavaScript APIs), how a remote read works, and the details: opening, planning and sizing requests, failures and retries, the cache and what is refused.
 
-A slide in an object store or on a network share is read through a **phantom**, a local stand-in for the whole file that asks for each byte range it needs and answers reads from what has landed. In Python a remote slide opens as a local one does, and its reads wait for their tiles:
+A slide in an object store (Cloudflare R2, Amazon S3, Google Cloud Storage) or on a network share is read without downloading the whole file: Iris Slide asks for the byte ranges reads need and keeps them in a local cache of the file. In Python a remote slide opens as a local one does, and its reads wait for their tiles:
 
 ```python
 from Iris import Slide
@@ -112,7 +112,15 @@ pixels, info = slide.read_tile(3, 0)                                    # waits 
 slide.async_read_tile(3, 1, lambda future: print(future.result()[1]))   # returns at once
 ```
 
-A C++ caller brings its own transport, so the library holds no network library: `create_phantom` makes the phantom, `fetch_missing` hands the transport one range at a time (the header and IFE's file summary, then the blocks they name, then windows of tiles) with a completion to call once the bytes are written, and `get_phantom_slide` gives the `Slide`, whose reads never wait: a tile not yet landed reads as not resident and is queued once, and one request then fetches it with the wanted tiles near it in the file, straight into the phantom's memory (`include/IrisSlidePhantom.hpp`).
+A remote read works in five steps:
+
+1. A read of a tile not held yet queues the tile.
+2. The queue is drained using the file's structure, read when the slide opened and cached locally.
+3. A scheduler builds a request, one byte range over a run of wanted tiles, sized from the link's measured bandwidth and round trip.
+4. The reply is written straight into the local cache, and each tile becomes readable as soon as its bytes arrive.
+5. The caller is told which tiles arrived, on its own thread.
+
+The C++ library holds no network library: the caller brings a network function that reads a byte range into the memory the library names (`include/IrisSlideRemote.hpp`). `open_remote_slide` opens the slide through it, as `open_slide` opens a local file, and returns once the structure has arrived. The `Slide` keeps no network function, and its reads never wait: a tile not yet arrived reads as not resident and is queued. The caller then calls `fetch_tiles` with its network function until it hands out nothing, which puts a request for every run of wanted tiles in flight at once, and `drain_on_received_callbacks` on its own thread to learn which tiles arrived. Python offers the same calls for a network function of the caller's own (`Slide.open_remote_slide(source, network_fn=...)`, `Slide.fetch_tiles`, `Slide.drain_on_received_callbacks`).
 
 # Installation
 

@@ -23,18 +23,15 @@ FetchRequest = _slide_module.FetchRequest
 Metadata = _slide_module.Metadata
 MetadataType = _slide_module.MetadataType
 ModelContract = _slide_module.ModelContract
-Phantom = _slide_module.Phantom
 Slide = _slide_module.Slide
 SlideInfo = _slide_module.SlideInfo
 TileGetInfo = _slide_module.TileGetInfo
 TileIndicesInfo = _slide_module.TileIndicesInfo
 TileReadInfo = _slide_module.TileReadInfo
 append_cipher = _slide_module.append_cipher
-create_phantom = _slide_module.create_phantom
-fetch_missing = _slide_module.fetch_missing
+drain_on_received_callbacks = _slide_module.drain_on_received_callbacks
+fetch_tiles = _slide_module.fetch_tiles
 get_codec_version = _slide_module.get_codec_version
-get_phantom_slide = _slide_module.get_phantom_slide
-get_slide_phantom = _slide_module.get_slide_phantom
 open_remote_slide = _slide_module.open_remote_slide
 open_slide = _slide_module.open_slide
 validate_slide_path = _slide_module.validate_slide_path
@@ -56,18 +53,15 @@ __all__ = [
     'Metadata',
     'MetadataType',
     'ModelContract',
-    'Phantom',
     'Slide',
     'SlideInfo',
     'TileGetInfo',
     'TileIndicesInfo',
     'TileReadInfo',
     'append_cipher',
-    'create_phantom',
-    'fetch_missing',
+    'drain_on_received_callbacks',
+    'fetch_tiles',
     'get_codec_version',
-    'get_phantom_slide',
-    'get_slide_phantom',
     'open_remote_slide',
     'open_slide',
     'validate_slide_path'

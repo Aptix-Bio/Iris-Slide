@@ -47,7 +47,7 @@ file, and each of its findings names the rule it applies.
   (ARCHITECTURE.md D12).
 - **A boundary that produces a value writes it through an output reference** and returns the
   `Result`: `get_slide_info(const Slide&, SlideInfo&)`.
-- **Expected outcomes are values.** An empty tile in a sparse layer, and a tile a phantom does
+- **Expected outcomes are values.** An empty tile in a sparse layer, and a tile a remote slide's cache does
   not yet hold (D13), are states the caller handles.
 - **Nothing is printed** to `std::cout` or `std::cerr` in place of returning the failure
   (planned: ResultBoundaries_12, and EncoderRewrite_24 for the encoder; the codec context's
@@ -63,7 +63,7 @@ file, and each of its findings names the rule it applies.
   removes it), libdicom and OpenJPEG. A tile decode, the hot path, passes references and spans.
 - **The shared vocabulary is reused.** Iris-Headers' `Result`, `Buffer`, `Iris::FIFO::Queue` and
   `Iris::Async`, and IFE's `Parser` and `Builder`. A block's layout is written only through
-  `Builder` and read through `Parser`, or, for a remote slide's phantom, through IFE's installed
+  `Builder` and read through `Parser`, or, for a remote slide's cache, through IFE's installed
   generated block readers (D1, amended by D13).
 - **Named values come from IFE's data.** Encodings, formats and block types are referred to by the
   names generated from IFE's `spec/*.json`, and each convention is one function over its enum

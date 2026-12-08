@@ -1,15 +1,15 @@
 # RTM Phantom_04, Phantom_06
-"""The transport Iris.Slide reads a remote slide through: HTTP range requests with the standard
+"""The network function Iris.Slide reads a remote slide through: HTTP range requests with the standard
 library's http.client, so the module needs no network package (ARCHITECTURE D13, decided 2026-12-07:
-each binding brings its own transport, and the C++ library none). Each thread keeps one connection
+each binding brings its own network function, and the C++ library none). Each thread keeps one connection
 to each host it reads, since a request on a new connection pays the TCP and TLS handshakes first:
 two of the three round trips a request to the hosted test slides took (measured 2026-12-07). It
 follows no redirect and no proxy setting, which urllib would.
 
-Slide.open_remote_slide asks content_length for the file's size, then hands fetch to the slide's
-phantom for every range it asks for: the header and summary, the span of blocks they name, and
-windows of tiles. submit runs a read given a callback on this module's thread pool. A caller with a
-transport of its own drives a phantom directly (Slide.create_phantom, Slide.fetch_missing).
+Slide.open_remote_slide uses fetch for every range the slide asks for, the file's size taken from its
+header: the header and summary, the span of blocks they name, and requests for tiles. submit
+runs a read given a callback on this module's thread pool. A caller with a network function of its
+own passes it to open_remote_slide as network_fn and fetches with Slide.fetch_tiles.
 """
 from __future__ import annotations
 
@@ -23,6 +23,11 @@ from typing import Protocol, TypeVar
 
 _PARTIAL_CONTENT = 206
 _TIMEOUT_SECONDS = 60.0
+# RTM Phantom_09
+# How many more bytes of a reply arrive before the slide is told of them: readinto1 returns what the
+# socket holds, as little as one TLS record (1,369 bytes from the hosted store, 2026-12-08), so a call
+# for each would cross into the library about 80 times a MiB; at 64 KiB a call makes about eight tiles readable.
+_RECEIVED_STEP = 64 * 1024
 # Sent as each request's User-Agent: hosts behind a bot filter refuse a library's own (the hosted
 # decode goldens answer urllib's "Python-urllib/3.x" with 403, measured 2026-12-07).
 _USER_AGENT = "Iris-Slide"
@@ -55,12 +60,12 @@ def _reply(url: str, method: str, headers: dict[str, str]) -> Iterator[http.clie
     the thread has none. The connection is kept once its reply has been read through without an
     error, and closed on any error, since a reply cut short leaves it mid-stream. A kept connection
     the host closed while it sat idle fails at the request's first send or before its reply's first
-    byte; it is replaced once by a new connection, since a HEAD and a range GET change nothing on the
+    byte; it is replaced once by a new connection, since a range GET changes nothing on the
     host, so sending one again is safe."""
     parts = urllib.parse.urlsplit(url)
     connection_type = _CONNECTION_TYPES.get(parts.scheme)
     if connection_type is None:
-        raise ValueError(f"{url} is not an HTTP or HTTPS URL, which this transport reads")
+        raise ValueError(f"{url} is not an HTTP or HTTPS URL, which this network function reads")
     origin = (parts.scheme, parts.netloc)
     target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     sent = {"User-Agent": _USER_AGENT, **headers}
@@ -102,25 +107,51 @@ class Request(Protocol):
     @property
     def destination(self) -> memoryview: ...
     def complete(self, error: str | None = None) -> None: ...
+    def on_received(self, received: int) -> None: ...
 
 
 def serves(source: str) -> bool:
-    """Whether fetch reads source: an HTTP or HTTPS URL. A Slide whose phantom's source it serves
-    waits for its tiles when read; any other phantom is its caller's to drive."""
+    """Whether fetch reads source: an HTTP or HTTPS URL. A remote Slide whose source it serves waits
+    for its tiles when read; any other is its caller's to fetch for."""
     return source.startswith(("http://", "https://"))
 
 
-def content_length(url: str) -> int:
-    """The length in bytes of the file at url, from a HEAD request's Content-Length."""
-    with _reply(url, "HEAD", {}) as reply:
-        length = reply.headers.get("Content-Length")
-    if length is None or not length.isdigit():
-        raise RuntimeError(f"{url} answered HEAD with Content-Length {length!r}, which is not a length in bytes")
-    return int(length)
+class _Reply(Protocol):
+    """What _received_into reads a reply's body through: http.client.HTTPResponse's readinto1."""
+
+    def readinto1(self, buffer: memoryview, /) -> int: ...
 
 
-def fetch_range(url: str, offset: int, size: int, destination: memoryview) -> None:
-    """Reads size bytes of the file at url from byte offset into destination, by one range request.
+def _received_into(reply: _Reply, destination: memoryview, on_received: Callable[[int], object] | None) -> int:
+    """Reads reply's body into destination in the pieces the socket gives (readinto1, at most one read
+    of it; readinto would fill the whole buffer first), calling on_received with the bytes written so
+    far once _RECEIVED_STEP more have arrived, and at the end. A read cut short still tells on_received
+    of what arrived before it, so the tiles in them are readable. Returns the bytes written."""
+    written = 0
+    reported = 0
+    try:
+        while written < len(destination):
+            read = reply.readinto1(destination[written:])
+            if not read:
+                break
+            written += read
+            if on_received is not None and written - reported >= _RECEIVED_STEP:
+                on_received(written)
+                reported = written
+    except (OSError, http.client.HTTPException):   # the connection cut: what came before it still lands
+        if on_received is not None and written > reported:
+            on_received(written)
+        raise
+    if on_received is not None and written > reported:
+        on_received(written)
+    return written
+
+
+def fetch_range(url: str, offset: int, size: int, destination: memoryview,
+                on_received: Callable[[int], object] | None = None) -> None:
+    """Reads size bytes of the file at url from byte offset into destination, by one range request,
+    calling on_received(bytes written so far) as the reply arrives when it is given (a remote
+    slide's FetchRequest.on_received), so the tiles in the bytes that came are readable before the rest.
 
     A host that answers with the whole file (status 200) is refused naming the URL, since a slide is
     read by ranges; so is a reply of another length.
@@ -130,12 +161,7 @@ def fetch_range(url: str, offset: int, size: int, destination: memoryview) -> No
             raise RuntimeError(
                 f"{url} answered a range request for bytes {offset}-{offset + size - 1} with status {reply.status}, "
                 f"where a partial reply ({_PARTIAL_CONTENT}) was asked for: the host does not serve byte ranges")
-        written = 0
-        while written < size:
-            read = reply.readinto(destination[written:size])
-            if not read:
-                break
-            written += read
+        written = _received_into(reply, destination[:size], on_received)
         if written != size:
             raise RuntimeError(f"{url} answered the range {offset}-{offset + size - 1} ({size} bytes) with {written} bytes")
         if reply.read(1):
@@ -143,10 +169,11 @@ def fetch_range(url: str, offset: int, size: int, destination: memoryview) -> No
 
 
 def fetch(request: Request) -> None:
-    """The transport: request's range of its source, into its destination, then its completion. A
-    failed read completes the request with the failure, which raises it; the phantom asks again."""
+    """The network function: request's range of its source, into its destination, each tile readable as
+    its bytes arrive, then its completion. A failed read completes the request with the failure, which
+    raises it; the slide asks again for the tiles that had not arrived."""
     try:
-        fetch_range(request.source, request.offset, request.size, request.destination)
+        fetch_range(request.source, request.offset, request.size, request.destination, request.on_received)
     except (OSError, http.client.HTTPException, RuntimeError) as error:   # socket and TLS errors are OSErrors
         request.complete(f"{type(error).__name__}: {error}")
     else:

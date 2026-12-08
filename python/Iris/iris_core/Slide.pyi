@@ -7,7 +7,7 @@ import collections.abc
 import numpy
 import numpy.typing
 import typing
-__all__: list[str] = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'CipherAppendInfo', 'CipherInfo', 'CipherStream', 'ClinicalEncoding', 'ClinicalStreamInfo', 'CodebookDtype', 'CodebookRole', 'Context', 'Encoding', 'FetchRequest', 'Metadata', 'MetadataType', 'ModelContract', 'Phantom', 'Slide', 'SlideInfo', 'TileCorrection', 'TileGetInfo', 'TileIndicesInfo', 'TileReadInfo', 'append_cipher', 'create_phantom', 'fetch_missing', 'get_codec_version', 'get_phantom_slide', 'get_slide_phantom', 'open_remote_slide', 'open_slide', 'validate_slide_path']
+__all__: list[str] = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'CipherAppendInfo', 'CipherInfo', 'CipherStream', 'ClinicalEncoding', 'ClinicalStreamInfo', 'CodebookDtype', 'CodebookRole', 'Context', 'Encoding', 'FetchRequest', 'Metadata', 'MetadataType', 'ModelContract', 'Slide', 'SlideInfo', 'TileCorrection', 'TileGetInfo', 'TileIndicesInfo', 'TileReadInfo', 'append_cipher', 'drain_on_received_callbacks', 'fetch_tiles', 'get_codec_version', 'open_remote_slide', 'open_slide', 'validate_slide_path']
 class Encoding:
     """
     Members:
@@ -357,7 +357,7 @@ class TileReadInfo:
     @property
     def resident(self) -> bool:
         """
-        False for a remote slide's tile its phantom does not hold yet; the reads of Slide wait for it, so only a phantom driven by the caller returns it
+        False for a remote slide's tile its cache does not hold yet; the reads of a slide Iris.remote serves wait for it, so only a slide opened with a network_fn of the caller's returns it
         """
     @property
     def scale(self) -> float:
@@ -413,13 +413,9 @@ class TileGetInfo:
         """
         The focal planes the stream carries; 0 for a tile that is not encoded
         """
-class Phantom:
-    """
-    A remote slide's phantom: its arena, its tile table and the requests in flight (create_phantom). open_remote_slide makes and drives one itself
-    """
 class FetchRequest:
     """
-    One range a phantom asks the caller's transport for, and its completion
+    One range a remote slide asks a network function for, and its completion
     """
     def __buffer__(self, flags):
         """
@@ -431,12 +427,16 @@ class FetchRequest:
         """
     def complete(self, error: str | None = None) -> None:
         """
-        Lands the request, once: with no error after destination is written, with the transport's error otherwise. Raises RuntimeError with what landing refused, the error itself included; a request dropped uncompleted is asked for again
+        Completes the request, once: with no error after destination is written, with the network function's error otherwise. Raises RuntimeError with what the check of the bytes refused, the error itself included; a request dropped uncompleted is asked for again
+        """
+    def on_received(self, received: typing.SupportsInt | typing.SupportsIndex) -> None:
+        """
+        Says the first received bytes of destination are written, as a network function reading the reply in pieces learns it: each tile whose bytes all lie within them is readable now, before the rest arrives. Call it any number of times before complete, the count never falling and at most size; one never called makes every tile readable in complete. Raises RuntimeError naming both counts for one that falls or passes size, and naming the tile for a tile frame refused, that tile alone asked for again
         """
     @property
     def destination(self) -> memoryview:
         """
-        Where they go: a writable memoryview of exactly size bytes in the phantom's arena, which keeps the request and the phantom alive
+        Where they go: a writable memoryview of exactly size bytes in the slide's cache, which keeps the request and the cache alive
         """
     @property
     def offset(self) -> int:
@@ -451,12 +451,12 @@ class FetchRequest:
     @property
     def source(self) -> str:
         """
-        The remote file as create_phantom named it
+        The remote file as open_remote_slide named it
         """
     @property
     def tiles(self) -> int:
         """
-        The encoded tiles a window carries; 0 for the opening's requests
+        The encoded tiles a request carries; 0 for the opening's requests
         """
 class ModelContract:
     """
@@ -879,29 +879,21 @@ def append_cipher(slide: str, layer_start: typing.SupportsInt | typing.SupportsI
     """
     Append a cipher to the slide at slide, in place: the ONNX model serving layer_count layers from layer_start (layer 0 the lowest resolution), and, with a codebook role, the codebook (codebook_entries entries of codebook_values values of codebook_dtype, as bytes, entry 0 all zero) and each tile of those layers' indices, one uint16 array a tile in tile offsets order, (tile length / 4) squared of them, an empty array omitting the tile's stream; coded in lanes rANS lanes. Copy the slide first to keep it unchanged. Returns where the cipher went (CipherAppendInfo); raises RuntimeError naming what it refuses, the slide left as it was
     """
-def create_phantom(source: str, file_size: typing.SupportsInt | typing.SupportsIndex, window_least: typing.SupportsInt | typing.SupportsIndex | None = None, window_most: typing.SupportsInt | typing.SupportsIndex | None = None, capacity: typing.SupportsInt | typing.SupportsIndex = 0, codec_context: Context = None) -> Phantom:
+def drain_on_received_callbacks(slide: Slide, on_tiles_received: collections.abc.Callable) -> None:
     """
-    A phantom of the remote file source (a URL or key the transport knows) of file_size bytes, nothing read yet, its windows sized from the link its requests measure, or of window_least to window_most bytes when both are given: drive it with fetch_missing and a transport of your own, and get its Slide with get_phantom_slide. open_remote_slide does this with the module's HTTP transport
+    Calls on_tiles_received on this thread, once, with a list of (layer, tile) for every tile of the slide that arrived since the last drain, in the order they arrived, and not at all when none has. Kept only for a slide opened with keep_retrieved_tile_indices
     """
-def fetch_missing(phantom: Phantom, fetch: collections.abc.Callable) -> bool:
+def fetch_tiles(slide: Slide, network_fn: collections.abc.Callable) -> bool:
     """
-    Takes the phantom's next request, the header and summary first, then the blocks they name, then windows of tiles reads found missing, and calls fetch(request) with it; returns whether fetch was called. fetch reads request.size bytes of request.source from request.offset into request.destination, then calls request.complete(), now or later on any thread. An exception fetch raises is raised here, the request asked for again
+    Hands network_fn the slide's next request for the tiles its reads found missing, one run of wanted tiles, and returns whether network_fn was called: call it until it returns False to have every run in flight at once. A failed request's tiles come first. False for a slide opened from a file. An exception network_fn raises is raised here, the request asked for again
     """
 def get_codec_version() -> Iris.iris_core.Version:
     """
     Get version of the Iris Slide module specifically, which is distinct from the overall Iris version (Iris.Core.get_version())
     """
-def get_phantom_slide(phantom: Phantom) -> Slide | None:
+def open_remote_slide(source: str, codec_context: Context = None, request_least: typing.SupportsInt | typing.SupportsIndex | None = None, request_most: typing.SupportsInt | typing.SupportsIndex | None = None, capacity: typing.SupportsInt | typing.SupportsIndex = 0, keep_retrieved_tile_indices: bool = False, network_fn: collections.abc.Callable | None = None) -> Slide:
     """
-    The phantom's Slide once its structure has landed, None before. Its reads of a tile not yet landed return resident False and queue the tile for fetch_missing. Raises RuntimeError with the phantom's refusal
-    """
-def get_slide_phantom(slide: Slide) -> Phantom | None:
-    """
-    The phantom behind a remote slide, None for a slide opened from a file
-    """
-def open_remote_slide(url: str, codec_context: Context = None, window_least: typing.SupportsInt | typing.SupportsIndex | None = None, window_most: typing.SupportsInt | typing.SupportsIndex | None = None, capacity: typing.SupportsInt | typing.SupportsIndex = 0) -> Slide:
-    """
-    Open the slide at an HTTP or HTTPS URL that serves byte ranges (an object store's, say; another scheme raises ValueError), read through a phantom this call makes: its header and the blocks the header names are fetched now, two range requests (three for a slide written without IFE's file summary), and each tile the first time it is read, in windows sized from the link the requests measure, or of window_least to window_most bytes when both are given, keeping at most capacity bytes of tiles (0: as many as the file holds). The Slide reads as a local one; its reads wait for their tiles. Raises RuntimeError naming the URL when the host does not serve ranges or the file is refused
+    Open the remote slide at source without downloading it: its header and the blocks the header names are fetched now, two range requests (three for a slide written without IFE's file summary), and each tile the first time it is read, in requests sized from the link the requests measure, or of request_least to request_most bytes when both are given, keeping at most capacity bytes of tiles (0: as many as the file holds). With no network_fn, source is an HTTP or HTTPS URL that serves byte ranges (an object store's, say; another scheme raises ValueError), read through Iris.remote, and the Slide's reads wait for their tiles. The file's size comes from its header, in the first request, so nothing is asked of the host before. With a network_fn(request) of your own, which reads request.size bytes of request.source from request.offset into request.destination and calls request.complete(), now or later on any thread, reads of a tile not yet arrived return resident False, and fetch_tiles hands the requests for the tiles they queued to network_fn. keep_retrieved_tile_indices keeps each tile that arrives for drain_on_received_callbacks. Raises RuntimeError naming the source when the host does not serve ranges or the file is refused
     """
 def open_slide(file_path: str, codec_context: Context = None, write_access: bool = False) -> Slide:
     """
