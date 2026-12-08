@@ -393,25 +393,28 @@ TEST_CASE("Opening waits for each request a network function completes on anothe
     const Remote remote = remote_of(write_jpeg_slide(folder.path));
     // Each request is completed by a thread of its own a round trip later, as an asynchronous client does.
     std::vector<std::thread> completers;
-    std::atomic<std::uint32_t> in_flight {0}, most_in_flight {0}, completed {0};
-    const auto later = [&remote, &completers, &in_flight, &most_in_flight, &completed](FetchRequest&& request) noexcept {
+    std::atomic<std::uint32_t> in_flight {0}, most_in_flight {0}, completing {0}, completed {0};
+    const auto later = [&remote, &completers, &in_flight, &most_in_flight, &completing, &completed](FetchRequest&& request) noexcept {
         most_in_flight = std::max(most_in_flight.load(), ++in_flight);
-        completers.emplace_back([&remote, &in_flight, &completed, held = std::move(request)]() mutable {
+        completers.emplace_back([&remote, &in_flight, &completing, &completed, held = std::move(request)]() mutable {
             std::this_thread::sleep_for(ROUND_TRIP);
             write_range(remote, held);
             --in_flight;
-            if (held.complete(Iris::Result::success()).succeeded()) ++completed;
+            ++completing;   // before the completion, which may wake the open at once
+            const Iris::Result done = held.complete(Iris::Result::success());
+            if (done.succeeded()) ++completed;
         });
     };
     IrisSlide::Slide slide;
     const Iris::Result opened = IrisSlide::open_remote_slide({.request_size = REQUEST_SIZE}, later, slide);
-    const std::uint32_t completed_at_return = completed.load();
+    const std::uint32_t completing_at_return = completing.load();
     for (std::thread& completer : completers) completer.join();
     INFO(opened.message);
     REQUIRE(opened.succeeded());
     CHECK(slide);
     CHECK(completers.size() == OPENING_REQUESTS);
-    CHECK(completed_at_return == OPENING_REQUESTS);   // the open returned only once both had completed
+    CHECK(completing_at_return == OPENING_REQUESTS);   // the open returned only once both were completing
+    CHECK(completed.load() == OPENING_REQUESTS);
     CHECK(most_in_flight.load() == 1);
 }
 
@@ -1229,7 +1232,8 @@ TEST_CASE("Eight threads reading, fetching and landing at once leave every tile 
                     // before the completion as well as in it.
                     const std::size_t half = request.range.size / 2;
                     write_part(remote, request, 0, half);
-                    if (request.complete.on_received(half).failed()) ++failed;
+                    const Iris::Result received = request.complete.on_received(half);
+                    if (received.failed()) ++failed;
                     write_part(remote, request, half, request.range.size);
                     const Iris::Result landed = request.complete(Iris::Result::success());
                     if (landed.failed()) ++failed;

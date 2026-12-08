@@ -64,6 +64,9 @@ public:
     /// Waits while an opening request is in flight; then throws ResultFailure with the network function's
     /// failure when that request failed, or the refusal, and otherwise gives slide(self) into @p slide.
     void await_opening(const Phantom& self, Slide& slide);
+    /// An exception of a type no landing names reached the boundary while @p request landed: an opening
+    /// request refuses the slide, so its opener wakes; a request for tiles changes nothing.
+    void abandon_opening(const detail::Request& request) noexcept;
     /// The tile at global index @p global, which Slide_t's reads have bounded: its stream once
     /// landed; otherwise not resident, and queued once.
     [[nodiscard]] PhantomTile tile(std::uint64_t global);
@@ -107,12 +110,16 @@ private:
     [[nodiscard]] bool land_tile(const detail::Request& request, std::uint32_t rank, Iris::Result& outcome);
     [[nodiscard]] bool is_received(const detail::Request& request, std::uint32_t rank) const;
     void refuse(const Iris::Result& refusal) noexcept;
-    /// The opening request failed: @p fetched kept for the opener, and @p retry published.
-    void fail_opening(Stage retry, const Iris::Result& fetched) noexcept;
-    /// The refusal for an exception a landing threw, whatever its type.
-    [[nodiscard]] Iris::Result refusal_of(const std::exception_ptr& thrown) const noexcept;
+    /// @p result copied into @p into (lost_refusal when it cannot be), then @p stage published, so an
+    /// opener waiting on the stage wakes whatever the copy did.
+    void settle(Iris::Result& into, const Iris::Result& result, Stage stage) noexcept;
+    /// Whether @p result was copied into @p into; false when its message could not be.
+    [[nodiscard]] static bool copy_result(Iris::Result& into, const Iris::Result& result) noexcept;
+    /// The refusal naming @p why, or lost_refusal when its text cannot be made.
+    [[nodiscard]] Iris::Result refusal_or_lost(const char* why) const noexcept;
     /// A refusal made without allocating, for when its message cannot be.
     [[nodiscard]] static Iris::Result lost_refusal() noexcept;
+
     /// Stores @p stage and wakes an opener waiting on the one before (await_opening).
     void publish(Stage stage) noexcept;
     [[nodiscard]] Iris::Result refusal(SlideError code, const std::string& why) const;

@@ -2,7 +2,6 @@ from __future__ import annotations
 import numpy
 import numpy.typing
 import typing
-import typing_extensions
 from . import Slide
 __all__: list[str] = ['Buffer', 'BufferStrength', 'Domain', 'Extent', 'Format', 'LayerExtent', 'Result', 'Severity', 'Slide', 'Version']
 class Version:

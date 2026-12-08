@@ -218,7 +218,8 @@ void Phantom_t::request_opening(const Phantom& self, Stage wanted, Stage getting
 // RTM Phantom_04
 void Phantom_t::request_tiles(const Phantom& self, FetchRequest& request)
 {
-    if (request_retry(self, request)) return;   // a failed request's tiles first: older reads wait on them
+    const bool retried = request_retry(self, request);   // a failed request's tiles first: older reads wait on them
+    if (retried) return;
     Opened& opened = *_opened;
     // The oldest wanted tile this fetch claims; one landed or claimed by another fetch since it was
     // queued is passed over.
@@ -345,32 +346,28 @@ void Phantom_t::complete(const detail::Request& request, const Iris::Result& fet
 void Phantom_t::land_opening(const Iris::Result& fetched, Stage retry, void (Phantom_t::*land)())
 {
     // A failed read fails the open; bytes the cache refuses refuse the slide for good. Either way the
-    // stage leaves GETTING, whatever is thrown, so an opener waiting on it in await_opening wakes.
+    // stage leaves GETTING, so an opener waiting on it in await_opening wakes; an exception of another
+    // type is refused at the boundary (FetchCompletion::operator(), abandon_opening).
     if (fetched.failed()) {
-        fail_opening(retry, fetched);
+        settle(_opening_failure, fetched, retry);
         throw ResultFailure(fetched);
     }
     try {
         (this->*land)();
-    } catch (...) {   // every exception refuses the slide, since an opener waits on the stage it publishes
-        refuse(refusal_of(std::current_exception()));
+    } catch (const ResultFailure& failure) {
+        refuse(failure.result());
+        throw;
+    } catch (const std::exception& e) {
+        refuse(refusal_or_lost(e.what()));
         throw ResultFailure(_refusal);
     }
 }
 
 // RTM Phantom_01, Phantom_07
-Iris::Result Phantom_t::refusal_of(const std::exception_ptr& thrown) const noexcept
+Iris::Result Phantom_t::refusal_or_lost(const char* why) const noexcept
 {
     try {
-        try {
-            std::rethrow_exception(thrown);
-        } catch (const ResultFailure& failure) {
-            return failure.result();
-        } catch (const std::exception& e) {
-            return refusal(SlideError::REMOTE_VALIDATION_FAILED, e.what());
-        } catch (...) {   // the last handler: the stage is published for any exception
-            return refusal(SlideError::REMOTE_VALIDATION_FAILED, "an exception of an unknown type");
-        }
+        return refusal(SlideError::REMOTE_VALIDATION_FAILED, why);
     } catch (const std::exception&) {
         return lost_refusal();   // the refusal's own text could not be made
     }
@@ -387,16 +384,30 @@ Iris::Result Phantom_t::lost_refusal() noexcept
 }
 
 // RTM Phantom_01, Phantom_07
-void Phantom_t::fail_opening(Stage retry, const Iris::Result& fetched) noexcept
+void Phantom_t::settle(Iris::Result& into, const Iris::Result& result, Stage stage) noexcept
 {
-    try {
-        _opening_failure = fetched;
-    } catch (const std::exception&) {
-        _opening_failure = lost_refusal();   // its message could not be copied
-    }
-    publish(retry);
+    const bool copied = copy_result(into, result);
+    if (!copied) into = lost_refusal();   // its message could not be copied
+    publish(stage);
 }
 
+// RTM Phantom_01, Phantom_07
+bool Phantom_t::copy_result(Iris::Result& into, const Iris::Result& result) noexcept
+{
+    try {
+        into = result;
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+// RTM Phantom_01, Phantom_07
+void Phantom_t::abandon_opening(const detail::Request& request) noexcept
+{
+    if (request.kind == Kind::TILES) return;   // a request for tiles holds no opener
+    refuse(refusal_or_lost("an exception of an unknown type"));
+}
 // RTM Phantom_01
 void Phantom_t::land_header()
 {
@@ -543,8 +554,10 @@ void Phantom_t::land_tiles(const detail::Request& request, const Iris::Result& f
         throw ResultFailure(fetched);
     }
     Iris::Result outcome = Iris::Result::success();   // the first tile refused
-    for (std::uint32_t rank = request.next; rank < request.end; ++rank)
-        if (!land_tile(request, rank, outcome)) retry(request, rank, rank + 1);
+    for (std::uint32_t rank = request.next; rank < request.end; ++rank) {
+        const bool landed = land_tile(request, rank, outcome);
+        if (!landed) retry(request, rank, rank + 1);
+    }
     if (outcome.failed()) throw ResultFailure(outcome);
 }
 
@@ -558,8 +571,10 @@ void Phantom_t::receive(detail::Request& request, Iris::File::Size received)
     request.received = received;
     if (request.kind != Kind::TILES) return;   // the opening's requests land whole, in their completions
     Iris::Result outcome = Iris::Result::success();   // the first tile refused
-    for (; request.next < request.end && is_received(request, request.next); ++request.next)
-        if (!land_tile(request, request.next, outcome)) retry(request, request.next, request.next + 1);
+    for (; request.next < request.end && is_received(request, request.next); ++request.next) {
+        const bool landed = land_tile(request, request.next, outcome);
+        if (!landed) retry(request, request.next, request.next + 1);
+    }
     if (outcome.failed()) throw ResultFailure(outcome);
 }
 
@@ -619,12 +634,7 @@ std::uint64_t Phantom_t::landed_word(const detail::Request& request, Iris::TileI
 
 void Phantom_t::refuse(const Iris::Result& refused) noexcept
 {
-    try {
-        _refusal = refused;
-    } catch (const std::exception&) {
-        _refusal = lost_refusal();   // its message could not be copied
-    }
-    publish(Stage::REFUSED);
+    settle(_refusal, refused, Stage::REFUSED);
 }
 
 // RTM Phantom_07
@@ -895,6 +905,7 @@ Iris::Result FetchCompletion::operator()(const Iris::Result& fetched) noexcept
     } catch (const std::exception& e) {
         return codec_failure(SlideError::REMOTE_FETCH_FAILED, std::string("the request was not landed: ") + e.what());
     } catch (...) {
+        phantom->abandon_opening(_request);   // an opener waits on the stage this refusal publishes
         return codec_failure(SlideError::REMOTE_FETCH_FAILED, "the request was not landed: an exception of an unknown type");
     }
 }
