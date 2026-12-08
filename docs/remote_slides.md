@@ -299,8 +299,8 @@ Where the round trip outlasts the transfers, each window moves about twice the b
 same time, so the next is about twice as large, until a window spends about as long in transfer as in waiting: the
 bandwidth-delay product. The opening's requests seed both measures. A transport that holds a request before reading
 it is timed with the hold, so its windows come out larger. A window given in `PhantomDesc` is used as given. Either
-is held to the room left for tiles (`PhantomDesc::capacity`), so a full arena refuses only a wanted tile that does not
-fit, never the free tiles a least would pad it with.
+is held to the room left for tiles (`PhantomDesc::capacity`), so a full arena refuses a wanted tile only when the tile
+itself does not fit.
 
 ## What is refused
 
