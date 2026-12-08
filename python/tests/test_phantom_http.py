@@ -1,9 +1,9 @@
 # RTM Phantom_01, Phantom_04, Phantom_06
-"""A remote slide read over HTTP through its phantom (PhantomSlide_20, ARCHITECTURE D13), against the
-installed module: open_remote_slide and its reads, which wait for their tiles; read_tile given a
-callback; a phantom driven by the caller's own transport; the module transport's one connection per
-thread and host, and its replacing one the host closed while idle; and a host that does not serve
-byte ranges.
+"""A remote slide read over HTTP (PhantomSlide_20, ARCHITECTURE D13), against the installed module:
+open_remote_slide and its reads, which wait for their tiles; read_tile given a callback; a slide given
+the caller's own network function; the module network function's one connection per thread and host, and its replacing one the host closed while idle; a reply cut mid-stream, whose
+tiles that came land and whose retry asks only for the rest; and a host that does not serve byte
+ranges.
 
 The slides are the hosted decode goldens, read over HTTP from IRIS_SLIDE_REMOTE (the hosted folder
 unless it is set, a local RustFS server, say) and compared with the copies the Python build's
@@ -12,6 +12,7 @@ python_goldens_fetch test puts in IRIS_SLIDE_GOLDENS.
 import http.server
 import os
 import re
+import socket
 import threading
 import unittest
 from concurrent.futures import Future
@@ -48,12 +49,17 @@ def goldens() -> Path:
 
 class RangeHost:
     """A local HTTP/1.1 host serving one file's byte ranges at url, counting the TCP connections it
-    accepts and the requests it answers. With close_when_idle it closes each connection after its
-    reply without saying so, as a host does once a connection's idle timeout passes."""
+    accepts and the requests it answers, and keeping each range asked for (first and last byte). With
+    close_when_idle it closes each connection after its reply without saying so, as a host does once a
+    connection's idle timeout passes. With cut_get it sends only the first half of that GET's reply (the
+    first GET is 1) and then closes the connection, as a link that drops mid-reply does; cut_bytes is
+    the half it sent."""
 
-    def __init__(self, body: bytes, *, close_when_idle: bool = False) -> None:
+    def __init__(self, body: bytes, *, close_when_idle: bool = False, cut_get: int | None = None) -> None:
         self.connections = 0
         self.requests = 0
+        self.ranges: list[tuple[int, int]] = []
+        self.cut_bytes = 0
         counted = threading.Lock()   # the server answers each connection on its own thread
         host = self
 
@@ -80,12 +86,23 @@ class RangeHost:
                 if asked is None:
                     raise AssertionError(f"a request without a byte range: {self.headers.get('Range')!r}")
                 first, last = int(asked[1]), int(asked[2])
+                with counted:
+                    host.ranges.append((first, last))
+                    cut = len(host.ranges) == cut_get
+                    if cut:
+                        host.cut_bytes = (last + 1 - first) // 2
                 self.send_response(206)
                 self.send_header("Content-Range", f"bytes {first}-{last}/{len(body)}")
                 self.send_header("Content-Length", str(last + 1 - first))
                 self.end_headers()
-                self.wfile.write(body[first:last + 1])
-                self.close_connection = close_when_idle
+                if not cut:
+                    self.wfile.write(body[first:last + 1])
+                    self.close_connection = close_when_idle
+                    return
+                self.wfile.write(body[first:first + host.cut_bytes])   # half the reply, then the link drops
+                self.wfile.flush()
+                self.connection.shutdown(socket.SHUT_WR)
+                self.close_connection = True
 
             def log_message(self, format: str, *args: object) -> None:   # the test's output stays its own
                 pass
@@ -101,6 +118,69 @@ class RangeHost:
         self._server.shutdown()
         self._server.server_close()
 
+
+class Pieces:
+    """A reply's body that arrives in the given pieces, one a readinto1, as a socket gives them; with
+    reset_after, the connection resets once that many pieces have come."""
+
+    def __init__(self, pieces: list[bytes], *, reset_after: int | None = None) -> None:
+        self._pieces = list(pieces)
+        self._reset_after = reset_after
+        self._given = 0
+
+    def readinto1(self, buffer: memoryview, /) -> int:
+        if self._given == self._reset_after:
+            raise ConnectionResetError("the test's link reset mid-reply")
+        if not self._pieces:
+            return 0
+        piece = self._pieces.pop(0)
+        buffer[:len(piece)] = piece
+        self._given += 1
+        return len(piece)
+
+
+# RTM Phantom_09
+class ReceivedPiecesTest(unittest.TestCase):
+    """The module network function tells the slide of a reply's bytes as they arrive: every 64 KiB or more,
+    at the end, and before a reset is raised."""
+
+    STEP = 64 * 1024
+
+    def test_bytes_are_said_received_every_step_and_at_the_end(self) -> None:
+        pieces = [bytes([n]) * (self.STEP // 2) for n in range(5)] + [b"end"]   # two and a half steps, then 3 bytes
+        destination = memoryview(bytearray(sum(map(len, pieces))))
+        said: list[int] = []
+        written = remote._received_into(Pieces(pieces), destination, said.append)
+        self.assertEqual(written, len(destination))
+        self.assertEqual(bytes(destination), b"".join(pieces))
+        # Once a step had come, again at the second, and at the end with the half step and 3 bytes after it.
+        self.assertEqual(said, [self.STEP, 2 * self.STEP, len(destination)])
+
+    def test_bytes_that_came_before_a_reset_are_said_received_then_the_reset_raised(self) -> None:
+        pieces = [b"a" * 1000, b"b" * 1000, b"c" * 1000]
+        said: list[int] = []
+        with self.assertRaises(ConnectionResetError):
+            remote._received_into(Pieces(pieces, reset_after=2), memoryview(bytearray(3000)), said.append)
+        self.assertEqual(said, [2000])
+
+    def test_a_reply_read_with_nothing_to_tell_says_nothing(self) -> None:
+        destination = memoryview(bytearray(10))
+        self.assertEqual(remote._received_into(Pieces([b"0123456789"]), destination, None), 10)
+
+    def test_a_count_said_received_that_falls_is_refused_naming_both(self) -> None:
+        golden = (goldens() / JPEG).read_bytes()
+        checked: list[int] = []
+
+        def network_fn(request: Slide.FetchRequest) -> None:
+            request.destination[:] = golden[request.offset:request.offset + request.size]
+            request.on_received(request.size)
+            with self.assertRaisesRegex(RuntimeError, f"was told {request.size - 1} bytes were received after {request.size}"):
+                request.on_received(request.size - 1)
+            checked.append(request.size)
+            request.complete()
+
+        Slide.open_remote_slide(f"test:{JPEG}", network_fn=network_fn)
+        self.assertEqual(len(checked), OPENING_REQUESTS)
 
 class RemoteSlideTest(unittest.TestCase):
     def assert_reads_as_local(self, slide: Slide.Slide, name: str) -> None:
@@ -140,65 +220,83 @@ class RemoteSlideTest(unittest.TestCase):
             pixels, info = read[int(expected_info.global_index)]
             self.assertEqual(pixels.tobytes(), expected.tobytes())
 
-    def test_a_phantom_driven_by_its_own_transport_takes_fewer_requests_than_tiles(self) -> None:
+    def test_a_slide_given_its_own_network_function_takes_fewer_requests_than_tiles(self) -> None:
         url = remote_url(JPEG)
         requests: list[tuple[int, int]] = []
 
-        def fetch(request: Slide.FetchRequest) -> None:
+        def network_fn(request: Slide.FetchRequest) -> None:
             requests.append((request.offset, request.size))
             destination = request.destination
-            # The view holds the request, and through it the phantom's arena, however long it is kept.
+            # The view holds the request, and through it the slide's cache, however long it is kept.
             self.assertIs(destination.obj, request)
             remote.fetch_range(url, request.offset, request.size, destination)
             request.complete()
 
-        # A source the module's transport does not serve, so the slide's reads return what the C++
-        # library's do and this test's transport alone fetches.
-        phantom = Slide.create_phantom(f"test:{JPEG}", remote.content_length(url))
-        slide = Slide.get_phantom_slide(phantom)
-        while slide is None:
-            self.assertTrue(Slide.fetch_missing(phantom, fetch))
-            slide = Slide.get_phantom_slide(phantom)
+        # A source Iris.remote does not serve, so the slide's reads return what the C++ library's do and
+        # this test's network function alone fetches.
+        slide = Slide.open_remote_slide(f"test:{JPEG}", network_fn=network_fn)
         self.assertEqual(len(requests), OPENING_REQUESTS)
         for tile in range(TILES):
             self.assertFalse(slide.get_tile_read_info(TOP_LAYER, tile).resident)
-        requested = Slide.fetch_missing(phantom, fetch)
-        while requested:
+        while Slide.fetch_tiles(slide, network_fn):
             self.assertLessEqual(len(requests), OPENING_REQUESTS + TILES)
-            requested = Slide.fetch_missing(phantom, fetch)
         tile_requests = len(requests) - OPENING_REQUESTS
         self.assertGreater(tile_requests, 0)
         self.assertLess(tile_requests, TILES)
         self.assert_reads_as_local(slide, JPEG)
 
-    def test_a_phantom_carrying_many_requests_asks_for_one_request_a_run_of_wanted_tiles(self) -> None:
+    def test_opening_waits_for_a_network_function_completing_on_another_python_thread(self) -> None:
         golden = (goldens() / JPEG).read_bytes()
+        threads: list[threading.Thread] = []
 
-        def local(request: Slide.FetchRequest) -> None:
-            """The test's own transport: the bytes from the golden's local copy."""
+        def complete_later(request: Slide.FetchRequest) -> None:
             request.destination[:] = golden[request.offset:request.offset + request.size]
             request.complete()
 
-        def opened(phantom: Slide.Phantom) -> Slide.Slide:
-            slide = Slide.get_phantom_slide(phantom)
-            while slide is None:
-                self.assertTrue(Slide.fetch_missing(phantom, local))
-                slide = Slide.get_phantom_slide(phantom)
-            return slide
+        def network_fn(request: Slide.FetchRequest) -> None:
+            # The open waits with the interpreter lock released, so this thread can run and complete it.
+            thread = threading.Thread(target=complete_later, args=(request,))
+            threads.append(thread)
+            thread.start()
 
-        # Where each top-layer tile lies in the file, from a phantom whose requests carry one tile each.
+        slide = Slide.open_remote_slide(f"test:{JPEG}", network_fn=network_fn)
+        for thread in threads:
+            thread.join()
+        self.assertEqual(len(threads), OPENING_REQUESTS)
+        self.assertEqual(repr(slide.get_info()[1]), repr(Slide.open_slide(str(goldens() / JPEG)).get_info()[1]))
+    def test_a_slide_given_its_own_network_function_fetches_only_through_it_even_from_a_url(self) -> None:
+        golden = (goldens() / JPEG).read_bytes()
+
+        def network_fn(request: Slide.FetchRequest) -> None:
+            request.destination[:] = golden[request.offset:request.offset + request.size]
+            request.complete()
+
+        with RangeHost(golden) as host:
+            slide = Slide.open_remote_slide(host.url, network_fn=network_fn)
+            # The caller fetches for it: the read returns at once, its tile not yet arrived, and the
+            # module's own network function asks the host for nothing.
+            self.assertFalse(slide.get_tile_read_info(TOP_LAYER, 0).resident)
+            self.assertEqual(host.requests, 0)
+    def test_a_slide_asks_for_one_request_a_run_of_wanted_tiles_and_says_which_tiles_arrived(self) -> None:
+        golden = (goldens() / JPEG).read_bytes()
+
+        def local(request: Slide.FetchRequest) -> None:
+            """The test's own network function: the bytes from the golden's local copy."""
+            request.destination[:] = golden[request.offset:request.offset + request.size]
+            request.complete()
+
+        # Where each top-layer tile lies in the file, from a slide whose requests carry one tile each.
         spans: dict[int, tuple[int, int]] = {}
         current = [0]
 
         def record(request: Slide.FetchRequest) -> None:
             spans[current[0]] = (request.offset, request.size)
             local(request)
-        finder = Slide.create_phantom(f"test:{JPEG}", len(golden), request_least=0, request_most=1)
-        found = opened(finder)
+        found = Slide.open_remote_slide(f"test:{JPEG}", network_fn=local, request_least=0, request_most=1)
         for tile in range(TILES):
             current[0] = tile
             self.assertFalse(found.get_tile_read_info(TOP_LAYER, tile).resident)   # queued
-            self.assertTrue(Slide.fetch_missing(finder, record))
+            self.assertTrue(Slide.fetch_tiles(found, record))
         by_offset = sorted(spans, key=lambda tile: spans[tile][0])
 
         def back_to_back(first: int, second: int) -> bool:
@@ -208,14 +306,14 @@ class RemoteSlideTest(unittest.TestCase):
         if start is None:
             self.fail("the golden's top layer holds no five tiles back to back")
         # Two runs of two wanted tiles with a free tile between: one request a run, each carrying its two
-        # tiles, where a phantom carrying one request at a time takes both runs and pads past them.
+        # tiles, where a request padded to its least would take both runs and the free tile between.
         first_run, free, second_run = by_offset[start:start + 2], by_offset[start + 2], by_offset[start + 3:start + 5]
-        phantom = Slide.create_phantom(f"test:{JPEG}", len(golden), in_flight=Slide.RequestsInFlight.MANY)
-        slide = opened(phantom)
+        slide = Slide.open_remote_slide(f"test:{JPEG}", network_fn=local,
+                                        keep_retrieved_tile_indices=True)
         for tile in first_run + second_run:
             self.assertFalse(slide.get_tile_read_info(TOP_LAYER, tile).resident)   # queued
         held: list[Slide.FetchRequest] = []
-        while Slide.fetch_missing(phantom, held.append):
+        while Slide.fetch_tiles(slide, held.append):
             self.assertLessEqual(len(held), 2)
         self.assertEqual([request.tiles for request in held], [2, 2])
         for request in held:
@@ -223,7 +321,12 @@ class RemoteSlideTest(unittest.TestCase):
         for tile in first_run + second_run:
             self.assertTrue(slide.get_tile_read_info(TOP_LAYER, tile).resident)
         self.assertFalse(slide.get_tile_read_info(TOP_LAYER, free).resident)
-
+        # The tiles that arrived, drained on this thread in one call, as (layer, tile).
+        drained: list[list[tuple[int, int]]] = []
+        Slide.drain_on_received_callbacks(slide, drained.append)
+        self.assertEqual(drained, [[(TOP_LAYER, tile) for tile in first_run + second_run]])
+        Slide.drain_on_received_callbacks(slide, drained.append)   # nothing arrived since: no call
+        self.assertEqual(len(drained), 1)
     def test_reads_on_one_thread_share_one_connection_to_the_host(self) -> None:
         with RangeHost((goldens() / JPEG).read_bytes()) as host:
             self.assert_reads_as_local(Slide.open_remote_slide(host.url), JPEG)
@@ -235,11 +338,47 @@ class RemoteSlideTest(unittest.TestCase):
             self.assert_reads_as_local(Slide.open_remote_slide(host.url), JPEG)
             self.assertEqual(host.connections, host.requests)
 
+    # RTM Phantom_09
+    def test_a_reply_cut_short_lands_the_tiles_that_came_and_the_retry_asks_only_for_the_rest(self) -> None:
+        golden = (goldens() / JPEG).read_bytes()
+        local = Slide.open_slide(str(goldens() / JPEG))
+        # The top layer's tiles in file order, each stream found once in the file.
+        placed = sorted((golden.find(local.get_tile(TOP_LAYER, tile)[0]), tile) for tile in range(TILES))
+        offsets = [offset for offset, _ in placed]
+        self.assertNotIn(-1, offsets)
+        self.assertEqual(len(set(offsets)), TILES, "two tiles share a stream, so their file order is unknown")
+        # A request size of the first half of the layer in file order: the read of its first tile is a lone
+        # read, padded toward the end of the file to that size, so the tile leads its request.
+        first_offset, first_tile = placed[0]
+        size = offsets[TILES // 2] - first_offset
+        # The third GET is the first request for tiles, after the opening's two; the host sends half of it.
+        # The retry lands in the bytes the cut request reserved, so the cache's default room suffices.
+        with RangeHost(golden, cut_get=OPENING_REQUESTS + 1) as host:
+            slide = Slide.open_remote_slide(host.url, request_least=size, request_most=size)
+            with self.assertRaisesRegex(RuntimeError, "answered the range"):
+                slide.read_tile(TOP_LAYER, first_tile)   # the link drops mid-reply, and the read says so
+            cut_first, cut_last = host.ranges[OPENING_REQUESTS]
+            self.assertEqual(cut_first, first_offset)
+            # Its tile came in the half that arrived and landed as it came: read again, it asks for nothing.
+            _, info = slide.read_tile(TOP_LAYER, first_tile)
+            self.assertTrue(info.resident)
+            self.assertEqual(len(host.ranges), OPENING_REQUESTS + 1)
+
+            self.assert_reads_as_local(slide, JPEG)
+            # The request after the cut asked only for what had not landed: from within the half that came,
+            # past the cut request's start, to the same last byte.
+            retry_first, retry_last = host.ranges[OPENING_REQUESTS + 1]
+            self.assertGreater(retry_first, cut_first)
+            self.assertLessEqual(retry_first, cut_first + host.cut_bytes)
+            self.assertEqual(retry_last, cut_last)
+
     def test_a_request_size_given_one_bound_alone_is_refused_naming_it(self) -> None:
+        def never(request: Slide.FetchRequest) -> None:
+            self.fail("a request size refused asks for nothing")
         with self.assertRaisesRegex(ValueError, REFUSAL + "only request_least was given"):
-            Slide.create_phantom(f"test:{JPEG}", 1 << 20, request_least=4096)
+            Slide.open_remote_slide(f"test:{JPEG}", network_fn=never, request_least=4096)
         with self.assertRaisesRegex(ValueError, REFUSAL + "only request_most was given"):
-            Slide.create_phantom(f"test:{JPEG}", 1 << 20, request_most=4096)
+            Slide.open_remote_slide(f"test:{JPEG}", network_fn=never, request_most=4096)
         # open_remote_slide refuses it before it asks the host anything.
         with RangeHost((goldens() / JPEG).read_bytes()) as host:
             with self.assertRaisesRegex(ValueError, REFUSAL + "only request_least was given"):
@@ -265,7 +404,7 @@ class RemoteSlideTest(unittest.TestCase):
                 try:
                     self.wfile.write(body)
                 except (BrokenPipeError, ConnectionResetError):
-                    # Expected: the phantom refuses the reply at its status line and hangs up mid-body.
+                    # Expected: the slide refuses the reply at its status line and hangs up mid-body.
                     self.close_connection = True
 
             def log_message(self, format: str, *args: object) -> None:   # the test's output stays its own

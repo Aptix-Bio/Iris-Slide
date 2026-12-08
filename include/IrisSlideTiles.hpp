@@ -66,7 +66,7 @@ struct TileReadInfo {
     float          scale        = 0.f;                          ///< the layer's SCALE as the file records it
     std::uint64_t  global_index = 0;                            ///< the global tile index
     TileCorrection correction   = TileCorrection::DECODED;      ///< which form the read returns, CIPHER only where it applied the cipher
-    /// RTM Phantom_06: false for a remote slide's tile its phantom does not hold yet (D13): nothing was
+    /// RTM Phantom_06: false for a remote slide's tile its cache does not hold yet (D13): nothing was
     /// read, bytes and z_planes are 0 as for a tile not encoded, and the tile is queued for fetching.
     bool           resident     = true;
     bool operator== (const TileReadInfo&) const = default;
@@ -98,8 +98,8 @@ struct TileGetInfo {
 /// that holds a buffer is filled and its size set, and one whose capacity is below info.bytes is
 /// refused naming both; an empty @p pixels receives a new buffer. A tile that is not encoded
 /// (NULL_TILE) is a success with z_planes and bytes 0 and @p pixels empty, and so is a remote slide's
-/// tile its phantom does not hold yet, with info.resident false and the tile queued for fetching
-/// (IrisSlidePhantom.hpp). A failure Iris-Slide
+/// tile its cache does not hold yet, with info.resident false and the tile queued for fetching
+/// (IrisSlideRemote.hpp). A failure Iris-Slide
 /// finds is SlideError::TILE_UNREADABLE; one the Iris File Extension reports keeps its domain and
 /// code. On failure @p pixels' contents are undefined. Safe on any thread.
 /// Where @p desc asks for TileCorrection::CIPHER, the default, and the slide carries a model for the
@@ -112,8 +112,8 @@ struct TileGetInfo {
 /// nothing decoded or copied (TileGetInfo). Reads @p desc's slide, layer and tile; its format and
 /// focal plane are not read, so one desc serves this call and read_tile. A tile that is not encoded
 /// (NULL_TILE) is a success with no stream, no bytes and no focal planes, and so is a remote slide's
-/// tile its phantom does not hold yet, with info.resident false and the tile queued for fetching
-/// (IrisSlidePhantom.hpp). A layer or tile the slide
+/// tile its cache does not hold yet, with info.resident false and the tile queued for fetching
+/// (IrisSlideRemote.hpp). A layer or tile the slide
 /// does not have, a tile length above TILE_LENGTH_MAX, and a frame recording several focal planes
 /// under an encoding that carries one are refused with the errors read_tile gives for them. A failure
 /// leaves @p info unchanged. Safe on any thread.

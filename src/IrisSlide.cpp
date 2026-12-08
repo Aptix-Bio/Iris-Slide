@@ -377,7 +377,7 @@ Buffer Slide_t::read_slide_tile(const SlideTileReadInfo &info) const
     const TileReadInfo read = tile_read_info(desc);
     if (!read.resident) throw std::runtime_error
         ("layer " + std::to_string(info.layerIndex) + ", tile " + std::to_string(info.tileIndex) +
-         " is not resident in the slide's phantom yet: it is queued for fetching");
+         " has not arrived in the remote slide's cache yet: it is queued for fetching");
     if (!read.z_planes) throw std::runtime_error
         ("no tile at layer " + std::to_string(info.layerIndex) +
          ", tile " + std::to_string(info.tileIndex) + " (NULL_TILE)");

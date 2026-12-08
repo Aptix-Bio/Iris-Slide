@@ -16,7 +16,7 @@
 #include <type_traits>
 
 #include "IrisSlideByteOrderIndex.hpp"
-#include "IrisSlidePhantom.hpp"   // RequestBytes
+#include "IrisSlideRemote.hpp"   // RequestBytes
 
 namespace IrisSlide {
 /// What the planner needs to know of a tile: whether a view wants it, and whether a fetch in flight
@@ -37,30 +37,25 @@ concept TileStateOf = std::is_nothrow_invocable_v<const F&, Iris::TileIndex> &&
 // RTM Phantom_04
 /// Plans the fetch for the tile at @p popped, which the caller has taken from the pending queue.
 ///
-/// Each side of the tile, toward the start of the file and toward its end, is read as far as the request's most
-/// (@p request_size) reaches from the popped tile, stopping before a GETTING or RESIDENT tile so no fetch spans bytes
-/// another fetch is getting or the phantom already has: a span is one run of tiles still to fetch. The side
-/// with more WANTED tiles in reach is chosen; on a tie, the side whose farthest wanted tile is nearer, its
-/// wanted tiles being more concentrated; on a tie again, the end of the file. The span runs from the popped
-/// tile to the chosen side's farthest wanted tile, then takes the other side's wanted tiles that still fit in
-/// the request. A span shorter than the request's least then takes the free tiles beside it, the chosen side
-/// first, until it reaches the least or the walk would stop, so one round trip is not spent on one small tile.
-/// Leaves do not bound it: the byte-order index runs across them.
-///
-/// That is the plan for a transport carrying one request at a time (@p in_flight ONE), whose next reads use
-/// the tiles a request takes between and beside the wanted ones. For one carrying many (MANY) a request is
-/// one run of wanted tiles: each side's walk ends the run at the first tile no read wants, and looks on to the
-/// request's most only to learn whether another read waits beyond it, a wanted tile or one another fetch is
-/// getting. The run is padded to the least only when no read waits on either side, a lone read, since a read
-/// waiting beyond gets a request of its own at the same time and padding toward it would move the bytes
-/// between (decided 2026-12-08, D13). A tile another fetch is getting within the most counts as a read
-/// waiting, beside the run or past a free tile, so a request near another in flight is not padded either.
+/// A request is one run of wanted tiles, since the caller's network function carries several requests at
+/// once and their round trips overlap (decided 2026-12-08, D13). Each side of the tile, toward the start of
+/// the file and toward its end, is read as far as the request's most (@p request_size) reaches from the popped
+/// tile; the run ends at the first tile no read wants, or before a GETTING or RESIDENT tile, so no request
+/// spans bytes another request is getting or the cache already holds. Past the run's end the walk looks on,
+/// within the most, only to learn whether another read waits beyond it: a wanted tile, or one another request
+/// is getting. Where the most cuts the run, the side with more WANTED tiles in reach is chosen; on a tie, the
+/// side whose farthest wanted tile is nearer; on a tie again, the end of the file; the other side's wanted
+/// tiles that still fit then join. A lone read, with nothing wanted beside it and no read waiting beyond on
+/// either side, is padded with the free tiles beside it, the chosen side first, up to the request's least, so
+/// one round trip is not spent on one small tile; a read waiting beyond gets a request of its own at the same
+/// time, and padding toward it would move the bytes between. Leaves do not bound it: the byte-order index
+/// runs across them.
 ///
 /// @p tiles are IFE's tile entries in global tile index order, those @p index was built from;
 /// @p popped is below `index.encoded()`.
 template <TileStateOf StateOf>
 [[nodiscard]] RankSpan plan_fetch(const ByteOrderIndex& index, std::span<const Iris::File::Abstraction::TileEntry> tiles,
-                                   ByteRank popped, RequestBytes request_size, RequestsInFlight in_flight,
+                                   ByteRank popped, RequestBytes request_size,
                                    const StateOf& state_of) noexcept;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ //
@@ -81,7 +76,7 @@ struct Reach {
 
 template <TileStateOf StateOf>
 RankSpan plan_fetch(const ByteOrderIndex& index, std::span<const Iris::File::Abstraction::TileEntry> tiles,
-                     ByteRank popped, RequestBytes request_size, RequestsInFlight in_flight,
+                     ByteRank popped, RequestBytes request_size,
                      const StateOf& state_of) noexcept
 {
     const Iris::File::Size request_bytes = request_size.most;
@@ -96,10 +91,8 @@ RankSpan plan_fetch(const ByteOrderIndex& index, std::span<const Iris::File::Abs
 
     // From the span [first, last], one tile at a time the given way, while the span stays within the
     // request's most and the next tile is neither GETTING nor RESIDENT: the wanted tiles passed and the farthest
-    // of them. With many requests in flight the first FREE tile ends the run; past it the walk only looks for
-    // another read waiting.
-    const auto reach = [&index, &bytes, &state_at, request_bytes, in_flight](Toward toward, std::uint32_t first,
-                                                                              std::uint32_t last) {
+    // of them. The first FREE tile ends the run; past it the walk only looks for another read waiting.
+    const auto reach = [&index, &bytes, &state_at, request_bytes](Toward toward, std::uint32_t first, std::uint32_t last) {
         detail::Reach found {.farthest = toward == Toward::START ? first : last};
         std::uint32_t next = found.farthest;
         bool past_run = false;
@@ -112,7 +105,7 @@ RankSpan plan_fetch(const ByteOrderIndex& index, std::span<const Iris::File::Abs
             found.others = state == TileState::GETTING || (past_run && state == TileState::WANTED);
             if (found.others) break;
             if (past_run) continue;
-            if (state == TileState::FREE) past_run = in_flight == RequestsInFlight::MANY;
+            if (state == TileState::FREE) past_run = true;
             if (state == TileState::WANTED) found = {.wanted = found.wanted + 1, .farthest = next};
         }
         return found;
@@ -141,10 +134,9 @@ RankSpan plan_fetch(const ByteOrderIndex& index, std::span<const Iris::File::Abs
             else                         last  = next;
         }
     };
-    // With many requests in flight, only a lone read is padded: nothing wanted beside it, and no read
-    // waiting beyond its run on either side.
+    // Only a lone read is padded: nothing wanted beside it, and no read waiting beyond its run on either side.
     const bool lone = start.wanted == 0 && end.wanted == 0 && !start.others && !end.others;
-    if (in_flight == RequestsInFlight::ONE || lone) {
+    if (lone) {
         pad(to_end ? Toward::END : Toward::START);
         pad(to_end ? Toward::START : Toward::END);
     }
