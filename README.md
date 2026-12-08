@@ -27,16 +27,16 @@ The following slides are publicly available at [examples.iris.aptix.bio/test-sli
 * [htj2k_rpcl.av1.iris](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.av1.iris) (50.3 MB, [log](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.av1.log)): AV1 tiles at quality 80 with the slide's cipher, its model and a 16-entry codebook
 * [htj2k_rpcl_z5.av1.iris](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl_z5.av1.iris) (70.1 MB, [log](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl_z5.av1.log)): AV1 tiles at quality 80 in a five-plane Z-stack, emulated from the same slide by blurring each plane by its distance from focus, with the slide's model
 * [htj2k_rpcl.jpeg.iris](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg.iris) (94.1 MB, [log](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg.log)): JPEG tiles at quality 80 with the slide's cipher
-* [htj2k_rpcl.jpeg90.dcm](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg90.dcm) (125.0 MB, [log](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg90.log)): the same slide as a DICOM whole-slide image of JPEG quality 90 tiles (4:2:2), the reference the Iris slides are compared with
+* [htj2k_rpcl.jpeg90.dicom.zip](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg90.dicom.zip) (161.0 MB, [log](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg90.dicom.log)): the same slide as a DICOM whole-slide image of JPEG quality 90 tiles (4:2:2), the reference the Iris slides are compared with. It holds all eight levels of its pyramid, one instance a level, as each Iris slide holds eight layers; each level below the finest is reduced from the lossless source as the encoder reduces its layers
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/example_slides.dark.svg">
   <img alt="Each example slide's stored size and its quality relative to the lossless source, a pair of bars each: Iris AV1, the Iris Z-stack of 5 planes in AV1, Iris JPEG and the DICOM JPEG reference" src="docs/figures/example_slides.light.svg">
 </picture>
 
-Each example's stored size (top axis) and its quality relative to the lossless source (bottom axis): the PSNR of the finest layer's tiles as a viewer decodes them, the Z-stack's in-focus plane, before a viewer's GPU block encode, against the source's lossless HTJ2K tiles. The AV1 slide with its cipher is about 60 % smaller than the DICOM JPEG reference at 0.25 dB higher PSNR. [docs/figures/example_slides.py](docs/figures/example_slides.py) draws it from the hosted logs.
+Each example's stored size (top axis) and its quality relative to the lossless source (bottom axis): the PSNR of the finest layer's tiles as a viewer decodes them, the Z-stack's in-focus plane, before a viewer's GPU block encode, against the source's lossless HTJ2K tiles. Every size counts the whole pyramid: the Iris slides' eight layers and the DICOM reference's eight levels. The AV1 slide with its cipher is about 69 % smaller than the DICOM JPEG reference at 0.25 dB higher PSNR. [docs/figures/example_slides.py](docs/figures/example_slides.py) draws it from the hosted logs.
 
-All four are made from one H&E whole-slide image of rhabdomyosarcoma, *DICOM converted whole slide hematoxylin and eosin images of rhabdomyosarcoma from Children's Oncology Group trials* (Clunie et al., NCI Imaging Data Commons collection RMS-Mutation-Prediction, [doi:10.5281/zenodo.8225131](https://doi.org/10.5281/zenodo.8225131)), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: re-encoded from the DICOM source's lossless HTJ2K tiles into Iris files and a JPEG DICOM, the Z-stack's planes emulated due to lack of available Z-stack lossless sources, and the source's patient and specimen identifiers replaced by a synthetic test patient's, which each Iris slide carries as its clinical stream.
+All four are made from one H&E whole-slide image of rhabdomyosarcoma, *DICOM converted whole slide hematoxylin and eosin images of rhabdomyosarcoma from Children's Oncology Group trials* (Clunie et al., NCI Imaging Data Commons collection RMS-Mutation-Prediction, [doi:10.5281/zenodo.8225131](https://doi.org/10.5281/zenodo.8225131)), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: re-encoded from the DICOM source's lossless HTJ2K tiles into Iris files and a JPEG DICOM pyramid, the Z-stack's planes emulated due to lack of available Z-stack lossless sources, and the source's patient and specimen identifiers replaced by a synthetic test patient's, which each Iris slide carries as its clinical stream.
 
 # Encoding Slide Files
 
@@ -100,9 +100,19 @@ Each stored quality of the test slide by its size in MB (smaller to the left) an
 
 # Remote Slides
 
-> **Full reference: [docs/remote_slides.md](docs/remote_slides.md)** — opening a phantom, a miss and its fetch, a tile's states, planning a fetch, and the caller's transport.
+> **Full reference: [docs/remote_slides.md](docs/remote_slides.md)** — opening a remote slide, the transport's contract, a miss and its window, the phantom's arena, a tile's states, Z-stacked tiles and what is refused.
 
-A slide in an object store or on a network share is read through a **phantom**, a local stand-in for the whole file that answers reads from what has landed and plans each byte-range request; the caller brings its own transport, so Iris Slide holds no network library. A read never waits: a tile not yet resident is reported as such and queued once, and one request then fetches it together with the wanted tiles near it in the file, straight into the phantom's memory. The phantom is being built in steps: the tiles' byte order and the fetch planner are built and tested; opening a phantom, landing a fetch and the public reads follow.
+A slide in an object store or on a network share is read through a **phantom**, a local stand-in for the whole file that asks for each byte range it needs and answers reads from what has landed. In Python a remote slide opens as a local one does, and its reads wait for their tiles:
+
+```python
+from Iris import Slide
+
+slide = Slide.open_remote_slide("https://examples.iris.aptix.bio/decode-goldens/iris/grid_8x8.jpeg.iris")
+pixels, info = slide.read_tile(3, 0)                                    # waits for the tile
+slide.async_read_tile(3, 1, lambda future: print(future.result()[1]))   # returns at once
+```
+
+A C++ caller brings its own transport, so the library holds no network library: `create_phantom` makes the phantom, `fetch_missing` hands the transport one range at a time (the header and IFE's file summary, then the blocks they name, then windows of tiles) with a completion to call once the bytes are written, and `get_phantom_slide` gives the `Slide`, whose reads never wait: a tile not yet landed reads as not resident and is queued once, and one request then fetches it with the wanted tiles near it in the file, straight into the phantom's memory (`include/IrisSlidePhantom.hpp`).
 
 # Installation
 

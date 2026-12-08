@@ -17,8 +17,14 @@ class Slide_t {
     // The slide's CIPHER block (RTM Api_08), each layer's entry read when it opens; its refusal,
     // if any, is what the cipher calls return.
     SlideCipher                                 _cipher;
+    // RTM Phantom_06: a remote slide's phantom, which holds this slide and its tiles (D13); null for
+    // a local file, whose tiles are the parser's.
+    Phantom_t* const                            _phantom = nullptr;
+    // The tile's stream, in the parser's mapping or the phantom's arena; empty for a tile not encoded
+    // and for a phantom's tile not yet landed.
+    std::span<const Iris::BYTE> tile_stream     (const TileReadDesc&, std::uint64_t global_index) const;
 public:
-    explicit Slide_t                  (const Context&, const Iris::File::Parser&);
+    explicit Slide_t                  (const Context&, const Iris::File::Parser&, Phantom_t* phantom = nullptr);
     Slide_t                           (const Slide_t&) = delete;
     Slide_t operator =                (const Slide_t&) = delete;
 
@@ -47,6 +53,9 @@ public:
     Buffer              get_assoc_image         (const std::string& image_label) const;
     // Read the associated image to return a decompressed image
     Buffer              read_assc_image         (const AssociatedImageReadInfo&) const;
+
+    // RTM Phantom_06: the phantom this slide's tiles come from; null for a local file
+    Phantom_t*          phantom                 () const;
 
     // Write a slide annotation to the file stream.
     Result              write_slide_annotation  (const IrisSlide::Annotation&);

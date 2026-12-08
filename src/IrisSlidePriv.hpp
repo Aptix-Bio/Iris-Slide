@@ -21,6 +21,7 @@
 #include "IrisCore.hpp"
 #include "IrisSlideCore.hpp"
 #include "IrisSlideTiles.hpp"
+#include "IrisSlidePhantom.hpp"
 #include "IrisBuffer.hpp"
 #include "IrisQueue.hpp"
 #include "IrisAsync.hpp"
