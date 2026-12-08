@@ -65,7 +65,7 @@ def _reply(url: str, method: str, headers: dict[str, str]) -> Iterator[http.clie
     parts = urllib.parse.urlsplit(url)
     connection_type = _CONNECTION_TYPES.get(parts.scheme)
     if connection_type is None:
-        raise ValueError(f"{url} is not an HTTP or HTTPS URL, which this transport reads")
+        raise ValueError(f"{url} is not an HTTP or HTTPS URL, which this network function reads")
     origin = (parts.scheme, parts.netloc)
     target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     sent = {"User-Agent": _USER_AGENT, **headers}

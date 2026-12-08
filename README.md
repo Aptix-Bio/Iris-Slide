@@ -100,7 +100,7 @@ Each stored quality of the test slide by its size in MB (smaller to the left) an
 
 # Remote Slides
 
-> **Full reference: [docs/remote_slides.md](docs/remote_slides.md)** — how a remote read works, opening a remote slide in Python, bringing your own network function, the local cache and a tile's states, failures and retries, planning and sizing requests, what is refused, and what was measured.
+> **Full reference: [docs/remote_slides.md](docs/remote_slides.md)** — using remote slides (pseudo code, then the C++, Python and JavaScript APIs), how a remote read works, and the details: opening, planning and sizing requests, failures and retries, the cache and what is refused.
 
 A slide in an object store (Cloudflare R2, Amazon S3, Google Cloud Storage) or on a network share is read without downloading the whole file: Iris Slide asks for the byte ranges reads need and keeps them in a local cache of the file. In Python a remote slide opens as a local one does, and its reads wait for their tiles:
 

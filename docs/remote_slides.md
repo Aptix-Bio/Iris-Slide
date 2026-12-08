@@ -33,7 +33,7 @@ tiles that arrived, and the **viewer's frame loop** that ties them together.
 def network_fn(request):
     reply = http_get(request.source, range=(request.offset, request.offset + request.size - 1))
     written = 0
-    for chunk in reply.read_some():                   # as the socket delivers, not when the reply ends
+    for chunk in reply.read_some():                   # each chunk as the socket delivers it
         request.destination[written:written + len(chunk)] = chunk
         written += len(chunk)
         request.on_received(written)                  # every tile now whole becomes readable
@@ -105,8 +105,11 @@ cache), `tiles` (how many it carries) and `complete`. The network function:
   failure;
 - may call `complete.on_received(n)` as bytes arrive, `n` never falling, so each tile is readable as soon as its bytes
   are in;
-- may complete on any thread, but not on a thread waiting in `open_remote_slide`;
-- never needs to retry: a failed or dropped request's missing tiles are asked for again by the next `fetch_tiles`.
+- may complete on any thread, but not on a thread waiting in `open_remote_slide`, which waits until each opening
+  request completes or is dropped;
+- never needs to retry: a failed or dropped request's missing tiles are asked for again by the next `fetch_tiles`,
+  before any other tile. A network function that fails at once is handed that retry again on the next call, so a loop
+  calling `fetch_tiles` until nothing is requested stops after a request fails, and tries again on a later frame.
 
 ### Python Remote API
 

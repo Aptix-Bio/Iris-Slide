@@ -40,6 +40,8 @@ using Kind = detail::Request::Kind;
 /// The first request: the file header and IFE's file summary, which IFE's Builder places right after
 /// the header so a remote reader opens a slide in two requests (ARCHITECTURE X10).
 constexpr Iris::File::Size HEADER_AND_SUMMARY = blocks::FILE_HEADER::header_size + blocks::FILE_SUMMARY::header_size;
+/// The focal planes of a tile on a layer that is not Z-stacked.
+constexpr std::uint16_t SINGLE_PLANE = 1;
 
 // RTM Phantom_04
 /// A request sized from the link takes about this many of the quickest request's times: one waiting
@@ -342,21 +344,57 @@ void Phantom_t::complete(const detail::Request& request, const Iris::Result& fet
 // RTM Phantom_01
 void Phantom_t::land_opening(const Iris::Result& fetched, Stage retry, void (Phantom_t::*land)())
 {
-    // A failed read is asked for again; bytes the phantom refuses refuse the slide for good.
+    // A failed read fails the open; bytes the cache refuses refuse the slide for good. Either way the
+    // stage leaves GETTING, whatever is thrown, so an opener waiting on it in await_opening wakes.
     if (fetched.failed()) {
-        _opening_failure = fetched;
-        publish(retry);
+        fail_opening(retry, fetched);
         throw ResultFailure(fetched);
     }
     try {
         (this->*land)();
-    } catch (const ResultFailure& failure) {
-        refuse(failure.result());
-        throw;
-    } catch (const std::exception& e) {
-        refuse(refusal(SlideError::REMOTE_VALIDATION_FAILED, e.what()));
+    } catch (...) {   // every exception refuses the slide, since an opener waits on the stage it publishes
+        refuse(refusal_of(std::current_exception()));
         throw ResultFailure(_refusal);
     }
+}
+
+// RTM Phantom_01, Phantom_07
+Iris::Result Phantom_t::refusal_of(const std::exception_ptr& thrown) const noexcept
+{
+    try {
+        try {
+            std::rethrow_exception(thrown);
+        } catch (const ResultFailure& failure) {
+            return failure.result();
+        } catch (const std::exception& e) {
+            return refusal(SlideError::REMOTE_VALIDATION_FAILED, e.what());
+        } catch (...) {   // the last handler: the stage is published for any exception
+            return refusal(SlideError::REMOTE_VALIDATION_FAILED, "an exception of an unknown type");
+        }
+    } catch (const std::exception&) {
+        return lost_refusal();   // the refusal's own text could not be made
+    }
+}
+
+// RTM Phantom_01, Phantom_07
+Iris::Result Phantom_t::lost_refusal() noexcept
+{
+    // No allocation: only out of memory reaches here, so the refusal carries its code without a message.
+    Iris::Result lost;
+    lost.domain = Iris::Domain::IRIS_SLIDE;
+    lost.code = static_cast<std::uint32_t>(SlideError::REMOTE_VALIDATION_FAILED);
+    return lost;
+}
+
+// RTM Phantom_01, Phantom_07
+void Phantom_t::fail_opening(Stage retry, const Iris::Result& fetched) noexcept
+{
+    try {
+        _opening_failure = fetched;
+    } catch (const std::exception&) {
+        _opening_failure = lost_refusal();   // its message could not be copied
+    }
+    publish(retry);
 }
 
 // RTM Phantom_01
@@ -561,7 +599,7 @@ std::uint64_t Phantom_t::landed_word(const detail::Request& request, Iris::TileI
     const TileEntry& entry = _opened->remote[tile];
     const Iris::File::Offset at = request.at + (entry.offset - request.range.offset);
     const std::uint16_t planes = layer_planes(tile);
-    if (planes <= 1) return resident(1, at);
+    if (planes <= SINGLE_PLANE) return resident(SINGLE_PLANE, at);
     // A Z-stacked tile is one AV1 stream whose frames are its focal planes, as a video codec codes
     // them; IFE's tile frame just before the stream records its tile index and plane count. It is
     // checked with IFE's own check over the arena shifted so the stream sits at its file offset, which
@@ -579,12 +617,17 @@ std::uint64_t Phantom_t::landed_word(const detail::Request& request, Iris::TileI
     return word_of(TileState::WANTED);
 }
 
-void Phantom_t::refuse(const Iris::Result& refused)
+void Phantom_t::refuse(const Iris::Result& refused) noexcept
 {
-    _refusal = refused;
+    try {
+        _refusal = refused;
+    } catch (const std::exception&) {
+        _refusal = lost_refusal();   // its message could not be copied
+    }
     publish(Stage::REFUSED);
 }
 
+// RTM Phantom_07
 void Phantom_t::publish(Stage stage) noexcept
 {
     _stage.store(stage, std::memory_order_release);
@@ -711,7 +754,7 @@ Slide Phantom_t::slide(const Phantom& self)
     throw std::logic_error("the phantom's opening stage is not one this build knows");
 }
 
-// RTM Phantom_01
+// RTM Phantom_01, Phantom_07
 void Phantom_t::await_opening(const Phantom& self, Slide& slide)
 {
     // Opening is not a hot path: a local slide's open waits on its file the same way. Only the opener

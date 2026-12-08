@@ -1,6 +1,6 @@
 // RTM Phantom_01, Phantom_03, Phantom_04, Phantom_05, Phantom_06, Phantom_07
 // PhantomSlide_20 (ARCHITECTURE D13): a remote slide read through its phantom. The slides are written
-// through IFE's Builder in the test and served from a copy of their bytes by a transport in the test,
+// through IFE's Builder in the test and served from a copy of their bytes by a network function in the test,
 // which writes each requested range into the phantom's arena and calls the request's completion. Two
 // slides: JPEG layers of 2 x 2 and 4 x 4 tiles at 128 pixels, each tile flat at its own level,
 // appended in shuffled order so a tile's place in the file is not its index, one tile not encoded;
@@ -65,7 +65,7 @@ constexpr std::uint32_t SEED = 20261207;
 constexpr std::array<Grid, 2> WIDE_LAYERS {{{2, 2}, {8, 8}}};
 constexpr std::uint32_t WIDE_TILES = 2 * 2 + 8 * 8;
 constexpr std::size_t WIDE_TILE = std::size_t {32} << 10;
-/// The round trip a test's transport waits before each reply, standing in for a link whose round trip
+/// The round trip a test's network function waits before each reply, standing in for a link whose round trip
 /// outlasts its transfers; long beside a scheduler's oversleep, so the requests it sizes grow regardless.
 constexpr auto ROUND_TRIP = std::chrono::milliseconds(50);
 /// The opening's requests: the header and summary, then the span of blocks the summary names; and, for
@@ -200,7 +200,7 @@ void write_range(const Remote& remote, const FetchRequest& request, std::size_t 
 }
 
 /// Writes bytes [@p from, @p to) of @p request's range into its destination, one byte at a time, as
-/// write_range does: a piece of the reply, as a transport reading it in pieces receives it.
+/// write_range does: a piece of the reply, as a network function reading it in pieces receives it.
 void write_part(const Remote& remote, const FetchRequest& request, std::size_t from, std::size_t to)
 {
     for (std::size_t at = from; at < to; ++at) request.destination[at] = remote[request.range.offset + at];
@@ -387,7 +387,7 @@ TEST_CASE("A remote slide asks for the file header and summary, then the span of
 }
 
 TEST_CASE("Opening waits for each request a network function completes on another thread, one request at a time",
-          "[Phantom_01]")
+          "[Phantom_01][Phantom_07]")
 {
     const encoder_test::ScratchFolder folder("phantom");
     const Remote remote = remote_of(write_jpeg_slide(folder.path));
@@ -881,7 +881,7 @@ TEST_CASE("A slide hands out one request a run of wanted tiles, every run before
     }
 }
 
-TEST_CASE("A request's tiles land as the transport receives them, each readable once its bytes are all in, before the completion",
+TEST_CASE("A request's tiles arrive as the network function receives them, each readable once its bytes are all in, before the completion",
           "[Phantom_05][Phantom_09]")
 {
     const encoder_test::ScratchFolder folder("phantom");
@@ -947,7 +947,7 @@ TEST_CASE("A read failing after some tiles were received keeps them and asks aga
     write_range(remote, held);
     CHECK(held.complete.on_received(through_wide(remote, held.range, WIDE_FINEST_FIRST)).succeeded());
     const Iris::Result broken = Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::REMOTE_FETCH_FAILED,
-                                                      "the test's transport lost its connection mid-reply");
+                                                      "the test's network function lost its connection mid-reply");
     CHECK(held.complete(broken).message == broken.message);
 
     // The tile received before the failure stays, with the file's bytes; the rest are asked for again.
@@ -982,7 +982,7 @@ TEST_CASE("A failed request's tiles not landed are asked for again into the byte
     const std::byte* reserved = held.destination.data();
     const ByteRange first = held.range;
     const Iris::Result broken = Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::REMOTE_FETCH_FAILED,
-                                                      "the test's transport lost its connection mid-reply");
+                                                      "the test's network function lost its connection mid-reply");
     CHECK(held.complete(broken).message == broken.message);
 
     FetchRequest again = hold_next(opened.slide);
@@ -1145,7 +1145,7 @@ TEST_CASE("Tiles received are drained on the caller's thread, each once, every t
         REQUIRE(taken.succeeded());
     };
 
-    // Received in pieces on the transport's own thread: one array a piece that landed a tile.
+    // Received in pieces on the network function's own thread: one array a piece that landed a tile.
     queue_tiles(opened.slide, WIDE_FINEST, WIDE_RUN);
     FetchRequest held = hold_next(opened.slide);
     write_range(remote, held);

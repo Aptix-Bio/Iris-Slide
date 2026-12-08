@@ -13,6 +13,7 @@
 #ifndef IrisSlidePhantomPriv_hpp
 #define IrisSlidePhantomPriv_hpp
 #include <atomic>
+#include <exception>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -105,7 +106,13 @@ private:
     void land_tiles(const detail::Request& request, const Iris::Result& fetched);
     [[nodiscard]] bool land_tile(const detail::Request& request, std::uint32_t rank, Iris::Result& outcome);
     [[nodiscard]] bool is_received(const detail::Request& request, std::uint32_t rank) const;
-    void refuse(const Iris::Result& refusal);
+    void refuse(const Iris::Result& refusal) noexcept;
+    /// The opening request failed: @p fetched kept for the opener, and @p retry published.
+    void fail_opening(Stage retry, const Iris::Result& fetched) noexcept;
+    /// The refusal for an exception a landing threw, whatever its type.
+    [[nodiscard]] Iris::Result refusal_of(const std::exception_ptr& thrown) const noexcept;
+    /// A refusal made without allocating, for when its message cannot be.
+    [[nodiscard]] static Iris::Result lost_refusal() noexcept;
     /// Stores @p stage and wakes an opener waiting on the one before (await_opening).
     void publish(Stage stage) noexcept;
     [[nodiscard]] Iris::Result refusal(SlideError code, const std::string& why) const;

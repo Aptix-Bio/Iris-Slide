@@ -5,7 +5,7 @@
  * the remote file into the memory the library names, and the library keeps what it reads in a local
  * cache of the file.
  *
- * RTM Phantom_01, Phantom_03, Phantom_04, Phantom_05, Phantom_06, Phantom_09
+ * RTM Phantom_01, Phantom_03, Phantom_04, Phantom_05, Phantom_06, Phantom_07, Phantom_09
  *
  * A remote read works in five steps:
  *  1. A read of a tile the cache does not hold yet queues the tile and returns at once, a success
@@ -217,7 +217,7 @@ concept OnTilesReceived = std::is_nothrow_invocable_v<F&, std::span<const Receiv
 /// slide written without the summary, the span from the tile table and then the blocks it names below it),
 /// one request at a time, waiting for each, as a local slide's open reads its file's structure. It returns
 /// once the structure has arrived; @p network_fn may complete each request before it returns or on
-/// another thread, never on one that waits for this call. The slide then reads as a local one does
+/// another thread, never on one that waits for this call, which waits until each opening request completes or is dropped. The slide then reads as a local one does
 /// (get_slide_info, read_tile, get_tile, get_cipher), its tiles from the cache; it keeps no network
 /// function. A header recording a FILE_SIZE shorter than a header and summary is
 /// SlideError::REMOTE_NOT_IRIS_FILE naming it; a request size whose least passes its most or whose most is 0,
@@ -230,8 +230,9 @@ template <NetworkFn Network>
 // RTM Phantom_04
 /// Hands @p network_fn the next request for the tiles reads of @p slide found missing, inline, before
 /// returning, planned around the oldest wanted tile still unclaimed (D13): one run of wanted tiles, so a
-/// caller who calls until @p requested is false has every run in flight at once. A failed request's tiles
-/// come first. @p requested says whether @p network_fn was called: false when nothing is wanted, and for
+/// caller who calls until @p requested is false has every run in flight at once. A failed request's tiles come first,
+/// so a network function that fails at once is handed that retry again on the next call: a loop stops after a request
+/// fails, and tries again later. @p requested says whether @p network_fn was called: false when nothing is wanted, and for
 /// a slide opened from a local file. A cache too full for the request is IFE's FileError::ARENA_EXHAUSTED
 /// (its Builder refused the claim) naming the request's size and the bytes kept for tiles, and its tiles
 /// stay wanted. No slide is SlideError::REMOTE_FETCH_FAILED. Safe on any thread.
