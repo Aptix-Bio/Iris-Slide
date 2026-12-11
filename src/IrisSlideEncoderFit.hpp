@@ -55,11 +55,13 @@ std::vector<std::uint8_t> rgb_of (std::span<const std::uint8_t> rgba);
 ModelTrainer reference_trainer (ModelPrecision precision);
 
 /// Trained reference-model weights as the model a slide carries: the folded graph as ONNX, and its
-/// inference. What any trainer of the reference model hands back, the reference trainer's and a
-/// caller's (MODEL_CALLER) alike.
-TrainedModel model_of (const Model::Weights& weights);
-/// The quantized graph as the slide carries it, with its integer inference (D41).
-TrainedModel model_of (const Model::QuantizedGraph& graph);
+/// inference for tiles of @p tile_length, ONNX Runtime's run of that graph on its CPU provider (none in a
+/// build without ONNX Runtime). What any trainer of the reference model hands back, the reference
+/// trainer's and a caller's (MODEL_CALLER) alike. Throws std::runtime_error naming what ONNX Runtime refused.
+TrainedModel model_of (const Model::Weights& weights, std::uint32_t tile_length);
+/// The quantized graph as the slide carries it, with ONNX Runtime's run of it as its inference: ONNX's
+/// integer arithmetic, exact (D41).
+TrainedModel model_of (const Model::QuantizedGraph& graph, std::uint32_t tile_length);
 
 
 /// What the encoder keeps of a fitted codebook: the codebook and its rANS table.

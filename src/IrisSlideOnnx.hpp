@@ -38,8 +38,9 @@ public:
     ~OnnxModel ();
     OnnxModel (const OnnxModel&) = delete;
     OnnxModel& operator= (const OnnxModel&) = delete;
-    /// The model's corrections for @p decoded (RGB8 in row order) into @p corrections (RGB in row
-    /// order, in 0..1); throws std::runtime_error naming a run that failed or a correction not finite.
+    /// The model's corrections for each tile of @p decoded, whole tiles one after another (RGB8 in row
+    /// order), into @p corrections (RGB in row order, in 0..1), in one run of [N, 48, cells, cells]; throws
+    /// std::runtime_error naming tiles of another size, a run that failed or a correction not finite.
     void run (std::span<const std::uint8_t> decoded, std::span<float> corrections) const;
 
 private:

@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <functional>
 #include <span>
+#include <optional>
 #include <vector>
 
 #include "IrisSlideCore.hpp"
@@ -124,8 +125,9 @@ enum class EncoderModel : std::uint8_t {
 /// The precision of the reference model's arithmetic (D41): its graph's tensors are the IFE
 /// contract's binary16 either way.
 enum class ModelPrecision : std::uint8_t {
-    MODEL_FP16,    ///< fp16 Convs, as the model trains (the default)
-    MODEL_UINT8,   ///< quantized: QuantizeLinear to uint8, QLinearConv with int8 weights, DequantizeLinear
+    MODEL_FP16,    ///< fp16 Convs, as the model trains
+    MODEL_UINT8,   ///< quantized: QuantizeLinear to uint8, QLinearConv with int8 weights, DequantizeLinear: its integer
+                   ///< arithmetic gives the same corrections, and so the same slide, on every machine
 };
 
 /// The codebook size and rate an encode's cipher takes when the caller names none (decided
@@ -138,9 +140,11 @@ constexpr std::uint32_t MODEL_SAMPLES_DEFAULT  = 64;
 /// The cipher an encode lays down in the slide before the tile table that points at it.
 struct EncoderCipher {
     EncoderModel     model            = EncoderModel::MODEL_REFERENCE;
-    /// The reference model's precision; MODEL_UINT8 with any other model is refused, since a caller's
-    /// model brings its own.
-    ModelPrecision   precision        = ModelPrecision::MODEL_FP16;
+    /// The reference model's precision; a caller's model (MODEL_CALLER) brings its own, so this is read for
+    /// MODEL_REFERENCE alone. Unset, it is MODEL_UINT8 for a slide of one focal plane, the same slide on every
+    /// machine, and MODEL_FP16 for a Z-stack, whose model is quantized on its in-focus plane and corrects the
+    /// other planes better in fp16 (decided 2026-12-11).
+    std::optional<ModelPrecision> precision {};
     /// Codebook entries, entry 0 the zero correction; 0 writes the model alone.
     std::uint32_t    codebook_entries = CODEBOOK_ENTRIES_DEFAULT;
     /// The rate's weight: a cell takes the entry least in squared error (8-bit units, over its 48

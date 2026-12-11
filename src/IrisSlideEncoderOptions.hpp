@@ -54,7 +54,7 @@ struct PrecisionName {
     std::string_view name;
     ModelPrecision   precision;
 };
-/// Every precision the reference model takes, the first the default.
+/// Every precision the reference model takes, in the enumeration's order.
 constexpr std::array<PrecisionName, 2> PRECISION_NAMES {{
     {"fp16",  ModelPrecision::MODEL_FP16},
     {"uint8", ModelPrecision::MODEL_UINT8},
@@ -71,6 +71,14 @@ inline ModelPrecision precision_of (std::string_view text)
 static_assert(std::ranges::all_of(PRECISION_NAMES, [](const PrecisionName& row) {
     return static_cast<std::size_t>(row.precision) == static_cast<std::size_t>(&row - PRECISION_NAMES.data());
 }));
+/// The precision an encode of @p planes focal planes takes when the caller names none (OrtInference_45.14,
+/// decided 2026-12-11): the quantized model for one plane, whose integer inference gives the same slide on every
+/// machine; fp16 for a Z-stack, whose model is quantized on its in-focus plane and corrects the other planes
+/// better in fp16 (measured that day on the 5-plane golden: plane 0 read 0.08 dB below decoded with uint8).
+constexpr ModelPrecision default_precision (std::uint32_t planes) noexcept
+{
+    return planes > 1 ? ModelPrecision::MODEL_FP16 : ModelPrecision::MODEL_UINT8;
+}
 /// The word callers type for @p precision.
 constexpr std::string_view precision_name (ModelPrecision precision) noexcept
 {

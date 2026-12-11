@@ -3,7 +3,7 @@
  * @brief The slide's model, trained by the encoder on the slide's own tiles
  * (NetworkDeterministic_32.2).
  *
- * RTM Encode_19, Encode_20, Encode_29
+ * RTM Encode_19, Encode_20
  *
  * Compiled without fused multiply-add (CMakeLists.txt): every product is rounded before it is added,
  * on every compiler and CPU, so the weights are the same bits everywhere. Loops that sum keep their
@@ -13,7 +13,6 @@
  */
 #include "IrisSlideModel.hpp"
 #include "IrisSlideFidelity.hpp"
-#include "IrisSlideSIMDDense.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -136,37 +135,11 @@ void each_pair (Weights& a, const Weights& b, Each&& each)
     each(std::span<float>(a.second_bias), std::span<const float>(b.second_bias));
 }
 
-/// A row of cells' outputs, `outputs[column * OUTPUTS + k]`, written into the tile's corrections: each
-/// cell's 16 pixels' RGB in row order, divided by CELL_FEATURE_SCALE.
-void scatter_row (std::span<const float> outputs, std::uint32_t row, std::uint32_t length, std::span<float> corrections) noexcept
-{
-    for (std::uint32_t column = 0; column < cells_across(length); ++column)
-        for (std::uint32_t k = 0; k < OUTPUTS; ++k) {
-            const std::uint32_t pixel = k / CHANNELS, ch = k % CHANNELS;
-            const std::uint32_t y = row * CELL_SIDE + pixel / CELL_SIDE, x = column * CELL_SIDE + pixel % CELL_SIDE;
-            corrections[(std::size_t{y} * length + x) * CHANNELS + ch] = outputs[std::size_t{column} * OUTPUTS + k] / CELL_FEATURE_SCALE;
-        }
-}
-
 void check_length (std::uint32_t length)
 {
     if (length == 0 || length % CELL_SIDE != 0)
         throw std::invalid_argument("a tile length of " + std::to_string(length) + " pixels, which 4 x 4 cells do not divide");
 }
-
-/// A tile's bytes, once @p decoded is checked to hold whole tiles of @p tile_length and @p corrections as many
-/// values: the batch rule both inference passes take. Throws std::invalid_argument naming the sizes.
-std::size_t checked_batch (std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<const float> corrections)
-{
-    check_length(tile_length);
-    const std::size_t bytes = tile_bytes(tile_length);
-    if (decoded.empty() || decoded.size() % bytes != 0 || corrections.size() != decoded.size())
-        throw std::invalid_argument("tiles of " + std::to_string(decoded.size()) + " bytes into " + std::to_string(corrections.size()) +
-                                    " corrections; whole tiles of " + std::to_string(bytes) + " bytes each for a tile of " +
-                                    std::to_string(tile_length) + " pixels, and as many corrections");
-    return bytes;
-}
-
 
 } // namespace
 
@@ -477,17 +450,6 @@ constexpr std::size_t first_at (std::uint32_t j, std::uint32_t k) noexcept
     return ((std::size_t{j} * OUTPUTS + channel) * CONV_SIDE + R / CELL_SIDE) * CONV_SIDE + C / CELL_SIDE;
 }
 
-/// @p sum x 2^-@p shift rounded to the nearest integer, ties to even, as ONNX's QuantizeLinear rounds
-/// (https://onnx.ai/onnx/operators/onnx__QuantizeLinear.html, read 2026-12-06).
-constexpr std::int64_t round_shift (std::int64_t sum, std::int32_t shift) noexcept
-{
-    if (shift <= 0) return sum * (std::int64_t{1} << -shift);
-    const std::int64_t whole = sum >> shift;   // floor, for either sign
-    const std::int64_t rest = sum - (whole << shift);
-    const std::int64_t half = std::int64_t{1} << (shift - 1);
-    return rest > half || (rest == half && (whole & 1) != 0) ? whole + 1 : whole;
-}
-
 /// The smallest exponent e with 2^e at least @p value, which is positive and finite.
 std::int32_t exponent_holding (double value) noexcept
 {
@@ -669,29 +631,6 @@ TrainResult scored (const TrainDesc& desc, const Weights& w)
     return result;
 }
 
-// RTM Encode_29 (InferenceBatched_45.2): a batch of tiles, each row of cells through Iris::SIMD's
-// dense layer twice, which gives forward's bits on every target (IrisSlideSIMDDense.hpp).
-void tile_corrections (const Weights& weights, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections)
-{
-    const std::size_t bytes = checked_batch(decoded, tile_length, corrections);
-    const std::uint32_t across = cells_across(tile_length);
-    const Iris::SIMD::DenseLayer hidden_layer {.weights = weights.first, .bias = weights.first_bias, .inputs = INPUTS, .units = HIDDEN, .relu = true};
-    const Iris::SIMD::DenseLayer output_layer {.weights = weights.second, .bias = weights.second_bias, .inputs = HIDDEN, .units = OUTPUTS};
-    std::vector<float> inputs(std::size_t{across} * INPUTS), hidden(std::size_t{across} * HIDDEN), outputs(std::size_t{across} * OUTPUTS);
-    for (std::size_t tile_at = 0; tile_at < decoded.size(); tile_at += bytes) {
-        const auto tile = decoded.subspan(tile_at, bytes);
-        const auto corrected = corrections.subspan(tile_at, bytes);
-        for (std::uint32_t row = 0; row < across; ++row) {
-            for (std::uint32_t column = 0; column < across; ++column)
-                features_of(tile, tile_length, row * across + column, &inputs[std::size_t{column} * INPUTS]);
-            const Iris::Result hidden_result = Iris::SIMD::dense_forward(hidden_layer, inputs, hidden);
-            const Iris::Result output_result = hidden_result.failed() ? hidden_result : Iris::SIMD::dense_forward(output_layer, hidden, outputs);
-            if (output_result.failed()) throw std::logic_error("the model's dense layers refused their own sizes: " + output_result.message);
-            scatter_row(outputs, row, tile_length, corrected);
-        }
-    }
-}
-
 void correct_tile (const Weights& weights, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrected)
 {
     check_length(tile_length);
@@ -824,49 +763,6 @@ QuantizedGraph quantize (const ConvGraph& graph, std::span<const std::span<const
     quantize_layer(graph.second, graph.second_bias, std::ldexp(double{INPUT_SCALE}, q.hidden_exponent), second_highest - MAX_SHIFT, second_highest,
                    q.second, q.second_bias, q.second_exponent, "second");
     return q;
-}
-
-namespace {
-/// One tile of @p graph's corrections (tile_corrections).
-void graph_tile_corrections (const QuantizedGraph& graph, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections)
-{
-    // Pre: one tile of tile_length, checked by tile_corrections.
-    // The first layer's weights by patch value, as the cells read them.
-    std::array<std::array<std::int32_t, PATCH_INPUTS>, HIDDEN> patch_weights {};
-    for (std::uint32_t j = 0; j < HIDDEN; ++j)
-        for (std::uint32_t k = 0; k < PATCH_INPUTS; ++k) patch_weights[j][k] = graph.first[first_at(j, k)];
-    const float output_scale = dequantization_scale(graph);
-    const std::uint32_t across = cells_across(tile_length);
-    Patch levels {};
-    std::array<std::int64_t, HIDDEN> hidden {};
-    for (std::uint32_t cell = 0; cell < cells_of(tile_length); ++cell) {
-        const std::uint32_t row = cell / across, column = cell % across;
-        patch_levels(decoded, tile_length, row, column, levels);
-        for (std::uint32_t j = 0; j < HIDDEN; ++j) {
-            std::int64_t sum = graph.first_bias[j];
-            for (std::uint32_t k = 0; k < PATCH_INPUTS; ++k) sum += std::int64_t{patch_weights[j][k]} * levels[k];
-            hidden[j] = std::clamp<std::int64_t>(round_shift(sum, hidden_shift(graph, j)), 0, HIDDEN_LEVEL_MAX);
-        }
-        for (std::uint32_t k = 0; k < OUTPUTS; ++k) {
-            std::int64_t sum = graph.second_bias[k];
-            for (std::uint32_t j = 0; j < HIDDEN; ++j) sum += std::int64_t{graph.second[std::size_t{k} * HIDDEN + j]} * hidden[j];
-            const std::int64_t level = std::clamp<std::int64_t>(round_shift(sum, output_shift(graph, k)), OUTPUT_LEVEL_MIN, OUTPUT_LEVEL_MAX);
-            // Output k is pixel (r, c)'s channel ch of the cell: k = (r * 4 + c) * 3 + ch.
-            const std::uint32_t pixel = k / CHANNELS, r = pixel / CELL_SIDE, c = pixel % CELL_SIDE, ch = k % CHANNELS;
-            // The product is exact in float32 (8 bits times binary16's 11); the graph's output rounds it to binary16.
-            corrections[(std::size_t{row * CELL_SIDE + r} * tile_length + column * CELL_SIDE + c) * CHANNELS + ch] =
-                Iris::File::half_to_float(Iris::File::float_to_half(static_cast<float>(level) * output_scale));
-        }
-    }
-}
-} // namespace
-
-// RTM Encode_29: a batch of tiles, each through the integer pass in turn, checked as the float pass checks one.
-void tile_corrections (const QuantizedGraph& graph, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections)
-{
-    const std::size_t bytes = checked_batch(decoded, tile_length, corrections);
-    for (std::size_t tile_at = 0; tile_at < decoded.size(); tile_at += bytes)
-        graph_tile_corrections(graph, decoded.subspan(tile_at, bytes), tile_length, corrections.subspan(tile_at, bytes));
 }
 
 std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph)

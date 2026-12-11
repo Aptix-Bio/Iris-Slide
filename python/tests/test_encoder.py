@@ -87,17 +87,17 @@ class EncoderBindingTest(unittest.TestCase):
                 create_encoder(str(Path(folder) / "absent.dcm"), folder, model="none")
 
     # RTM Encode_20
-    def test_precision_is_fp16_or_uint8_and_uint8_is_the_reference_models_alone(self) -> None:
+    def test_precision_is_fp16_or_uint8_and_read_for_the_reference_model_alone(self) -> None:
         # The source is absent, so a precision the binding and the core took is refused naming the
-        # source; one the binding refuses is a ValueError naming it; uint8 with no model the core
-        # refuses before it reads the source.
+        # source; one the binding refuses is a ValueError naming it; a precision with no model is
+        # taken and not read, so the source is what is refused.
         with tempfile.TemporaryDirectory() as folder:
             source = str(Path(folder) / "absent.dcm")
             with self.assertRaisesRegex(ValueError, '"int4"'):
                 create_encoder(source, folder, precision="int4")
             with self.assertRaisesRegex(RuntimeError, "absent.dcm"):
                 create_encoder(source, folder, precision="uint8")
-            with self.assertRaisesRegex(RuntimeError, "MODEL_UINT8"):
+            with self.assertRaisesRegex(RuntimeError, "absent.dcm"):
                 create_encoder(source, folder, model="none", precision="uint8")
             with self.assertRaisesRegex(RuntimeError, "absent.dcm"):
                 encode_slide_file(source, folder, show_progress=False, precision="uint8")

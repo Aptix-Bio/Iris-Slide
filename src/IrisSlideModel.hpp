@@ -150,15 +150,6 @@ TrainResult scored (const TrainDesc& desc, const Weights& weights);
 /// an fp16 scale (the column's largest magnitude / 127), each bias to fp16.
 void quantize (Weights& weights) noexcept;
 
-/// The corrections @p weights makes to each tile of @p decoded, whole tiles of edge @p tile_length one
-/// after another: for each value, the amount in 0..1 a viewer adds to the value / 255 before it clamps,
-/// into @p corrections (as many floats as @p decoded has bytes, each tile's pixels in row order). What a
-/// trainer's ModelInference returns. The pass is vectorised through Highway and gives the scalar
-/// pass's bits on every target (D40; Iris::SIMD's dense layer, IrisSlideSIMDDense.hpp). Throws std::invalid_argument for a
-/// tile length that is not a positive multiple of CELL_SIDE, no tiles, part of a tile, or corrections
-/// of another size, naming the sizes.
-void tile_corrections (const Weights& weights, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections);
-
 /// The tile @p decoded, of edge @p tile_length, corrected by @p weights: each value decoded / 255 plus
 /// its correction, clamped to 0..1, times 255, into @p corrected (tile_bytes floats in row order). As
 /// the viewer adds it, before its slot format.
@@ -254,15 +245,6 @@ constexpr std::int32_t output_shift (const QuantizedGraph& g, std::uint32_t k) n
 /// on int8's levels -127 to 127. Throws std::invalid_argument naming the output whose sum could reach
 /// SUM_BOUND, or for no calibration tile.
 QuantizedGraph quantize (const ConvGraph& graph, std::span<const std::span<const std::uint8_t>> calibration, std::uint32_t tile_length);
-
-/// The corrections @p graph makes to the tile @p decoded, of edge @p tile_length, computed as D41's
-/// profile defines them, in integers: each layer's int32 sum requantized by a rounding shift, ties to
-/// even, as ONNX's QuantizeLinear rounds, the hidden layer clamped to 0..255 and the output to int8,
-/// then the output dequantized by dequantization_scale and rounded to binary16, as the graph's
-/// output is; into @p corrections, tile_bytes floats in 0..1, pixels in row order, as
-/// tile_corrections writes them, for each tile of @p decoded, whole tiles one after another, as the float
-/// pass takes them. What the encoder fits the codebook against.
-void tile_corrections (const QuantizedGraph& graph, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections);
 
 /// @p graph as an ONNX model (IR 10, opset 21) under MODEL_CONTRACT_RGB_CORRECTIONS as IFE 1.1 states
 /// it: input `tiles` [N, 48, H, W] binary16, QuantizeLinear at 1/255 to uint8, QLinearConv,

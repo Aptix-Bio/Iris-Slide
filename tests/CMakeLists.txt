@@ -38,6 +38,18 @@ target_link_libraries(
     PRIVATE ${test_dependencies} Catch2::Catch2WithMain
 )
 catch_discover_tests(IrisSlideTests)
+
+# RTM Encode_29 (DeviceHooks_45.4): the encoder as a parent build that defines the device hook compiles it, the
+# hook defined by the test (device_hooks_test.cpp) as a device whose inference completes from its own threads.
+if (IRIS_BUILD_ENCODER)
+    add_executable(IrisSlideDeviceHookTests $<TARGET_OBJECTS:IrisSlideLib> ${IrisSlideEncoderSources} device_hooks_test.cpp)
+    iris_slide_compile_settings(IrisSlideDeviceHookTests)
+    target_compile_definitions(IrisSlideDeviceHookTests PRIVATE IRIS_SLIDE_DEVICE_HOOKS=1)
+    target_link_libraries(IrisSlideDeviceHookTests
+        PRIVATE Iris::IrisHeaders IrisFileExtensionStatic
+        PRIVATE ${IrisSlideEncoderDependencies} Catch2::Catch2WithMain)
+    catch_discover_tests(IrisSlideDeviceHookTests)
+endif()
 # RTM Encode_09
 # CommandLine_24.13: the command line refuses what it cannot convert by name, before any encode:
 # exit code 2 for an argument, 1 for an encode that fails, 0 for --help; each case checks the

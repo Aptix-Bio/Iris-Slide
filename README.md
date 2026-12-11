@@ -221,6 +221,7 @@ const irisSlide = await createModule();
 - `--memory-budget`: GiB held at once at most (default: half of physical memory); under the system's memory pressure the encoder holds less
 - `-c, --concurrency`: worker threads (default: every core)
 - `--model`: the slide's model, trained on its own tiles and written in its CIPHER block: `reference` (the default) or `none`
+- `--precision`: the reference model's arithmetic: `uint8` quantized, the same slide on every machine, or `fp16` (default `uint8` for one focal plane, `fp16` for a Z-stack); the encoder infers through ONNX Runtime, so the reference model needs a build with `IRIS_SLIDE_ONNX_RUNTIME=ON`
 - `--codebook`: the codebook's entries, added after the model; `0` for the model alone (default 16)
 - `--lambda`: the codebook's rate weight, a cell's entry costing its squared error plus λ times its bits (default 30)
 - `--samples`: the tissue tiles the model trains on, a quarter held out (default 64)

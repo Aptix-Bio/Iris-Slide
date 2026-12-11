@@ -52,6 +52,7 @@
 #include "IrisSlideAv1Tiles.hpp"
 #include "IrisSlideCipherAppend.hpp"
 #include "IrisSlideEncoderFit.hpp"
+#include "IrisSlideDeviceHooks.hpp"
 #include "IrisSlideFidelity.hpp"
 #include "IrisSlideModel.hpp"
 #if IRIS_SLIDE_ONNX_RUNTIME
@@ -501,6 +502,8 @@ _budget     (budget),
 _probe      (probe),
 _pool       (std::make_unique<Iris::Async::Pool>(desc.concurrency))
 {
+    // RTM Encode_20: a precision left unset is the slide's default, now that its focal planes are known.
+    if (!_cipher.precision) _cipher.precision = default_precision(_planes);
     // The layers, the source's first, each the 2x reduction of the one before, every
     // log2(step)-th written, until a written one fits one tile.
     const std::uint32_t per_step = reductions_per_step(desc.layer_step);
@@ -768,15 +771,28 @@ void Encoder_t::prepare_sample (std::size_t at) noexcept
 }
 
 namespace {
-/// The trainer @p cipher asks for: the caller's, or the reference model on the CPU.
+/// The parent build's device trainer (IrisSlideDeviceHooks.hpp); in a build without the hook none is compiled,
+/// and trainer_of never calls this.
+ModelTrainer device_reference_trainer ([[maybe_unused]] ModelPrecision precision)
+{
+#if IRIS_SLIDE_DEVICE_HOOKS
+    return device_hooks::reference_trainer(precision);
+#else
+    return nullptr;
+#endif
+}
+
+/// The trainer @p cipher asks for: the caller's, or the reference model on the parent build's device or the CPU.
 ModelTrainer trainer_of (const EncoderCipher& cipher)
 {
     switch (cipher.model) {
         case EncoderModel::MODEL_CALLER: return cipher.trainer;
         case EncoderModel::MODEL_NONE:
-        case EncoderModel::MODEL_REFERENCE: return reference_trainer(cipher.precision);
+        // RTM Encode_29 (DeviceHooks_45.4): the parent build's device trainer where it defines the hook.
+        case EncoderModel::MODEL_REFERENCE: return is_device_hooks_built() ? device_reference_trainer(*cipher.precision)
+                                                                           : reference_trainer(*cipher.precision);
     }
-    return reference_trainer(cipher.precision);   // unreachable: check_cipher refuses a value the enumeration does not hold
+    return reference_trainer(*cipher.precision);   // unreachable: check_cipher refuses a value the enumeration does not hold
 }
 } // namespace
 
@@ -1398,7 +1414,7 @@ std::string Encoder_t::trainer_name () const
     if (_model.onnx.empty()) return "none";
     switch (_cipher.model) {
         case EncoderModel::MODEL_NONE:      return "none";
-        case EncoderModel::MODEL_REFERENCE: return "cpu";
+        case EncoderModel::MODEL_REFERENCE: return is_device_hooks_built() ? "device" : "cpu";
         case EncoderModel::MODEL_CALLER:    return "caller";
     }
     return "none";   // unreachable: check_cipher refuses a value the enumeration does not hold
@@ -1434,7 +1450,7 @@ void Encoder_t::write_log () const
         lines.emplace_back("training_seconds", decimals(_training_seconds, SECONDS_DIGITS));
         // The reference model's precision (D41); a caller's model brings its own, which the log does not know.
         if (_cipher.model == EncoderModel::MODEL_REFERENCE)
-            lines.emplace_back("model_precision", std::string(precision_name(_cipher.precision)));
+            lines.emplace_back("model_precision", std::string(precision_name(*_cipher.precision)));
         lines.emplace_back("held_out_decoded_psnr_db", decimals(Fidelity::psnr(_held_decoded), DB_DIGITS));
         lines.emplace_back("held_out_network_psnr_db", decimals(Fidelity::psnr(_held_model), DB_DIGITS));
     }

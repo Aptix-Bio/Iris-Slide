@@ -117,8 +117,14 @@ set(DECODE_GOLDEN_PIXELS
 # log gave them when the golden was made (tools/decode_goldens/recipe.py scores): <golden>|<final PSNR,
 # dB>|<final SSIM>|<PSNR with the model alone, dB>|<PSNR as decoded, dB>, over all 64 finest-layer
 # tiles. The final scores are what a viewer draws with the model and the codebook before its slot
-# format, the target a viewer's test holds its own drawing to.
+# format, the target a viewer's test holds its own drawing to. The two hosted goldens were encoded with the fp16
+# model, whose inference since OrtInference_45.14 (2026-12-11) is ONNX Runtime's binary16 run, rounded as each
+# machine's ONNX Runtime rounds it: a re-encode holds its model and final scores to FP16_PIN_TOLERANCE_* of these,
+# and its decoded score exactly. encode/grid_8x8.av1.uint8 is the same source encoded as AV1 with the default
+# quantized model, whose integer inference gives the same bits on every machine, pinned exactly (2026-12-11,
+# macOS arm64; no hosted file: the encode is the golden).
 set(DECODE_GOLDEN_CIPHER_SCORES
     "cipher/grid_8x8.jpeg.cpu.iris|37.5298|0.964540|37.4772|35.7714"
     "cipher/grid_8x8.av1.cpu.iris|38.5730|0.971538|38.5692|36.8818"
+    "encode/grid_8x8.av1.uint8|38.5332|0.971349|38.1089|36.8818"
 )

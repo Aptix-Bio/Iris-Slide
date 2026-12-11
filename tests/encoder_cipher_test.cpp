@@ -332,8 +332,8 @@ TEST_CASE("The reference model trains on the slide's tissue and is written with 
     CHECK(model[0] == 0x08);   // an ONNX ModelProto: ir_version first
     CHECK(model[1] == 10);
     CHECK(got.codebook.entries == IrisSlide::CODEBOOK_ENTRIES_DEFAULT);
-    // fp16 by default (D41): the graph holds Convs, no QLinearConv.
-    CHECK(std::string(reinterpret_cast<const char*>(model), got.model.serialized->size()).find("QLinearConv") == std::string::npos);
+    // uint8 by default for a slide of one focal plane (OrtInference_45.14): the graph is QLinearConv's.
+    CHECK(std::string(reinterpret_cast<const char*>(model), got.model.serialized->size()).find("QLinearConv") != std::string::npos);
 }
 
 TEST_CASE("A slide encoded with its cipher is written once: FILE_REVISION 0, the cipher laid down before the slide is sealed",
@@ -418,7 +418,7 @@ TEST_CASE("Every encode writes a log beside the slide with its finest layer's fi
         const LogLines lines = read_log(folder.path / "tissue.av1.log");
         CHECK(value_of(lines, "slide") == "tissue.av1.iris");
         CHECK(value_of(lines, "trainer") == "cpu");
-        CHECK(value_of(lines, "model_precision") == "fp16");   // the default
+        CHECK(value_of(lines, "model_precision") == "uint8");   // the default for one focal plane
         CHECK(value_of(lines, "finest_tiles") == "24");
         const double decoded = std::stod(value_of(lines, "decoded_psnr_db"));
         const double model = std::stod(value_of(lines, "network_psnr_db"));
@@ -471,7 +471,11 @@ TEST_CASE("An encode asked for the uint8 reference model writes its quantized gr
     const std::string quantized = encoded_model(IrisSlide::ModelPrecision::MODEL_UINT8, log);
     CHECK(log == "uint8");
     for (const std::string_view op : {"QuantizeLinear", "QLinearConv", "DequantizeLinear"}) CHECK(quantized.find(op) != std::string::npos);
-    // fp16, the default, is checked where the reference model's encode and its log already are.
+    const std::string unquantized = encoded_model(IrisSlide::ModelPrecision::MODEL_FP16, log);
+    CHECK(log == "fp16");
+    CHECK(unquantized.find("QLinearConv") == std::string::npos);   // fp16 asked for: Convs
+    // The default, uint8 for one focal plane and fp16 for a Z-stack, is checked where those encodes and their
+    // logs already are.
 }
 
 TEST_CASE("A Z-stack's log scores its in-focus plane, the one Iris-Slide shows", "[Encode_25]")
@@ -514,6 +518,7 @@ TEST_CASE("A Z-stack's model is trained on its in-focus plane, the one Iris-Slid
     REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
     const LogLines lines = read_log(folder.path / "tissue.av1.log");
     CHECK(value_of(lines, "trainer") == "cpu");
+    CHECK(value_of(lines, "model_precision") == "fp16");   // a Z-stack's default (OrtInference_45.14)
     const double held_decoded = std::stod(value_of(lines, "held_out_decoded_psnr_db"));
     INFO("held-out decoded PSNR " << held_decoded << " dB");
     CHECK(held_decoded < FLAT_PLANE_PSNR_DB);   // the tissue's samples, where a flat plane's are all but lossless
@@ -551,7 +556,7 @@ TEST_CASE("An encoder cipher the encoder cannot honour is refused by name before
     refused({.codebook_entries = 1}, "a codebook of 1 entries");
     refused({.codebook_lambda = -1.F}, "a codebook lambda of -1");
     refused({.samples = 0}, "0 samples");
-    refused({.model = EncoderModel::MODEL_NONE, .precision = IrisSlide::ModelPrecision::MODEL_UINT8}, "MODEL_UINT8 was asked for with a model other than MODEL_REFERENCE");
+    refused({.precision = static_cast<IrisSlide::ModelPrecision>(2)}, "precision 2 is not one ModelPrecision names");
 
 }
 
@@ -954,36 +959,11 @@ TEST_CASE("With validation, the reference model runs in ONNX Runtime as its own 
     REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
 }
 
-TEST_CASE("The reference model's graph in ONNX Runtime agrees with its C++ inference within the bar validation keeps", "[Encode_24]")
+TEST_CASE("Validation runs the encoder's own inference, ONNX Runtime's run of the slide's graph, for the fp16 and the uint8 model", "[Encode_24][Encode_29]")
 {
-    namespace N = IrisSlide::Model;
-    const ValidationTiles tiles = validation_tiles();
-    const auto& decoded = tiles.decoded;
-    const auto& original = tiles.original;
-    const std::vector<N::TrainingTile> train {{.decoded = decoded[0], .source = original[0]}};
-    const N::TrainResult result = N::train({.train = train, .tile_length = TILE, .recipe = {.steps = 100, .batch = 512}, .threads = 4});
-    const auto onnx = N::onnx_model(N::fold(result.weights));
-    const IrisSlide::TrainedModel model {
-        .onnx = {onnx.begin(), onnx.end()},
-        .correct = nullptr};
-    const std::vector<IrisSlide::ModelSample> samples {{.decoded = decoded[1], .source = original[1]}, {.decoded = decoded[0], .source = original[0]}};
-    std::vector<std::vector<float>> inferred;
-    for (const auto& sample : samples) {
-        inferred.emplace_back(sample.decoded.size());
-        N::tile_corrections(result.weights, sample.decoded, TILE, inferred.back());
-    }
-    const IrisSlide::ModelValidation found = IrisSlide::validate_model(model, samples, inferred, TILE);
-    std::printf("ONNX Runtime against the C++ inference: largest difference %.6f (%.3f 8-bit levels) over %u tiles\n",
-                double(found.largest_difference), double(found.largest_difference) * 255.0, found.samples);
-    CHECK(found.samples == 2);
-    CHECK(found.largest_difference < IrisSlide::ONNX_RUNTIME_AGREEMENT);   // two levels on Linux arm64, whose ONNX Runtime computes fp16 natively
-}
-
-TEST_CASE("The quantized model's graph in ONNX Runtime agrees with the encoder's integer inference within one 8-bit level", "[Encode_20][Encode_24]")
-{
-    // D41: QuantizeLinear, QLinearConv, QLinearConv and DequantizeLinear inside the contract's binary16
-    // tensors, run by ONNX Runtime 1.32.0's CPU provider against Model::tile_corrections of the same
-    // QuantizedGraph; their gap is printed, since ONNX states no rounding rule for QLinearConv.
+    // OrtInference_45.14: the reference model's inference (model_of) is ONNX Runtime's CPU run of the very graph
+    // validation loads, so validation finds no difference, for either precision; how ONNX Runtime's run agrees
+    // with the model's own arithmetic is model_test.cpp's (the exact integer run, the fp16 run's bar).
     namespace N = IrisSlide::Model;
     const ValidationTiles tiles = validation_tiles();
     const auto& decoded = tiles.decoded;
@@ -991,22 +971,28 @@ TEST_CASE("The quantized model's graph in ONNX Runtime agrees with the encoder's
     const std::vector<N::TrainingTile> train {{.decoded = decoded[0], .source = original[0]}};
     const N::TrainResult result = N::train({.train = train, .tile_length = TILE, .recipe = {.steps = 100, .batch = 512}, .threads = 4});
     const std::vector<std::span<const std::uint8_t>> calibration {decoded[0]};
-    const N::QuantizedGraph graph = N::quantize(N::fold(result.weights), calibration, TILE);
-    const auto onnx = N::onnx_model(graph);
-    const IrisSlide::TrainedModel model {
-        .onnx = {onnx.begin(), onnx.end()},
-        .correct = nullptr};
     const std::vector<IrisSlide::ModelSample> samples {{.decoded = decoded[1], .source = original[1]}, {.decoded = decoded[0], .source = original[0]}};
-    std::vector<std::vector<float>> inferred;
-    for (const auto& sample : samples) {
-        inferred.emplace_back(sample.decoded.size());
-        N::tile_corrections(graph, sample.decoded, TILE, inferred.back());
+    for (const bool quantized : {false, true}) {
+        INFO((quantized ? "uint8" : "fp16") << " model");
+        const IrisSlide::TrainedModel model = quantized ? IrisSlide::model_of(N::quantize(N::fold(result.weights), calibration, TILE), TILE)
+                                                        : IrisSlide::model_of(result.weights, TILE);
+        REQUIRE(model.correct);
+        std::vector<std::vector<float>> inferred;
+        for (const auto& sample : samples) {
+            inferred.emplace_back(sample.decoded.size());
+            bool is_done = false;
+            model.correct({.tile_length = TILE, .tiles = 1, .decoded = sample.decoded, .corrections = inferred.back()},
+                          [&is_done](const Iris::Result& ran) {
+                              INFO(ran.message);
+                              CHECK(ran.succeeded());
+                              is_done = true;
+                          });
+            REQUIRE(is_done);   // the reference inference completes before it returns
+        }
+        const IrisSlide::ModelValidation found = IrisSlide::validate_model(model, samples, inferred, TILE);
+        CHECK(found.samples == 2);
+        CHECK(found.largest_difference == 0.F);
     }
-    const IrisSlide::ModelValidation found = IrisSlide::validate_model(model, samples, inferred, TILE);
-    std::printf("ONNX Runtime against the integer inference: largest difference %.6f (%.3f 8-bit levels) over %u tiles\n",
-                double(found.largest_difference), double(found.largest_difference) * 255.0, found.samples);
-    CHECK(found.samples == 2);
-    CHECK(found.largest_difference < IrisSlide::MODEL_AGREEMENT);
 }
 
 TEST_CASE("A model ONNX Runtime cannot load, or whose graph disagrees with its inference, fails the encode by name", "[Encode_24]")

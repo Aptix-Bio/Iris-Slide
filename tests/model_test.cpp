@@ -17,7 +17,6 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
-#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -28,8 +27,10 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include "IrisSlideModel.hpp"
-#include "IrisSlideSIMDDense.hpp"
-#include <hwy/targets.h>
+#if IRIS_SLIDE_ONNX_RUNTIME
+#include "IrisSlideOnnx.hpp"
+#include "IrisSlideModelValidation.hpp"
+#endif
 #include "encoder_test_support.hpp"
 
 namespace N = IrisSlide::Model;
@@ -188,190 +189,7 @@ void check_cell_channel(const float* f, std::span<const std::uint8_t> tile, std:
         }
 }
 
-/// Weights drawn uniformly in -0.25..0.25 from @p seed, negative enough that ReLU zeroes some hidden units.
-N::Weights random_weights(std::uint32_t seed)
-{
-    std::mt19937 draws(seed);
-    std::uniform_real_distribution<float> weight(-0.25F, 0.25F);
-    N::Weights w;
-    for (float& value : w.first) value = weight(draws);
-    for (float& value : w.first_bias) value = weight(draws);
-    for (float& value : w.second) value = weight(draws);
-    for (float& value : w.second_bias) value = weight(draws);
-    return w;
-}
-
-/// The corrections of each tile of @p tiles (whole tiles of @p length, one after another) as D40's scalar
-/// pass computes them in fp32: per cell from cell_features, each unit's bias and then each input's product
-/// added in input order, the product and the sum each rounded on its own, so the test's compiler cannot
-/// fuse them, whatever its contraction default.
-/// One dense layer of the scalar pass for one cell: each unit's bias, then each input's product added in
-/// input order, the product and the sum each rounded on its own, then ReLU where asked.
-template <std::size_t Inputs, std::size_t Units>
-std::array<float, Units> scalar_layer(const float* in, const std::array<float, Inputs * Units>& weights,
-                                      const std::array<float, Units>& bias, bool relu)
-{
-    std::array<float, Units> out {};
-    for (std::size_t u = 0; u < Units; ++u) {
-        float sum = bias[u];
-        for (std::size_t i = 0; i < Inputs; ++i) {
-            const float product = in[i] * weights[i * Units + u];
-            sum = sum + product;
-        }
-        out[u] = relu ? std::max(sum, 0.0F) : sum;
-    }
-    return out;
-}
-
-/// The corrections of each tile of @p tiles (whole tiles of @p length, one after another) as D40's scalar
-/// pass computes them in fp32, per cell from cell_features through scalar_layer twice, written apart from
-/// the library's code so the test's compiler cannot fuse a product into its sum, whatever its contraction
-/// default.
-std::vector<float> scalar_corrections(const N::Weights& w, std::span<const std::uint8_t> tiles, std::uint32_t length)
-{
-    const std::size_t bytes = N::tile_bytes(length);
-    const std::uint32_t cells = N::cells_of(length), across = N::cells_across(length);
-    std::vector<float> features(std::size_t{cells} * N::INPUTS), out(tiles.size());
-    for (std::size_t tile = 0; tile < tiles.size() / bytes; ++tile) {
-        N::cell_features(tiles.subspan(tile * bytes, bytes), length, features);
-        for (std::uint32_t cell = 0; cell < cells; ++cell) {
-            const auto hidden = scalar_layer<N::INPUTS, N::HIDDEN>(&features[std::size_t{cell} * N::INPUTS], w.first, w.first_bias, true);
-            const auto outputs = scalar_layer<N::HIDDEN, N::OUTPUTS>(hidden.data(), w.second, w.second_bias, false);
-            const std::uint32_t row = cell / across, column = cell % across;
-            for (std::uint32_t k = 0; k < N::OUTPUTS; ++k) {
-                const std::uint32_t pixel = k / N::CHANNELS, ch = k % N::CHANNELS;
-                const std::uint32_t y = row * N::CELL_SIDE + pixel / N::CELL_SIDE, x = column * N::CELL_SIDE + pixel % N::CELL_SIDE;
-                out[tile * bytes + (std::size_t{y} * length + x) * N::CHANNELS + ch] = outputs[k] / N::CELL_FEATURE_SCALE;
-            }
-        }
-    }
-    return out;
-}
-
-/// @p count tiles of @p length, one after another, each from its own seed.
-std::vector<std::uint8_t> batch_of(std::uint32_t count, std::uint32_t length)
-{
-    std::vector<std::uint8_t> tiles;
-    for (std::uint32_t at = 0; at < count; ++at) {
-        const auto tile = decoded_tile(source_tile(at * 5 + 1, length));
-        tiles.insert(tiles.end(), tile.begin(), tile.end());
-    }
-    return tiles;
-}
-
 } // namespace
-
-TEST_CASE("The model's inference over a batch of tiles is D40's scalar pass bit for bit, for each tile of the batch", "[Encode_29]")
-{
-    // InferenceBatched_45.2: a vector holds consecutive units of one cell and four cells share each weight
-    // vector, so each unit's sum keeps the scalar pass's order on every vector width; a tile length whose
-    // cells do not fill a block of four (36: 9 across) runs the single-cell path too. Every Highway target
-    // the CPU runs is checked (D40: the CPU pass's bits on every machine).
-    const std::uint32_t length = GENERATE(TILE_SIDE, 36U);
-    const std::uint32_t count = GENERATE(1U, 3U);
-    const N::Weights weights = random_weights(11);
-    const auto tiles = batch_of(count, length);
-    const std::vector<float> expected = scalar_corrections(weights, tiles, length);
-    const auto targets = Iris::SIMD::dense_forward_targets();
-    REQUIRE_FALSE(targets.empty());
-    for (const auto target : targets) {
-        hwy::SetSupportedTargetsForTest(target);
-        INFO("target " << hwy::TargetName(target));
-        CHECK(std::string(Iris::SIMD::dense_forward_target()) == hwy::TargetName(target));
-        std::vector<float> batched(tiles.size());
-        N::tile_corrections(weights, tiles, length, batched);
-        std::size_t differ = 0, first = expected.size();
-        for (std::size_t at = 0; at < expected.size(); ++at)
-            if (std::bit_cast<std::uint32_t>(batched[at]) != std::bit_cast<std::uint32_t>(expected[at])) {
-                ++differ;
-                first = std::min(first, at);
-            }
-        INFO(count << " tiles of " << length << ": " << differ << " of " << expected.size() << " values differ, the first at " << first);
-        CHECK(differ == 0);
-    }
-    hwy::SetSupportedTargetsForTest(0);
-}
-
-TEST_CASE("The batched inference draws the bits correct_tile draws through the scalar pass training runs", "[Encode_29]")
-{
-    // D40: inference (Iris::SIMD's dense layer) and training and scoring (the scalar forward pass) are two
-    // routes through the model's forward pass, which must give one result. correct_tile runs the scalar pass
-    // the trainer runs; each value it draws is the decoded value / 255 plus its correction, clamped to 0..1,
-    // times 255, which the test recomputes from tile_corrections' corrections, bit for bit.
-    const std::uint32_t length = GENERATE(TILE_SIDE, 36U);
-    const N::Weights weights = random_weights(13);
-    const auto tile = batch_of(1, length);
-    std::vector<float> corrections(tile.size()), drawn(tile.size());
-    N::tile_corrections(weights, tile, length, corrections);
-    N::correct_tile(weights, tile, length, drawn);
-    std::size_t differ = 0;
-    for (std::size_t at = 0; at < tile.size(); ++at) {
-        const float value = static_cast<float>(tile[at]) / N::EIGHT_BIT;
-        const float sum = value + corrections[at];
-        const float from_batch = std::clamp(sum, 0.0F, 1.0F) * N::EIGHT_BIT;
-        differ += std::bit_cast<std::uint32_t>(from_batch) != std::bit_cast<std::uint32_t>(drawn[at]);
-    }
-    INFO(differ << " of " << tile.size() << " values differ");
-    CHECK(differ == 0);
-}
-
-TEST_CASE("Iris::SIMD's dense layer keeps a -0 sum and a NaN through its ReLU as std::max keeps them, on every target", "[Encode_29]")
-{
-    // D40: ReLU is std::max(sum, 0.0F), which returns the sum unless it is below 0: a -0 sum stays -0, a
-    // NaN stays NaN, a negative sum becomes +0. One input of 1, 16 units: unit 0 sums to -0 (bias -0 plus
-    // the product 1 x -0, and -0 + -0 is -0; -0 + +0 would round to +0), unit 1 is NaN (a NaN weight),
-    // unit 2 negative, the rest positive.
-    constexpr std::uint32_t UNITS = Iris::SIMD::DENSE_UNITS_STEP;
-    std::vector<float> weights(UNITS, 1.F), bias(UNITS, 0.5F);
-    weights[0] = -0.F;
-    bias[0] = -0.F;
-    weights[1] = std::numeric_limits<float>::quiet_NaN();
-    weights[2] = -2.F;
-    const std::vector<float> in {1.F};
-    const Iris::SIMD::DenseLayer layer {.weights = weights, .bias = bias, .inputs = 1, .units = UNITS, .relu = true};
-    for (const auto target : Iris::SIMD::dense_forward_targets()) {
-        hwy::SetSupportedTargetsForTest(target);
-        INFO("target " << hwy::TargetName(target));
-        std::vector<float> out(UNITS);
-        REQUIRE(Iris::SIMD::dense_forward(layer, in, out).succeeded());
-        CHECK(std::bit_cast<std::uint32_t>(out[0]) == std::bit_cast<std::uint32_t>(-0.F));
-        CHECK(std::isnan(out[1]));
-        CHECK(std::bit_cast<std::uint32_t>(out[2]) == std::bit_cast<std::uint32_t>(0.F));
-        CHECK(out[3] == 1.5F);
-    }
-    hwy::SetSupportedTargetsForTest(0);
-}
-
-TEST_CASE("A batch that is not whole tiles, or corrections of another size, is refused naming both sizes", "[Encode_29]")
-{
-    const N::Weights weights = random_weights(3);
-    auto tiles = batch_of(2, 36);
-    std::vector<float> corrections(tiles.size());
-    tiles.push_back(0);
-    CHECK_THROWS_WITH(N::tile_corrections(weights, tiles, 36, corrections), Catch::Matchers::ContainsSubstring("7777 bytes"));
-    tiles.pop_back();
-    corrections.pop_back();
-    CHECK_THROWS_WITH(N::tile_corrections(weights, tiles, 36, corrections), Catch::Matchers::ContainsSubstring("7775 corrections"));
-}
-
-TEST_CASE("Iris::SIMD's dense layer refuses sizes it cannot run, naming the value", "[Encode_29]")
-{
-    const std::vector<float> weights(3 * 40), bias(40), in(6);
-    std::vector<float> out(2 * 40);
-    const Iris::SIMD::DenseLayer layer {.weights = weights, .bias = bias, .inputs = 3, .units = 40};
-    const Iris::Result units = Iris::SIMD::dense_forward(layer, in, out);
-    CHECK(units.failed());
-    CHECK(units.domain == Iris::Domain::IRIS_HEADERS);
-    CHECK(units.code == static_cast<std::uint32_t>(Iris::HeadersError::SIMD_INVALID_ARGUMENT));
-    CHECK_THAT(units.message, Catch::Matchers::ContainsSubstring("40 units"));
-    const std::vector<float> weights_32(3 * 32), bias_32(32), part_row(7);
-    std::vector<float> out_32(2 * 32);
-    const Iris::SIMD::DenseLayer layer_32 {.weights = weights_32, .bias = bias_32, .inputs = 3, .units = 32};
-    CHECK_THAT(Iris::SIMD::dense_forward(layer_32, part_row, out_32).message, Catch::Matchers::ContainsSubstring("7 inputs are not whole rows of 3"));
-    std::vector<float> short_out(32);
-    CHECK_THAT(Iris::SIMD::dense_forward(layer_32, in, short_out).message, Catch::Matchers::ContainsSubstring("32 outputs for 2 rows"));
-    CHECK(Iris::SIMD::dense_forward(layer_32, in, out_32).succeeded());
-}
 
 TEST_CASE("A cell's 203 inputs are its 8 x 8 patch less its mean, times 4, zero beyond the tile; then the mean; then 8 zeros", "[Encode_19]")
 {
@@ -405,6 +223,23 @@ TEST_CASE("The trained weights are the same bits for any thread count, and on ev
     INFO("FNV-1a of the weights: 0x" << std::hex << hash_of(one.weights));
     CHECK(hash_of(one.weights) == 0xF83955F06215E4F5ULL);
 }
+
+namespace {
+/// Per-cell outputs, `outputs[cell * OUTPUTS + k]`, as a tile's values in row order, each divided by @p divisor:
+/// the layout corrections take.
+std::vector<float> in_value_order(const std::vector<double>& outputs, std::uint32_t length, double divisor)
+{
+    const std::uint32_t across = N::cells_across(length);
+    std::vector<float> values(N::tile_bytes(length));
+    for (std::size_t at = 0; at < values.size(); ++at) {
+        const std::size_t pixel = at / N::CHANNELS, x = pixel % length, y = pixel / length;
+        const std::size_t cell = (y / N::CELL_SIDE) * across + x / N::CELL_SIDE;
+        const std::size_t k = ((y % N::CELL_SIDE) * N::CELL_SIDE + x % N::CELL_SIDE) * N::CHANNELS + at % N::CHANNELS;
+        values[at] = static_cast<float>(outputs[cell * N::OUTPUTS + k] / divisor);
+    }
+    return values;
+}
+} // namespace
 
 TEST_CASE("The trained model is quantized as it ships: each weight column on the int8 levels of an fp16 scale, each bias fp16", "[Encode_20]")
 {
@@ -630,18 +465,22 @@ TEST_CASE("The quantized graph keeps D41's profile: int8 weights, every shift 0 
         if (folded.first[at] == 0.0F) CHECK(g.first[at] == 0);
 }
 
-TEST_CASE("The encoder's integer inference is ONNX's QLinearConv, QLinearConv and DequantizeLinear on the quantized graph, value for value",
-          "[Encode_20]")
+#if IRIS_SLIDE_ONNX_RUNTIME
+TEST_CASE("ONNX Runtime's run of the quantized graph is ONNX's QLinearConv, QLinearConv and DequantizeLinear, value for value",
+          "[Encode_20][Encode_29]")
 {
-    // The encoder fits the codebook against these corrections, so a cell's entry is chosen against
-    // the correction a viewer computes from the same graph (D41); the reference here is ONNX's real
-    // arithmetic over the 3 x 3 graph, written apart from the encoder's shifts and patch gather.
+    // The encoder's CPU inference is ONNX Runtime's run of the slide's own graph (OrtInference_45.14), and
+    // it fits the codebook and picks each cell's entry against these corrections, so the slide's indices are
+    // the same bits on every machine only if ONNX Runtime's integer run is exact (D40, D41). The reference
+    // is ONNX's arithmetic over the 3 x 3 graph, written in this test apart from ONNX Runtime.
     const std::uint32_t length = GENERATE(TILE_SIDE, 36U);
     const Tiles tiles(2, 1, length);
     const N::QuantizedGraph g = quantized_on(tiles, length).graph;
     const auto& tile = tiles.decoded.back();
     std::vector<float> corrections(tile.size());
-    N::tile_corrections(g, tile, length, corrections);
+    const std::vector<std::uint8_t> onnx = N::onnx_model(g);
+    const IrisSlide::OnnxModel session(onnx, length, IrisSlide::OnnxDevice::CPU);
+    session.run(tile, corrections);
     const std::vector<double> expected = quantized_graph_outputs(g, tile, length);
     const std::uint32_t across = N::cells_across(length);
     std::size_t differing = 0;
@@ -654,15 +493,40 @@ TEST_CASE("The encoder's integer inference is ONNX's QLinearConv, QLinearConv an
     INFO("tile length " << length);
     CHECK(differing == 0);
 }
+#endif
+
+#if IRIS_SLIDE_ONNX_RUNTIME
+TEST_CASE("ONNX Runtime's run of the fp16 graph agrees with the model's arithmetic within the bar validation keeps", "[Encode_20][Encode_24]")
+{
+    // The fp16 model's inference is ONNX Runtime's run of its folded graph in binary16, which rounds where the
+    // model's arithmetic (model_outputs, in double) does not: held to ONNX_RUNTIME_AGREEMENT (D39, D46's
+    // amendment: two levels on Linux arm64, whose ONNX Runtime computes fp16 natively), and printed.
+    const Tiles tiles(2, 1);
+    const N::Weights weights = N::train({.train = tiles.train, .held_out = tiles.held_out, .tile_length = TILE_SIDE,
+                                         .recipe = short_recipe(), .threads = 4}).weights;
+    const auto& tile = tiles.decoded.back();
+    const std::vector<float> expected = in_value_order(model_outputs(weights, tile, TILE_SIDE), TILE_SIDE, N::CELL_FEATURE_SCALE);
+    const std::vector<std::uint8_t> onnx = N::onnx_model(N::fold(weights));
+    const IrisSlide::OnnxModel session(onnx, TILE_SIDE, IrisSlide::OnnxDevice::CPU);
+    std::vector<float> ran(tile.size());
+    session.run(tile, ran);
+    float largest = 0.F;
+    for (std::size_t at = 0; at < ran.size(); ++at) largest = std::max(largest, std::abs(ran[at] - expected[at]));
+    std::printf("ONNX Runtime's fp16 run against the model's arithmetic: largest difference %.6f (%.3f 8-bit levels)\n", double(largest),
+                double(largest) * 255.0);
+    CHECK(largest < IrisSlide::ONNX_RUNTIME_AGREEMENT);
+}
+#endif
 
 TEST_CASE("The quantized model corrects held-out tiles about as well as the fp16 model it was made from", "[Encode_20]")
 {
     const Tiles tiles(3, 1);
     const Quantized q = quantized_on(tiles);
     const N::TrainingTile& held = tiles.held_out.front();
-    std::vector<float> fp16(held.decoded.size()), integer(held.decoded.size());
-    N::tile_corrections(q.trained.weights, held.decoded, TILE_SIDE, fp16);
-    N::tile_corrections(q.graph, held.decoded, TILE_SIDE, integer);
+    // The fp16 model's corrections and the quantized graph's, each from the test's own transcription of the
+    // model's arithmetic (model_outputs, quantized_graph_outputs), in the tile's value order.
+    const std::vector<float> fp16 = in_value_order(model_outputs(q.trained.weights, held.decoded, TILE_SIDE), TILE_SIDE, N::CELL_FEATURE_SCALE);
+    const std::vector<float> integer = in_value_order(quantized_graph_outputs(q.graph, held.decoded, TILE_SIDE), TILE_SIDE, 1.0);
     const double decoded = psnr_of(corrected_by(held.decoded, std::vector<float>(held.decoded.size())), held.source);
     const double fp16_psnr = psnr_of(corrected_by(held.decoded, fp16), held.source);
     const double integer_psnr = psnr_of(corrected_by(held.decoded, integer), held.source);
@@ -735,22 +599,31 @@ TEST_CASE("The C++ trainer on a real slide's training window, against the resear
     CHECK(result.model_psnr > result.decoded_psnr);
 }
 
-TEST_CASE("Timing: one 256 tile's inference, and a batch of 8, on one thread", "[.][Encode_28][benchmark]")
+#if IRIS_SLIDE_ONNX_RUNTIME
+TEST_CASE("Timing: one 256 tile's inference through ONNX Runtime, and a batch of 8, on one thread", "[.][Encode_28][benchmark]")
 {
-    // EncodeRateBaseline_45.1: hidden from the default run; prints milliseconds a tile, the best of
-    // REPEATS runs, for the tables in the plan. Not a pass or fail check.
+    // EncodeRateBaseline_45.1: hidden from the default run; prints milliseconds a tile, the best of REPEATS
+    // runs, of the encoder's inference (ONNX Runtime's CPU run of the slide's graph), uint8 and fp16.
     constexpr int REPEATS = 20;
-    const N::Weights weights = random_weights(5);
-    for (const std::uint32_t count : {1U, 8U}) {
-        const auto tiles = batch_of(count, TILE_SIDE);
-        std::vector<float> corrections(tiles.size());
-        double best = 1e30;
-        for (int at = 0; at < REPEATS; ++at) {
-            const auto start = std::chrono::steady_clock::now();
-            N::tile_corrections(weights, tiles, TILE_SIDE, corrections);
-            best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    const Tiles tiles(2, 0);
+    const Quantized q = quantized_on(tiles);
+    for (const bool quantized : {true, false}) {
+        const std::vector<std::uint8_t> onnx = quantized ? N::onnx_model(q.graph) : N::onnx_model(N::fold(q.trained.weights));
+        const IrisSlide::OnnxModel session(onnx, TILE_SIDE, IrisSlide::OnnxDevice::CPU);
+        for (const std::uint32_t count : {1U, 8U}) {
+            std::vector<std::uint8_t> batch;
+            for (std::uint32_t at = 0; at < count; ++at) batch.insert(batch.end(), tiles.decoded[at % 2].begin(), tiles.decoded[at % 2].end());
+            std::vector<float> corrections(batch.size());
+            double best = 1e30;
+            for (int at = 0; at < REPEATS; ++at) {
+                const auto start = std::chrono::steady_clock::now();
+                session.run(batch, corrections);
+                best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+            }
+            std::printf("ONNX Runtime, %s model: %u tiles of 256, %.3f ms a tile (best of %d)\n", quantized ? "uint8" : "fp16", count,
+                        best / count, REPEATS);
         }
-        std::printf("tile_corrections: %u tiles of 256, %.3f ms a tile (best of %d)\n", count, best / count, REPEATS);
     }
     SUCCEED();
 }
+#endif

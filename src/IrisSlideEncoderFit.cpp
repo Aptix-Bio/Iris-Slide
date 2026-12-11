@@ -8,6 +8,7 @@
  */
 #include "IrisSlidePriv.hpp"
 #include "IrisSlideEncoderFit.hpp"
+#include "IrisSlideDeviceHooks.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -16,6 +17,9 @@
 
 #include "IrisSlideFidelity.hpp"
 #include "IrisSlideModel.hpp"
+#if IRIS_SLIDE_ONNX_RUNTIME
+#include "IrisSlideOnnx.hpp"
+#endif
 
 namespace IrisSlide {
 namespace {
@@ -40,22 +44,41 @@ void cell_residuals (std::span<const std::uint8_t> decoded, std::span<const std:
 
 } // namespace
 
-TrainedModel model_of (const Model::Weights& weights)
+namespace {
+// RTM Encode_29 (OrtInference_45.14): the model's inference is ONNX Runtime's run of the slide's own graph on
+// its CPU provider, one thread a run, so the encoder's workers run batches side by side, the corrections the
+// codebook is fitted to those a reader's ONNX Runtime computes (D39, D46). The uint8 graph's run is ONNX's
+// integer arithmetic, exact, so its corrections are the same bits on every machine (D40, D41). A build
+// without ONNX Runtime has no inference here, and check_cipher refuses the reference model in it.
+TrainedModel onnx_model_of (std::span<const std::uint8_t> onnx, std::uint32_t tile_length)
 {
     TrainedModel model;
-    const auto model_bytes = Model::onnx_model(Model::fold(weights));
-    model.onnx.assign(model_bytes.begin(), model_bytes.end());
-    // RTM Encode_29: the batch through Model::tile_corrections, completed before the call returns.
-    model.correct = [weights](const InferenceBatch& batch, const InferenceDone& done) {
+    model.onnx.assign(onnx.begin(), onnx.end());
+#if IRIS_SLIDE_ONNX_RUNTIME
+    const auto session = std::make_shared<const OnnxModel>(std::span(model.onnx), tile_length, OnnxDevice::CPU);
+    model.correct = [session, tile_length](const InferenceBatch& batch, const InferenceDone& done) noexcept {
         Result result = Result::success();
         try {
-            Model::tile_corrections(weights, batch.decoded, batch.tile_length, batch.corrections);
+            if (batch.tile_length != tile_length)
+                throw std::invalid_argument("a batch of tiles of " + std::to_string(batch.tile_length) + " pixels for a model loaded for " +
+                                            std::to_string(tile_length));
+            session->run(batch.decoded, batch.corrections);
         } catch (const std::exception& e) {
             result = codec_failure(SlideError::ENCODER_FAILED, e.what());
         }
         done(std::move(result));
     };
+#else
+    (void)tile_length;
+#endif
     return model;
+}
+} // namespace
+
+TrainedModel model_of (const Model::Weights& weights, std::uint32_t tile_length)
+{
+    const auto model_bytes = Model::onnx_model(Model::fold(weights));
+    return onnx_model_of(model_bytes, tile_length);
 }
 
 std::vector<std::uint8_t> drawn_tile (std::span<const std::uint8_t> decoded, std::span<const float> corrections,
@@ -93,10 +116,8 @@ void check_cipher (const EncoderCipher& cipher)
             if (!cipher.trainer) throw std::runtime_error("MODEL_CALLER was asked for with no trainer");
             break;
     }
-    if (static_cast<std::uint8_t>(cipher.precision) > static_cast<std::uint8_t>(ModelPrecision::MODEL_UINT8))
-        throw std::runtime_error("precision " + std::to_string(static_cast<int>(cipher.precision)) + " is not one ModelPrecision names");
-    if (cipher.precision == ModelPrecision::MODEL_UINT8 && cipher.model != EncoderModel::MODEL_REFERENCE)
-        throw std::runtime_error("MODEL_UINT8 was asked for with a model other than MODEL_REFERENCE; a caller's model brings its own precision");
+    if (cipher.precision && static_cast<std::uint8_t>(*cipher.precision) > static_cast<std::uint8_t>(ModelPrecision::MODEL_UINT8))
+        throw std::runtime_error("precision " + std::to_string(static_cast<int>(*cipher.precision)) + " is not one ModelPrecision names");
     if (cipher.model == EncoderModel::MODEL_NONE) return;
     if (cipher.codebook_entries == 1 || cipher.codebook_entries > RANS_SYMBOLS_MAX)
         throw std::runtime_error("a codebook of " + std::to_string(cipher.codebook_entries) + " entries; 0 for none, or " +
@@ -104,6 +125,11 @@ void check_cipher (const EncoderCipher& cipher)
     if (!std::isfinite(cipher.codebook_lambda) || cipher.codebook_lambda < 0.F)
         throw std::runtime_error("a codebook lambda of " + std::to_string(cipher.codebook_lambda) + "; finite and at least 0");
     if (cipher.samples == 0) throw std::runtime_error("0 samples to train the slide's model on");
+    // RTM Encode_29 (OrtInference_45.14, DeviceHooks_45.4): the reference model infers through ONNX Runtime in the
+    // open build, or through the parent build's device hook.
+    if (cipher.model == EncoderModel::MODEL_REFERENCE && !is_validation_built() && !is_device_hooks_built())
+        throw std::runtime_error("the reference model's cipher was asked for in a build with neither ONNX Runtime nor the device "
+                                 "hooks, one of which runs its inference; configure with IRIS_SLIDE_ONNX_RUNTIME=ON");
     if (cipher.validate && !is_validation_built())
         throw std::runtime_error("validate was asked for in a build without ONNX Runtime; configure with IRIS_SLIDE_ONNX_RUNTIME=ON");
 }
@@ -150,22 +176,10 @@ std::vector<std::uint8_t> rgb_of (std::span<const std::uint8_t> rgba)
     return rgb;
 }
 
-TrainedModel model_of (const Model::QuantizedGraph& graph)
+TrainedModel model_of (const Model::QuantizedGraph& graph, std::uint32_t tile_length)
 {
-    TrainedModel model;
     const auto model_bytes = Model::onnx_model(graph);
-    model.onnx.assign(model_bytes.begin(), model_bytes.end());
-    // RTM Encode_29: the batch through Model::tile_corrections, completed before the call returns.
-    model.correct = [graph](const InferenceBatch& batch, const InferenceDone& done) {
-        Result result = Result::success();
-        try {
-            Model::tile_corrections(graph, batch.decoded, batch.tile_length, batch.corrections);
-        } catch (const std::exception& e) {
-            result = codec_failure(SlideError::ENCODER_FAILED, e.what());
-        }
-        done(std::move(result));
-    };
-    return model;
+    return onnx_model_of(model_bytes, tile_length);
 }
 
 ModelTrainer reference_trainer (ModelPrecision precision)
@@ -185,9 +199,9 @@ ModelTrainer reference_trainer (ModelPrecision precision)
                 // D41: the folded graph quantized, its scales set on the training samples as a viewer decodes them.
                 std::vector<std::span<const std::uint8_t>> calibration;
                 for (const ModelSample& s : info.train) calibration.push_back(s.decoded);
-                model = model_of(Model::quantize(Model::fold(result.weights), calibration, info.tile_length));
+                model = model_of(Model::quantize(Model::fold(result.weights), calibration, info.tile_length), info.tile_length);
             } else {
-                model = model_of(result.weights);
+                model = model_of(result.weights, info.tile_length);
             }
         } catch (const std::exception& e) {
             trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the reference model did not train: ") + e.what()), {});
