@@ -5,8 +5,9 @@ streaming protocol. A scheduler works out the byte ranges needed and keeps them 
 tiles are read as if the slide were on disk.
 
 > [!NOTE]
-> Iris Slide's is a slide decoding library and contains no intrinsic networking support; the remote slide module simply informs your caller which bytes are needed and cuts the bytes into tiles on arrival. We do not provide network I/O in Iris-Slide: the calling application manages its network
-> connections and supplies a *network function* that takes a byte range for fetching. Only the Python binding supplies one, built on the standard Python library.
+> Iris-Slide carries no network I/O: the remote slide names the byte ranges it needs and cuts the bytes into tiles as
+> they arrive, and the calling application, which owns its connections, supplies a *network function* that fetches each
+> range. The Python binding supplies one, built on the standard library.
 
 The public calls are in [`include/IrisSlideRemote.hpp`](../include/IrisSlideRemote.hpp); the decision and its reasons
 are D13 in [ARCHITECTURE](../development/ARCHITECTURE.md).
@@ -172,7 +173,11 @@ Once the slide is open, each read goes through five steps:
    ranges and the best range to fetch are calculated within the calling application, rapidly. The queue is oldest first (FIFO). A caller that says which tiles are still in view (`want_tiles`) releases every queued tile outside the viewer window, so a pan does not fetch tiles that left the screen.
 3. **A scheduler builds a request.** A request is one byte range of the remote file: a run of queued tiles around the
    oldest one, sized from the link's measured bandwidth and round trip. It will attempt to capture as many requested tiles in a single request range as it can.
-4. **The bytes arrive straight into the local cache and are cut into tiles as they come.** TCP responses include the number of bytes; this is translated into tile indices immediately (during streaming) and the local records are updated with these new pointers even before the rest of the reply arrives. Because it streams into used memory; it is immediately available without secondary copying (**Iris' zero-copy architecture**).
+4. **The bytes arrive straight into the local cache and are cut into tiles as they come.** The network function reads
+   the reply into the request's region of the cache and reports how many bytes it has written with
+   `FetchCompletion::on_received`; each tile whose bytes are all in is checked and made readable at once, before the
+   rest of the reply arrives. The reply is written where the tiles are read from, so no tile is copied after it
+   arrives.
 5. **The caller is told which tiles arrived.** `drain_on_received_callbacks` hands the tiles that arrived since the
    last drain to the caller's callback, on the caller's thread, so the application can draw them.
 
@@ -211,6 +216,7 @@ read so each tile is readable as soon as it is whole.
 
 ```cpp
 #include <asio.hpp>
+#include <cctype>
 #include <Iris/IFE_Primitives.hpp>   // Iris::File::Offset and Size, which IrisSlideRemote.hpp names
 #include <Iris/IrisSlideRemote.hpp>
 #include <string>
@@ -232,7 +238,10 @@ void read_range(asio::io_context& io, const std::string& url, IrisSlide::FetchRe
                                                      url + " bytes " + std::to_string(request.range.offset) + ": " + why));
     };
     try {
-        const std::size_t host_at = url.find("//") + 2, path_at = url.find('/', host_at);
+        const std::size_t scheme = url.find("://");
+        if (scheme == std::string::npos) return fail("not an http://host/path URL");
+        const std::size_t host_at = scheme + 3, path_at = url.find('/', host_at);
+        if (path_at == std::string::npos) return fail("not an http://host/path URL");
         std::string host = url.substr(host_at, path_at - host_at), port = "80";
         if (const auto colon = host.find(':'); colon != std::string::npos) { port = host.substr(colon + 1); host.resize(colon); }
         asio::ip::tcp::socket socket(io);
@@ -241,10 +250,15 @@ void read_range(asio::io_context& io, const std::string& url, IrisSlide::FetchRe
         const std::string get = "GET " + url.substr(path_at) + " HTTP/1.1\r\nHost: " + host + "\r\nRange: bytes=" +
                                 std::to_string(request.range.offset) + "-" + std::to_string(last) + "\r\nConnection: close\r\n\r\n";
         asio::write(socket, asio::buffer(get));
-        asio::streambuf head;
+        constexpr std::size_t HEAD_LIMIT = 16 * 1024;   // a reply head longer than this fails the read
+        asio::streambuf head(HEAD_LIMIT);
         const std::size_t head_bytes = asio::read_until(socket, head, "\r\n\r\n");
-        const std::string status(asio::buffers_begin(head.data()), asio::buffers_begin(head.data()) + head_bytes);
+        std::string status(asio::buffers_begin(head.data()), asio::buffers_begin(head.data()) + head_bytes);
+        for (char& c : status) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));   // header names ignore case
         if (status.find(" 206 ") == std::string::npos) return fail("the reply was not 206 Partial Content");
+        // The reply must carry exactly the range asked for, or its bytes would land on the wrong tiles.
+        const std::string range = "bytes " + std::to_string(request.range.offset) + "-" + std::to_string(last) + "/";
+        if (status.find("\r\ncontent-range: " + range) == std::string::npos) return fail("the reply's Content-Range is not " + range);
         // Body bytes read with the head come first, then the rest straight into the cache.
         const std::span<std::byte> into = request.destination;
         std::size_t written = asio::buffer_copy(asio::buffer(into.data(), into.size()), head.data() + head_bytes);

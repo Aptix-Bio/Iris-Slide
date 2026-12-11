@@ -55,6 +55,7 @@
 #include "IrisSlideAv1Tiles.hpp"
 #include "IrisSlideCore.hpp"
 #include "IrisSlideEncoderCipher.hpp"
+#include "IrisSlideFidelity.hpp"
 #include "IrisSlideSource.hpp"
 #include "IrisSlideTiles.hpp"
 #include "dav1d_support.hpp"
@@ -582,6 +583,7 @@ RoundTrip round_trip(IrisSlide::Encoding encoding, IrisSlide::ModelPrecision pre
     if (encoding == IrisSlide::TILE_ENCODING_AV1) desc.subsampling = IrisSlide::SUBSAMPLE_420;   // AV1 tiles are 4:2:0 alone
     IrisSlide::EncoderCipher cipher;
     cipher.precision = precision;
+    cipher.log_ssim = true;   // the pins hold the final SSIM (ScoreOnce_45.5: an option, off by default)
     IrisSlide::Encoder encoder;
     REQUIRE(IrisSlide::create_encoder(desc, cipher, encoder).succeeded());
     REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
@@ -643,8 +645,10 @@ void check_round_trip(const RoundTrip& trip, std::string_view golden, PinRule ru
             INFO(score);
             const std::string logged = log_value(trip.log, score);
             const std::string pinned(rest.substr(0, bar));
-            const bool is_exact = rule == PinRule::EXACT || score == "decoded_psnr_db";
-            const double tolerance = score == "final_ssim" ? FP16_PIN_TOLERANCE_SSIM : FP16_PIN_TOLERANCE_DB;
+            // The SSIM is ONNX Runtime's float32 graph's (ScoreOnce_45.5), within SSIM_AGREEMENT of its definition.
+            const bool is_ssim = score == "final_ssim";
+            const bool is_exact = (rule == PinRule::EXACT && !is_ssim) || score == "decoded_psnr_db";
+            const double tolerance = !is_ssim ? FP16_PIN_TOLERANCE_DB : rule == PinRule::EXACT ? IrisSlide::Fidelity::SSIM_AGREEMENT : FP16_PIN_TOLERANCE_SSIM;
             if (is_exact) CHECK(logged == pinned);
             else CHECK(std::abs(std::stod(logged) - std::stod(pinned)) <= tolerance);
             rest = bar == std::string_view::npos ? std::string_view() : rest.substr(bar + 1);

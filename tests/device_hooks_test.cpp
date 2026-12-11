@@ -20,39 +20,14 @@
 #include "IrisSlideDeviceHooks.hpp"
 #include "encoder_log.hpp"
 #include "encoder_test_support.hpp"
+#include "tissue_source.hpp"
 
 namespace {
+using encoder_test::STUB_ONNX;
+using encoder_test::TissueSource;
 constexpr std::uint32_t TILE = IrisSlide::RECUT_TILE;
 /// The played device's batch: the finest tiles and the samples go to it this many a call.
 constexpr std::uint32_t DEVICE_BATCH = 8;
-/// A stub model's bytes: the slide carries them, and nothing here reads them back.
-const std::vector<std::uint8_t> STUB_ONNX {0x08, 0x0A, 0x12, 0x04, 'm', 'o', 'c', 'k'};
-
-/// A slide of tissue on its left half and glass on its right, 6 x 4 finest tiles.
-class TissueSource final : public IrisSlide::Source {
-public:
-    IrisSlide::LayerSize size() const noexcept override { return {.width = 6 * TILE, .height = 4 * TILE}; }
-    const IrisSlide::SourceMeasurements& measurements() const noexcept override { return _measurements; }
-    std::uint32_t planes() const noexcept override { return 1; }
-    std::uint64_t read_scratch_bytes() const noexcept override { return 0; }
-    void read_tile(std::uint32_t x, std::uint32_t y, std::span<std::uint8_t> rgba) override
-    {
-        for (std::uint32_t row = 0; row < TILE; ++row)
-            for (std::uint32_t column = 0; column < TILE; ++column) {
-                const std::uint64_t gx = std::uint64_t{x} * TILE + column, gy = std::uint64_t{y} * TILE + row;
-                auto* px = &rgba[(std::size_t{row} * TILE + column) * 4];
-                const bool tissue = gx < 3 * TILE;
-                px[0] = tissue ? static_cast<std::uint8_t>(120 + (gx * 3 + gy * 5) % 37) : 0xF4;
-                px[1] = tissue ? static_cast<std::uint8_t>(60 + (gx * 7 + gy * 2) % 37) : 0xF4;
-                px[2] = tissue ? static_cast<std::uint8_t>(130 + (gx * 4 + gy * 9) % 37) : 0xF6;
-                px[3] = 0xFF;
-            }
-    }
-
-private:
-    IrisSlide::SourceMeasurements _measurements {.microns_per_pixel = 0.25, .magnification = 40.0};
-};
-
 /// The played device: the trainers called and the precision each was asked for, the tiles of each inference
 /// call, and the threads its batches complete on, joined when the device goes at the program's end.
 struct PlayedDevice {
@@ -105,7 +80,7 @@ TEST_CASE("Where a parent build defines the device hook, the reference model tra
     const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path, .encoding = IrisSlide::TILE_ENCODING_AV1,
                                        .quality = 80, .subsampling = IrisSlide::SUBSAMPLE_420, .concurrency = 4};
     const IrisSlide::EncoderCipher cipher {.samples = 8};   // the reference model, its default precision
-    const Iris::Result created = IrisSlide::create_encoder(desc, cipher, std::make_unique<TissueSource>(), encoder);
+    const Iris::Result created = IrisSlide::create_encoder(desc, cipher, std::make_unique<TissueSource>(IrisSlide::LayerSize {.width = 6 * TILE, .height = 4 * TILE}), encoder);
     INFO(created.message);
     REQUIRE(created.succeeded());
     REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());

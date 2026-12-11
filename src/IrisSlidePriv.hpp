@@ -48,9 +48,10 @@ inline std::string shown_source(std::string_view source)
 {
     // A URL's userinfo (user:password@ before the host) is dropped too, since it carries a credential.
     const std::string_view kept = source.substr(0, source.find_first_of("?#"));
-    const std::size_t scheme = kept.find("://");
+    constexpr std::string_view SCHEME_SEPARATOR = "://";
+    const std::size_t scheme = kept.find(SCHEME_SEPARATOR);
     if (scheme == std::string_view::npos) return std::string(kept);
-    const std::size_t host = scheme + 3;
+    const std::size_t host = scheme + SCHEME_SEPARATOR.size();
     const std::size_t authority_end = std::min(kept.find('/', host), kept.size());
     const std::size_t at = kept.substr(host, authority_end - host).rfind('@');
     if (at == std::string_view::npos) return std::string(kept);

@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 #include "IrisSlideFidelity.hpp"   // Fidelity::PEAK, an 8-bit value's range
 #include "IrisSlideTiles.hpp"      // Cipher::CELL_SIDE, the public cell edge
@@ -45,6 +46,26 @@ inline std::uint8_t drawn_value (std::uint8_t decoded, double correction, double
 {
     return static_cast<std::uint8_t>(
         std::lround(std::clamp(static_cast<double>(decoded) + Fidelity::PEAK * correction + entry, 0.0, Fidelity::PEAK)));
+}
+
+// RTM Encode_19, Encode_29
+/// Where value @p at of an RGB8 tile @p tile_length a side (pixel at / 3 in row order, channel at % 3) lies in the
+/// tile's [48, cells, cells] tensor: channel (r * 4 + c) * 3 + ch of the cell holding pixel (r, c), then the cell's
+/// row and column. It is MODEL_CONTRACT_RGB_CORRECTIONS' layout, a 4 x 4 space-to-depth of the tile, so a batch of
+/// N tiles is [N, 48, cells, cells]: the layout ONNX Runtime runs the model on and the trainer trains it on
+/// (TileBatched_45.17, decided 2026-12-11), one definition for both.
+constexpr std::size_t tensor_index (std::size_t at, std::uint32_t tile_length) noexcept
+{
+    const std::size_t cells = cells_across(tile_length), pixel = at / CHANNELS, x = pixel % tile_length, y = pixel / tile_length;
+    const std::size_t channel = ((y % CELL_SIDE) * CELL_SIDE + x % CELL_SIDE) * CHANNELS + at % CHANNELS;
+    return (channel * cells + y / CELL_SIDE) * cells + x / CELL_SIDE;
+}
+
+/// @p tile's values, each / 255 in float32, into @p tensor at tensor_index: the model's input for one tile.
+inline void to_tensor (std::span<const std::uint8_t> tile, std::uint32_t tile_length, std::span<float> tensor) noexcept
+{
+    constexpr auto EIGHT_BIT_RANGE = static_cast<float>(Fidelity::PEAK);
+    for (std::size_t at = 0; at < tile.size(); ++at) tensor[tensor_index(at, tile_length)] = static_cast<float>(tile[at]) / EIGHT_BIT_RANGE;
 }
 
 } // namespace IrisSlide::Model

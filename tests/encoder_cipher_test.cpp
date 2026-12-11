@@ -36,45 +36,18 @@
 #include "IFE_Primitives.hpp"
 #include "encoder_log.hpp"
 #include "encoder_test_support.hpp"
+#include "tissue_source.hpp"
 
 using Catch::Matchers::ContainsSubstring;
 using encoder_test::ScratchFolder;
 using encoder_test::wait_for;
 using IrisSlide::EncoderModel;
+using encoder_test::STUB_ONNX;
+using encoder_test::TissueSource;
 
 namespace {
 constexpr std::uint32_t TILE = IrisSlide::RECUT_TILE;
 constexpr std::uint32_t CELLS = (TILE / 4) * (TILE / 4);
-
-/// A slide of tissue-like texture on its left half and white glass on its right.
-class TissueSource final : public IrisSlide::Source {
-public:
-    explicit TissueSource(IrisSlide::LayerSize size, bool glass_only = false) : _size(size), _glass_only(glass_only) {}
-    IrisSlide::LayerSize size() const noexcept override { return _size; }
-    const IrisSlide::SourceMeasurements& measurements() const noexcept override { return _measurements; }
-    std::uint32_t planes() const noexcept override { return 1; }
-    std::uint64_t read_scratch_bytes() const noexcept override { return 0; }
-    void read_tile(std::uint32_t x, std::uint32_t y, std::span<std::uint8_t> rgba) override
-    {
-        for (std::uint32_t row = 0; row < TILE; ++row)
-            for (std::uint32_t column = 0; column < TILE; ++column) {
-                const std::uint64_t gx = std::uint64_t{x} * TILE + column, gy = std::uint64_t{y} * TILE + row;
-                auto* px = &rgba[(std::size_t{row} * TILE + column) * 4];
-                const bool tissue = !_glass_only && gx < _size.width / 2 && gy < _size.height;
-                const auto stain = [gx, gy](std::uint64_t a, std::uint64_t b, std::uint64_t base) {
-                    return static_cast<std::uint8_t>(base + ((gx * a + gy * b) % 37) + ((gx / 7 + gy / 5) % 23) * 2);
-                };
-                px[0] = tissue ? stain(3, 5, 120) : 0xF4;
-                px[1] = tissue ? stain(7, 2, 60) : 0xF4;
-                px[2] = tissue ? stain(4, 9, 130) : 0xF6;
-                px[3] = 0xFF;
-            }
-    }
-private:
-    IrisSlide::LayerSize _size;
-    bool _glass_only;
-    IrisSlide::SourceMeasurements _measurements {.microns_per_pixel = 0.25, .magnification = 40.0};
-};
 
 constexpr IrisSlide::LayerSize SLIDE {.width = 6 * TILE, .height = 4 * TILE};   // 6 x 4 finest tiles
 /// Above this PSNR a scored plane is taken as all but lossless, as a flat plane is; tissue scores below it.
@@ -129,7 +102,6 @@ struct Seen {
     std::size_t   train = 0, held_out = 0;
     bool          sample_sizes = true;
 };
-const std::vector<std::uint8_t> STUB_ONNX {0x08, 0x0A, 0x12, 0x04, 'm', 'o', 'c', 'k'};
 IrisSlide::TrainedModel stub_model()
 {
     return {.onnx = STUB_ONNX,
@@ -395,12 +367,12 @@ LogLines scores_of(const LogLines& lines)
 {
     LogLines scores;
     for (const auto& line : lines)
-        if (line.first.ends_with("_db") || line.first.ends_with("_ssim") || line.first.starts_with("codebook")) scores.push_back(line);
+        if (line.first.ends_with("_db") || line.first.starts_with("codebook")) scores.push_back(line);
     return scores;
 }
 } // namespace
 
-TEST_CASE("Every encode writes a log beside the slide with its finest layer's final PSNR and SSIM, the same for any worker count",
+TEST_CASE("Every encode writes a log beside the slide with its finest layer's final PSNR, and no SSIM, the same for any worker count",
           "[Encode_25]")
 {
     std::vector<LogLines> scores;
@@ -423,18 +395,42 @@ TEST_CASE("Every encode writes a log beside the slide with its finest layer's fi
         const double decoded = std::stod(value_of(lines, "decoded_psnr_db"));
         const double model = std::stod(value_of(lines, "network_psnr_db"));
         const double final_psnr = std::stod(value_of(lines, "final_psnr_db"));
-        const double final_ssim = std::stod(value_of(lines, "final_ssim"));
         CHECK(std::isfinite(decoded));
         INFO("against the lossless source: decoded " << decoded << " dB, the model " << model << " dB, final " << final_psnr << " dB");
         CHECK(model > decoded + MIN_MODEL_GAIN_DB);   // the model corrects the tiles toward their source
         CHECK(final_psnr >= model - 0.01);   // the codebook's entry 0 leaves a cell as the model made it
-        CHECK(final_ssim > 0.0);
-        CHECK(final_ssim <= 1.0);
+        // ScoreOnce_45.5 (decided 2026-12-11): PSNR alone, every finest tile; SSIM cost the encode more than its inference.
+        CHECK(std::ranges::none_of(lines, [](const auto& line) { return line.first.ends_with("_ssim"); }));
         CHECK(std::stod(value_of(lines, "codebook_bits_per_cell")) < 5.0);   // 16 entries take 4 bits a cell uncoded, with room for the lanes
         scores.push_back(scores_of(lines));
     }
     CHECK(scores[0] == scores[1]);
 }
+
+#if IRIS_SLIDE_ONNX_RUNTIME
+TEST_CASE("An encode asked for SSIM scores it through ONNX Runtime and writes it in the log beside each PSNR", "[Encode_25]")
+{
+    ScratchFolder folder;
+    IrisSlide::Encoder encoder;
+    const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path,
+                                       .encoding = IrisSlide::TILE_ENCODING_AV1, .quality = 80,
+                                       .subsampling = IrisSlide::SUBSAMPLE_420, .concurrency = 4};
+    REQUIRE(IrisSlide::create_encoder(desc, {.samples = 8, .log_ssim = true}, std::make_unique<TissueSource>(SLIDE), encoder).succeeded());
+    REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    INFO(progress.error);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    const LogLines lines = read_log(folder.path / "tissue.av1.log");
+    for (const char* key : {"decoded_ssim", "network_ssim", "codebook_ssim", "final_ssim"}) {
+        INFO(key);
+        const double ssim = std::stod(value_of(lines, key));
+        CHECK(ssim > 0.0);
+        CHECK(ssim <= 1.0);
+    }
+    CHECK(value_of(lines, "final_ssim") == value_of(lines, "codebook_ssim"));   // the last stage the slide carries
+    CHECK(std::stod(value_of(lines, "network_ssim")) > std::stod(value_of(lines, "decoded_ssim")));   // the model lifts it
+}
+#endif
 
 // RTM Encode_20, Encode_22
 TEST_CASE("An encode asked for the uint8 reference model writes its quantized graph and names the precision in its log",
@@ -973,7 +969,7 @@ TEST_CASE("Validation runs the encoder's own inference, ONNX Runtime's run of th
     const auto& decoded = tiles.decoded;
     const auto& original = tiles.original;
     const std::vector<N::TrainingTile> train {{.decoded = decoded[0], .source = original[0]}};
-    const N::TrainResult result = N::train({.train = train, .tile_length = TILE, .recipe = {.steps = 100, .batch = 512}, .threads = 4});
+    const N::TrainResult result = N::train({.train = train, .tile_length = TILE, .recipe = {.steps = 100, .tiles = 1}, .threads = 4});
     const std::vector<std::span<const std::uint8_t>> calibration {decoded[0]};
     const std::vector<IrisSlide::ModelSample> samples {{.decoded = decoded[1], .source = original[1]}, {.decoded = decoded[0], .source = original[0]}};
     for (const bool quantized : {false, true}) {

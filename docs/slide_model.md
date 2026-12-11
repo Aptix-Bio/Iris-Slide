@@ -190,10 +190,10 @@ By default the encoder trains Iris Slide's reference model, a deliberately small
 | Parameters | 8,112 trained (15,440 in the folded graph) |
 | Loss | the mean squared error of the corrected cell against the source, in 8-bit units |
 | Optimiser | Adam (β 0.9, 0.999; ε 1e-8), learning rate on a cosine from 2e-3 to 1e-5, plus 1e-5 throughout |
-| Steps | 3,000 of 8,192 cells, drawn from the training samples |
+| Steps | 3,000, each over every cell of 2 whole training tiles drawn by a seeded counter (8,192 cells for 256-pixel tiles): the tiles laid out as the model's own `[N, 48, cells, cells]` tensor, the layout ONNX Runtime runs it on, so training and inference share one definition (`Model::to_tensor`; decided 2026-12-11) |
 | Initialisation | the hidden layer Kaiming-normal from its fan-in, the output layer zero: it starts as no correction |
 | As it ships | int8 weights by output column, each column's scale fp16 (its largest magnitude / 127); fp16 biases |
-| Export | folded into the graph above (the patch, its mean and the × 4 into the 3 × 3 kernel, the ÷ 4 into the 1 × 1), written as ONNX IR 10, opset 21, fp16, by Iris Slide's own writer |
+| Export | folded into the graph above (the patch, its mean and the × 4 into the 3 × 3 kernel, the ÷ 4 into the 1 × 1), written as ONNX IR 10, opset 21, fp16, as ONNX's own `ModelProto` (its library's classes generated from `onnx.proto`, checked by its checker) |
 
 **What reproduces across machines.** The slide carries the model's weights, so the forward pass must come out the same on every machine: one slide's model and codebook give a viewer the same corrected pixels everywhere. Training need not reproduce, and the CPU trainer (`src/IrisSlideModel.*`) does, so two encodes of one DICOM on macOS, Windows or Linux, at any thread count, give one file. It is Iris Slide's own C++, written without a machine-learning library to control the order of every operation: it is compiled without fused multiply-add, every sum keeps its order, a batch's gradient is summed over 64 fixed chunks added in chunk order, and its random numbers (SplitMix64 by counter), normal draws (Irwin–Hall), cosine (a Taylor series) are its own, since platform libraries round differently from one platform to the next, and its fp16 rounding is the Iris File Extension's `float_to_half`, integer arithmetic with ties to even. A test pins the trained weights' hash, which every CI platform has to reproduce.
 
@@ -392,7 +392,7 @@ IrisSlide::Result create_encoder_with_my_model (const IrisSlide::EncoderDesc& de
 }
 ```
 
-**ONNX from C++.** libtorch's C++ API has no ONNX exporter (`torch.onnx.export` is Python's). A C++ trainer either writes the graph itself (Iris Slide's own writer, `onnx_model` in `src/IrisSlideModel.cpp`, is about 100 lines of protobuf), trains with ONNX Runtime's training API, which works on ONNX directly, or trains in Python and hands the encoder the exported bytes.
+**ONNX from C++.** libtorch's C++ API has no ONNX exporter (`torch.onnx.export` is Python's). A C++ trainer either builds the graph with ONNX's own C++ library (Iris Slide's `onnx_model` in `src/IrisSlideModel.cpp` fills ONNX's generated `ModelProto` and checks it with ONNX's checker), trains with ONNX Runtime's training API, which works on ONNX directly, or trains in Python and hands the encoder the exported bytes.
 
 ## Validation in ONNX Runtime
 
@@ -418,6 +418,7 @@ Validation runs in any build with ONNX Runtime, **`IRIS_SLIDE_ONNX_RUNTIME`**, o
 | `samples` | `--samples N` | `samples=N` | 64 | tissue tiles trained on, a quarter held out |
 | `trainer` | | | none | required with `MODEL_CALLER`, refused otherwise; C++ only for now (see below) |
 | `validate` | `--validate on\|off` | `validate=True` | off | needs `IRIS_SLIDE_ONNX_RUNTIME=ON` |
+| `log_ssim` | `--ssim on\|off` | `ssim=True` | off | the finest layer's SSIM in the log (`decoded_ssim`, `network_ssim`, `codebook_ssim`, `final_ssim`), scored by an SSIM graph in ONNX Runtime; PSNR is always scored; needs `IRIS_SLIDE_ONNX_RUNTIME=ON` (decided 2026-12-11: SSIM cost an encode more than its inference) |
 
 **A trainer from Python** is later work: the encoder calls a model's inference on its worker threads, several at once, for every finest-layer tile, and a Python callable would hold the interpreter lock on each call and serialise the workers. A Python caller trains elsewhere and adds the model to the written slide with `append_cipher` (below).
 

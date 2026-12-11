@@ -156,6 +156,12 @@ struct EncoderCipher {
     /// the contract's tensors, and agree with its `correct` on the held-out samples. Needs a build
     /// configured with IRIS_SLIDE_ONNX_RUNTIME=ON; refused otherwise.
     bool             validate         = false;
+    /// Score the finest layer's SSIM against the source too, as decoded, with the model and as drawn, and write it in
+    /// the encode's log (`decoded_ssim`, `network_ssim`, `codebook_ssim`, `final_ssim`); PSNR is always scored. Off by
+    /// default, since SSIM cost an encode more than its model's inference (decided 2026-12-11); computed by ONNX
+    /// Runtime, so it needs a build configured with IRIS_SLIDE_ONNX_RUNTIME=ON, and is refused otherwise. Read with
+    /// any model, MODEL_NONE included.
+    bool             log_ssim         = false;
 };
 
 // RTM Encode_22
@@ -164,7 +170,7 @@ struct EncoderCipher {
 /// encoder cannot honor: MODEL_CALLER with no trainer, or a trainer with another model;
 /// MODEL_UINT8 with a model other than the reference one; a
 /// codebook of 1 entry or more than 65,536; a lambda not finite and at least 0; no samples; `validate`
-/// in a build without ONNX Runtime.
+/// or `log_ssim` in a build without ONNX Runtime.
 [[nodiscard]] IRIS_EXPORT Result create_encoder (const EncoderDesc& desc, const EncoderCipher& cipher, Encoder& encoder) noexcept;
 
 } // namespace IrisSlide

@@ -75,6 +75,7 @@ static_assert(std::ranges::all_of(PRECISION_NAMES, [](const PrecisionName& row) 
 /// decided 2026-12-11): the quantized model for one plane, whose integer inference gives the same slide on every
 /// machine; fp16 for a Z-stack, whose model is quantized on its in-focus plane and corrects the other planes
 /// better in fp16 (measured that day on the 5-plane golden: plane 0 read 0.08 dB below decoded with uint8).
+// RTM Encode_20
 constexpr ModelPrecision default_precision (std::uint32_t planes) noexcept
 {
     return planes > 1 ? ModelPrecision::MODEL_FP16 : ModelPrecision::MODEL_UINT8;

@@ -77,10 +77,11 @@ struct TrainingTile {
     std::span<const std::uint8_t> source;
 };
 
-/// The PyTorch recipe the trainer reproduces, at 32 hidden units.
+/// The trainer's recipe, at 32 hidden units: Adam on a cosine schedule, each step's batch every cell of `tiles` whole
+/// training tiles (TileBatched_45.17, decided 2026-12-11, in place of 8,192 cells drawn at random).
 struct Recipe {
     std::uint32_t steps    = 3000;
-    std::uint32_t batch    = 8192;
+    std::uint32_t tiles    = 2;        ///< a step's batch: every cell of this many training tiles, [tiles, 48, cells, cells]
     float         rate     = 2e-3F;    ///< the cosine schedule's peak
     float         floor    = 1e-5F;    ///< added to the schedule at every step
     float         beta1    = 0.9F;
@@ -121,13 +122,11 @@ TrainResult train (const TrainDesc& desc);
 
 /// Refuses @p desc as train() does, naming the value.
 void check_train (const TrainDesc& desc);
-/// Cell @p cell's 48 values of @p tile, of edge @p length, in 0..1: its pixels in row order, RGB together.
-void cell_values (std::span<const std::uint8_t> tile, std::uint32_t length, std::uint32_t cell, float* out) noexcept;
 /// The weights training starts from: Kaiming normal for the hidden layer, zero for the output layer.
 Weights initial_weights (std::uint64_t seed) noexcept;
-/// The cell sample @p sample of step @p step's batch trains on: train tile (index / cells a tile),
-/// its cell (index % cells a tile).
-std::uint64_t sample_of (const TrainDesc& desc, std::uint32_t step, std::uint32_t sample) noexcept;
+/// The training tile in slot @p slot of step @p step's batch (TileBatched_45.17): a seeded draw, so the batches are the
+/// same on every machine and for any thread count.
+std::size_t tile_of (const TrainDesc& desc, std::uint32_t step, std::uint32_t slot) noexcept;
 /// dL/dy for each correction y of a cell per unit of its error (decoded + y / CELL_FEATURE_SCALE -
 /// source, in 0..1): the loss is the batch's mean of 255^2 times each cell's mean squared error.
 float loss_scale (const TrainDesc& desc) noexcept;

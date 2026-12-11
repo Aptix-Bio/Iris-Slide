@@ -59,6 +59,8 @@ std::string help ()
         "      --lambda X           the codebook's rate weight: a cell's entry costs its squared error plus X times its bits (default {})\n"
         "      --samples N          the tiles the model trains on, a quarter held out (default {})\n"
         "      --validate on|off    run the trained model through ONNX Runtime before embedding it (default off; needs a build with IRIS_SLIDE_ONNX_RUNTIME=ON)\n"
+        "      --ssim on|off        score the finest layer's SSIM through ONNX Runtime and write it in the log; PSNR is always\n"
+        "                           scored (default off; needs a build with IRIS_SLIDE_ONNX_RUNTIME=ON)\n"
         "      --i2s KEY=VALUE      one of the slide's I2S attributes, the scanner's; repeat for each (needs --i2s-version)\n"
         "      --i2s-version M.N    the I2S version the attributes follow, such as 0.1\n"
         "  -h, --help               this text\n",
@@ -166,6 +168,10 @@ Request request_of (int argc, char const* argv[])
         else if (flag == "--validate") {   // RTM Encode_24
             if (value != "on" && value != "off") throw std::invalid_argument("validate \"" + std::string(value) + "\" is not on or off");
             cipher.validate = value == "on";
+        }
+        else if (flag == "--ssim") {   // RTM Encode_25 (ScoreOnce_45.5)
+            if (value != "on" && value != "off") throw std::invalid_argument("ssim \"" + std::string(value) + "\" is not on or off");
+            cipher.log_ssim = value == "on";
         }
         else if (flag == "--samples")
             cipher.samples = IrisSlide::narrowed<std::uint32_t>(number_of(flag, value), "samples");

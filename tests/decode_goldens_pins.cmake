@@ -122,9 +122,10 @@ set(DECODE_GOLDEN_PIXELS
 # machine's ONNX Runtime rounds it: a re-encode holds its model and final scores to FP16_PIN_TOLERANCE_* of these,
 # and its decoded score exactly. encode/grid_8x8.av1.uint8 is the same source encoded as AV1 with the default
 # quantized model, whose integer inference gives the same bits on every machine, pinned exactly (2026-12-11,
-# macOS arm64; no hosted file: the encode is the golden).
+# macOS arm64; no hosted file: the encode is the golden). All three made again 2026-12-11 with the trainer's batches of
+# whole tiles (TileBatched_45.17); the final SSIM is the SSIM graph's (ScoreOnce_45.5), asked for with --ssim on.
 set(DECODE_GOLDEN_CIPHER_SCORES
-    "cipher/grid_8x8.jpeg.cpu.iris|37.5298|0.964540|37.4772|35.7714"
-    "cipher/grid_8x8.av1.cpu.iris|38.5730|0.971538|38.5692|36.8818"
-    "encode/grid_8x8.av1.uint8|38.5332|0.971349|38.1089|36.8818"
+    "cipher/grid_8x8.jpeg.cpu.iris|37.5077|0.964394|37.4547|35.7714"
+    "cipher/grid_8x8.av1.cpu.iris|38.5571|0.971415|38.5522|36.8818"
+    "encode/grid_8x8.av1.uint8|38.5204|0.971240|38.1962|36.8818"
 )

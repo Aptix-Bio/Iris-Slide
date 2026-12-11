@@ -26,7 +26,7 @@ def encode_slide_file(source: str, outdir: str = "", quality: int | None = None,
                       i2s_version: int = 0, show_progress: bool = True, encoding: str | None = None,
                       effort: int | None = None, model: str | None = None, codebook_entries: int | None = None,
                       codebook_lambda: float | None = None, samples: int | None = None,
-                      validate: bool | None = None, precision: str | None = None) -> str:
+                      validate: bool | None = None, precision: str | None = None, ssim: bool | None = None) -> str:
     """Encode source as an Iris slide in outdir (default: the source's folder); returns the file written.
 
     encoding is the tile encoding, 'jpeg' (the encoder's default) or 'av1'; an AV1 slide's tiles are 4:2:0 alone, the
@@ -44,7 +44,9 @@ def encode_slide_file(source: str, outdir: str = "", quality: int | None = None,
     quantized as the Iris File Extension's contract allows, whose integer inference gives the same slide
     on every machine, or 'fp16', the reference model's alone, refused with any other; left as None it is uint8 for a slide
     of one focal plane and fp16 for a Z-stack. A cipher with the reference
-    model needs a build with ONNX Runtime, which runs its inference.
+    model needs a build with ONNX Runtime, which runs its inference. ssim scores the finest layer's SSIM through
+    ONNX Runtime and writes it in the encode's log beside the PSNR, which is always scored; off by default, and
+    refused in a build without ONNX Runtime.
 
     An option left as None takes the encoder's own default (create_encoder's), so the defaults are
     written once, in the core.
@@ -57,7 +59,7 @@ def encode_slide_file(source: str, outdir: str = "", quality: int | None = None,
     given = {"encoding": encoding, "quality": quality, "subsampling": subsampling, "layer_step": layer_step, "effort": effort,
              "memory_budget": memory_budget, "concurrency": concurrency, "model": model,
              "codebook_entries": codebook_entries, "codebook_lambda": codebook_lambda, "samples": samples,
-             "validate": validate, "precision": precision}
+             "validate": validate, "precision": precision, "ssim": ssim}
     options = {name: value for name, value in given.items() if value is not None}
     encoder = create_encoder(source, outdir or os.path.dirname(os.path.abspath(source)),
                              i2s_attributes=i2s_attributes or {}, i2s_version=i2s_version, **options)

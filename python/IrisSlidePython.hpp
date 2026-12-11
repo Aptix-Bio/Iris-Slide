@@ -117,23 +117,39 @@ inline bool _fetch_tiles (const Slide& slide, const py::function& network_fn)
     raise_if_failed(detail::remote_of(slide, remote));
     return remote && hand_next(remote, network_fn);
 }
+/// The remote tiles a library callback hands over, kept as (layer, tile) tuples for a Python callable. The
+/// callback cannot throw, so a failed allocation is kept as `lost` and raised once the library's call returns.
+struct TilePairs
+{
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> pairs;
+    bool lost = false;
+    /// The library's callback: it stores the tiles it is given.
+    auto keeper () noexcept
+    {
+        return [this](std::span<const RemoteTile> tiles) noexcept {
+            try {
+                pairs.assign(tiles.size(), {});
+                std::ranges::transform(tiles, pairs.begin(), [](const RemoteTile& tile) { return std::pair {tile.layer, tile.tile}; });
+            } catch (const std::bad_alloc&) {
+                lost = true;   // raised by hand_to, since the callback cannot throw
+            }
+        };
+    }
+    /// Raises MemoryError for tiles that could not be kept, then calls @p callable with them, once, if there are any.
+    void hand_to (const py::function& callable) const
+    {
+        if (lost) throw std::bad_alloc();
+        if (!pairs.empty()) callable(pairs);
+    }
+};
 // RTM Phantom_09
 /// drain_on_received_callbacks with a Python callable taking a list of (layer, tile) tuples, called on
 /// this thread once with every tile that arrived since the last drain, and not at all when none has.
 inline void _drain_on_received_callbacks (const Slide& slide, const py::function& on_tiles_received)
 {
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> arrived;
-    bool lost = false;
-    raise_if_failed(drain_on_received_callbacks(slide, [&arrived, &lost](std::span<const RemoteTile> tiles) noexcept {
-        try {
-            arrived.assign(tiles.size(), {});
-            std::ranges::transform(tiles, arrived.begin(), [](const RemoteTile& tile) { return std::pair {tile.layer, tile.tile}; });
-        } catch (const std::bad_alloc&) {
-            lost = true;   // raised below as MemoryError, since the callback cannot throw
-        }
-    }));
-    if (lost) throw std::bad_alloc();
-    if (!arrived.empty()) on_tiles_received(arrived);
+    TilePairs arrived;
+    raise_if_failed(drain_on_received_callbacks(slide, arrived.keeper()));
+    arrived.hand_to(on_tiles_received);
 }
 // RTM Phantom_10
 /// want_tiles with the caller's wanted tiles as (layer, tile) tuples and a Python callable taking a list of
@@ -144,18 +160,9 @@ inline void _want_tiles (const Slide& slide, const std::vector<std::pair<std::ui
 {
     std::vector<RemoteTile> tiles(wanted.size());
     std::ranges::transform(wanted, tiles.begin(), [](const auto& tile) { return RemoteTile {.layer = tile.first, .tile = tile.second}; });
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> released;
-    bool lost = false;
-    raise_if_failed(want_tiles(slide, tiles, [&released, &lost](std::span<const RemoteTile> let_go) noexcept {
-        try {
-            released.assign(let_go.size(), {});
-            std::ranges::transform(let_go, released.begin(), [](const RemoteTile& tile) { return std::pair {tile.layer, tile.tile}; });
-        } catch (const std::bad_alloc&) {
-            lost = true;   // raised below as MemoryError, since the callback cannot throw
-        }
-    }));
-    if (lost) throw std::bad_alloc();
-    if (!released.empty()) on_released(released);
+    TilePairs released;
+    raise_if_failed(want_tiles(slide, tiles, released.keeper()));
+    released.hand_to(on_released);
 }
 // RTM Phantom_06
 /// The caches open_remote_slide opened through Iris.remote, with no network function of the caller's:

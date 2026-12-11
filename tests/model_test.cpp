@@ -80,7 +80,7 @@ struct Tiles {
 };
 
 /// A short recipe for the tests: the research's rates and betas, fewer and smaller steps.
-N::Recipe short_recipe() { return {.steps = 200, .batch = 512, .seed = 7}; }
+N::Recipe short_recipe() { return {.steps = 200, .tiles = 1, .seed = 7}; }
 
 std::uint64_t hash_of(const N::Weights& w)
 {
@@ -214,14 +214,15 @@ TEST_CASE("The model the encoder trains corrects held-out tiles toward their sou
 
 TEST_CASE("The trained weights are the same bits for any thread count, and on every platform", "[Encode_19]")
 {
-    // Pinned from the first macOS arm64 run (Apple clang 21, 2026-12-02); every other cell has to
-    // reproduce it, which only fixed-order arithmetic without fused multiply-add does.
+    // Pinned from the first macOS arm64 run (Apple clang 21, 2026-12-02; again 2026-12-11, when a step became every
+    // cell of whole tiles, TileBatched_45.17); every other cell has to reproduce it, which only fixed-order arithmetic
+    // without fused multiply-add does.
     const Tiles tiles(2, 0);
-    const N::TrainResult one = N::train({.train = tiles.train, .recipe = {.steps = 40, .batch = 256, .seed = 11}, .threads = 1});
-    const N::TrainResult many = N::train({.train = tiles.train, .recipe = {.steps = 40, .batch = 256, .seed = 11}, .threads = 7});
+    const N::TrainResult one = N::train({.train = tiles.train, .recipe = {.steps = 40, .tiles = 1, .seed = 11}, .threads = 1});
+    const N::TrainResult many = N::train({.train = tiles.train, .recipe = {.steps = 40, .tiles = 1, .seed = 11}, .threads = 7});
     CHECK(std::memcmp(&one.weights, &many.weights, sizeof(N::Weights)) == 0);
     INFO("FNV-1a of the weights: 0x" << std::hex << hash_of(one.weights));
-    CHECK(hash_of(one.weights) == 0xF83955F06215E4F5ULL);
+    CHECK(hash_of(one.weights) == 0x38B009366A448505ULL);
 }
 
 namespace {
@@ -244,7 +245,7 @@ std::vector<float> in_value_order(const std::vector<double>& outputs, std::uint3
 TEST_CASE("The trained model is quantized as it ships: each weight column on the int8 levels of an fp16 scale, each bias fp16", "[Encode_20]")
 {
     const Tiles tiles(2, 0);
-    const N::TrainResult result = N::train({.train = tiles.train, .recipe = {.steps = 40, .batch = 256}, .threads = 4});
+    const N::TrainResult result = N::train({.train = tiles.train, .recipe = {.steps = 40, .tiles = 1}, .threads = 4});
     const auto check_columns = [](std::span<const float> w, std::uint32_t rows, std::uint32_t cols) {
         for (std::uint32_t col = 0; col < cols; ++col) {
             float largest = 0.0F;
@@ -330,7 +331,7 @@ TEST_CASE("fp16 rounding is to nearest, ties to even, and the same on every plat
 TEST_CASE("The model is written as ONNX: IR 10, opset 21, Conv, Relu, Conv, fp16 tiles in and corrections out", "[Encode_20]")
 {
     const Tiles tiles(2, 0);
-    const N::TrainResult result = N::train({.train = tiles.train, .recipe = {.steps = 20, .batch = 256}, .threads = 2});
+    const N::TrainResult result = N::train({.train = tiles.train, .recipe = {.steps = 20, .tiles = 1}, .threads = 2});
     const std::vector<std::uint8_t> model = N::onnx_model(N::fold(result.weights));
     REQUIRE(model.size() > 2);
     CHECK(model[0] == 0x08);   // field 1, ir_version

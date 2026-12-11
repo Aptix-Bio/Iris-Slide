@@ -40,7 +40,7 @@ EncoderHandle create (const std::string& source, const std::string& destination,
                       std::uint64_t layer_step, const std::map<std::string, std::string>& i2s_attributes,
                       std::uint64_t i2s_version, const std::string& encoding, std::uint64_t effort,
                       const std::string& model, std::uint64_t codebook_entries, double codebook_lambda, std::uint64_t samples,
-                      bool validate, const std::string& precision)
+                      bool validate, const std::string& precision, bool ssim)
 {
     // Python's int is unbounded: each is range-checked before it narrows (raised as ValueError),
     // so a large number is refused instead of wrapped.
@@ -71,6 +71,7 @@ EncoderHandle create (const std::string& source, const std::string& destination,
     cipher.codebook_lambda  = static_cast<float>(codebook_lambda);
     cipher.samples          = IrisSlide::narrowed<std::uint32_t>(samples, "samples");
     cipher.validate         = validate;
+    cipher.log_ssim         = ssim;   // RTM Encode_25 (ScoreOnce_45.5)
     // RTM Identity_07: Python's str arrives as UTF-8; the encoder checks the pairs and the version.
     if (!i2s_attributes.empty()) {
         desc.attributes.type    = IrisSlide::METADATA_I2S;
@@ -126,7 +127,10 @@ PYBIND11_MODULE(encoder, m)
           // embedded; refused by the core in a build configured without IRIS_SLIDE_ONNX_RUNTIME.
           py::arg("validate") = CIPHER_DEFAULTS.validate,
           // RTM Encode_20: appended likewise. The reference model's precision, 'fp16' or 'uint8' (D41).
-          py::arg("precision") = std::string());
+          py::arg("precision") = std::string(),
+          // RTM Encode_25 (ScoreOnce_45.5): appended likewise. Score the finest layer's SSIM through ONNX Runtime and
+          // write it in the log; refused by the core in a build configured without IRIS_SLIDE_ONNX_RUNTIME.
+          py::arg("ssim") = CIPHER_DEFAULTS.log_ssim);
     m.def("dispatch_encoder", [](const EncoderHandle& e) { raise_if_failed(IrisSlide::dispatch_encoder(e.encoder)); },
           "Starts the encode and returns; raises when the encoder was already dispatched", py::arg("encoder"));
     m.def("encoder_progress", [](const EncoderHandle& e) {

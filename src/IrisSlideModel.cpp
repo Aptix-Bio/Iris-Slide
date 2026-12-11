@@ -13,6 +13,7 @@
  */
 #include "IrisSlideModel.hpp"
 #include "IrisSlideFidelity.hpp"
+#include "IrisSlideOnnxGraph.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -63,33 +64,22 @@ double cos_pi (double t) noexcept
 
 // MARK: - The model's arithmetic
 
-/// Each 8-bit value / EIGHT_BIT, the one division features_of takes of a byte, made once: the table's
-/// entries are the quotients themselves, so the inputs are the same bits (InferenceBatched_45.2).
-/// The values an 8-bit channel takes.
-constexpr std::size_t BYTE_VALUES = std::size_t {std::numeric_limits<std::uint8_t>::max()} + 1;
-
-const std::array<float, BYTE_VALUES>& unit_values () noexcept
+/// The 203 inputs of cell @p cell of a tile, from its [48, cells, cells] tensor @p tensor (to_tensor): the 8 x 8
+/// patch from 2 pixels before the cell, zero beyond the tile, less the cell's mean and scaled, then the cell's mean
+/// and its position. Read from the tensor the model runs on, so training and inference take one layout
+/// (TileBatched_45.17); each value is the byte / 255, as it was read from the tile's bytes before.
+void features_of (std::span<const float> tensor, std::uint32_t cells, std::uint32_t cell, float* out) noexcept
 {
-    static const std::array<float, BYTE_VALUES> values = [] {
-        std::array<float, BYTE_VALUES> quotients {};
-        for (std::uint32_t value = 0; value < quotients.size(); ++value) quotients[value] = static_cast<float>(value) / EIGHT_BIT;
-        return quotients;
-    }();
-    return values;
-}
-
-/// The 203 inputs of cell @p cell of @p decoded, of edge @p length, into @p out.
-void features_of (std::span<const std::uint8_t> decoded, std::uint32_t length, std::uint32_t cell, float* out) noexcept
-{
-    const std::array<float, BYTE_VALUES>& unit = unit_values();
-    const std::uint32_t across = cells_across(length);
-    const std::uint32_t row = cell / across, column = cell % across;
+    const std::uint32_t length = cells * CELL_SIDE, row = cell / cells, column = cell % cells;
+    const auto value = [&tensor, cells](std::size_t y, std::size_t x, std::uint32_t ch) {
+        const std::size_t channel = ((y % CELL_SIDE) * CELL_SIDE + x % CELL_SIDE) * CHANNELS + ch;
+        return tensor[(channel * cells + y / CELL_SIDE) * cells + x / CELL_SIDE];
+    };
     std::array<float, CHANNELS> mean {};
     for (std::uint32_t ch = 0; ch < CHANNELS; ++ch) {
         float sum = 0.0F;
         for (std::uint32_t r = 0; r < CELL_SIDE; ++r)
-            for (std::uint32_t c = 0; c < CELL_SIDE; ++c)
-                sum += unit[decoded[(std::size_t{row * CELL_SIDE + r} * length + column * CELL_SIDE + c) * CHANNELS + ch]];
+            for (std::uint32_t c = 0; c < CELL_SIDE; ++c) sum += value(std::size_t{row} * CELL_SIDE + r, std::size_t{column} * CELL_SIDE + c, ch);
         mean[ch] = sum / static_cast<float>(CELL_PIXELS);
     }
     for (std::uint32_t R = 0; R < PATCH_SIDE; ++R) {
@@ -98,15 +88,27 @@ void features_of (std::span<const std::uint8_t> decoded, std::uint32_t length, s
             const std::int64_t x = std::int64_t{column} * CELL_SIDE - PATCH_MARGIN + C;
             const bool inside = y >= 0 && y < length && x >= 0 && x < length;
             for (std::uint32_t ch = 0; ch < CHANNELS; ++ch) {
-                const float value = inside ? unit[decoded[(static_cast<std::size_t>(y) * length + static_cast<std::size_t>(x)) * CHANNELS + ch]] : 0.0F;
-                out[(R * PATCH_SIDE + C) * CHANNELS + ch] = (value - mean[ch]) * CELL_FEATURE_SCALE;
+                const float v = inside ? value(static_cast<std::size_t>(y), static_cast<std::size_t>(x), ch) : 0.0F;
+                out[(R * PATCH_SIDE + C) * CHANNELS + ch] = (v - mean[ch]) * CELL_FEATURE_SCALE;
             }
         }
     }
     for (std::uint32_t ch = 0; ch < CHANNELS; ++ch) out[PATCH_INPUTS + ch] = mean[ch];
     for (std::uint32_t at = 0; at < POSITION_INPUTS; ++at) out[PATCH_INPUTS + CHANNELS + at] = 0.0F;
 }
-
+/// Cell @p cell's 48 values of a tile's tensor @p tensor, in the model's output order: channel k of the cell.
+void cell_values (std::span<const float> tensor, std::uint32_t cells, std::uint32_t cell, float* out) noexcept
+{
+    const std::size_t plane = std::size_t{cells} * cells;
+    for (std::uint32_t k = 0; k < OUTPUTS; ++k) out[k] = tensor[k * plane + cell];
+}
+/// @p tile as its tensor, a new vector of tile_bytes(length) floats.
+std::vector<float> tensor_of (std::span<const std::uint8_t> tile, std::uint32_t length)
+{
+    std::vector<float> tensor(tile_bytes(length));
+    to_tensor(tile, length, tensor);
+    return tensor;
+}
 /// The hidden units (after ReLU) and the outputs of @p input.
 void forward (const Weights& w, const float* input, float* hidden, float* output) noexcept
 {
@@ -143,17 +145,6 @@ void check_length (std::uint32_t length)
 
 } // namespace
 
-void cell_values (std::span<const std::uint8_t> tile, std::uint32_t length, std::uint32_t cell, float* out) noexcept
-{
-    const std::uint32_t across = cells_across(length);
-    const std::uint32_t row = cell / across, column = cell % across;
-    for (std::uint32_t r = 0; r < CELL_SIDE; ++r)
-        for (std::uint32_t c = 0; c < CELL_SIDE; ++c)
-            for (std::uint32_t ch = 0; ch < CHANNELS; ++ch)
-                out[(r * CELL_SIDE + c) * CHANNELS + ch] =
-                    static_cast<float>(tile[(std::size_t{row * CELL_SIDE + r} * length + column * CELL_SIDE + c) * CHANNELS + ch]) / EIGHT_BIT;
-}
-
 void check_train (const TrainDesc& desc)
 {
     if (desc.train.empty()) throw std::invalid_argument("the model has no tiles to train on");
@@ -167,7 +158,7 @@ void check_train (const TrainDesc& desc)
     for (const auto& tile : desc.train) check_tile(tile, "training");
     for (const auto& tile : desc.held_out) check_tile(tile, "held-out");
     const Recipe& r = desc.recipe;
-    if (r.batch == 0) throw std::invalid_argument("a batch of 0 cells");
+    if (r.tiles == 0) throw std::invalid_argument("a batch of 0 tiles");
     const auto positive = [](float v) { return std::isfinite(v) && v > 0.0F; };
     if (!positive(r.rate) || !std::isfinite(r.floor) || r.floor < 0.0F || !positive(r.beta1) || r.beta1 >= 1.0F || !positive(r.beta2) ||
         r.beta2 >= 1.0F || !positive(r.epsilon))
@@ -184,17 +175,17 @@ Weights initial_weights (std::uint64_t seed) noexcept
     return w;
 }
 
-std::uint64_t sample_of (const TrainDesc& desc, std::uint32_t step, std::uint32_t sample) noexcept
+std::size_t tile_of (const TrainDesc& desc, std::uint32_t step, std::uint32_t slot) noexcept
 {
-    const std::uint64_t cells = std::uint64_t{desc.train.size()} * cells_of(desc.tile_length);
-    return random_of(desc.recipe.seed, 1, std::uint64_t{step} * desc.recipe.batch + sample) % cells;
+    return static_cast<std::size_t>(random_of(desc.recipe.seed, 1, std::uint64_t{step} * desc.recipe.tiles + slot) % desc.train.size());
 }
 
 float loss_scale (const TrainDesc& desc) noexcept
 {
     // dL/dy for a correction y: the loss is the batch's mean over its cells of 255^2 times the mean
     // of the 48 squared differences, and y reaches the output divided by CELL_FEATURE_SCALE.
-    return 2.0F * EIGHT_BIT * EIGHT_BIT / (static_cast<float>(OUTPUTS) * static_cast<float>(desc.recipe.batch) * CELL_FEATURE_SCALE);
+    const auto cells = static_cast<float>(std::uint64_t{desc.recipe.tiles} * cells_of(desc.tile_length));
+    return 2.0F * EIGHT_BIT * EIGHT_BIT / (static_cast<float>(OUTPUTS) * cells * CELL_FEATURE_SCALE);
 }
 
 AdamStep adam_step (const Recipe& recipe, std::uint32_t step, AdamPowers& powers) noexcept
@@ -208,10 +199,19 @@ AdamStep adam_step (const Recipe& recipe, std::uint32_t step, AdamPowers& powers
 }
 
 namespace {
-/// One chunk's gradient: the samples [first, last) of step @p step's batch, summed in order.
-void chunk_gradient (const TrainDesc& desc, const Weights& w, std::uint32_t step, std::uint32_t first, std::uint32_t last, Weights& gradient) noexcept
+/// The training tiles as tensors, decoded and source, each tile's tile_bytes(length) floats one after another: made
+/// once, so a step's batch of N tiles is N tensors already made, [N, 48, cells, cells].
+struct TrainingTensors {
+    std::vector<float> decoded, source;
+};
+
+/// One chunk's gradient: the cells [first, last) of step @p step's batch, every cell of its tiles in tile and cell
+/// order, summed in order.
+void chunk_gradient (const TrainDesc& desc, const TrainingTensors& tensors, const Weights& w, std::uint32_t step, std::uint32_t first,
+                     std::uint32_t last, Weights& gradient) noexcept
 {
-    const std::uint32_t length = desc.tile_length, tile_cells = cells_of(length);
+    const std::uint32_t length = desc.tile_length, tile_cells = cells_of(length), cells = cells_across(length);
+    const std::size_t bytes = tile_bytes(length);
     const float scale = loss_scale(desc);
     std::array<float, INPUTS> input {};
     std::array<float, HIDDEN> hidden {};
@@ -219,12 +219,12 @@ void chunk_gradient (const TrainDesc& desc, const Weights& w, std::uint32_t step
     std::array<float, HIDDEN> d_hidden {};
     gradient = Weights {};
     for (std::uint32_t sample = first; sample < last; ++sample) {
-        const std::uint64_t pick = sample_of(desc, step, sample);
-        const TrainingTile& tile = desc.train[static_cast<std::size_t>(pick / tile_cells)];
-        const auto cell = static_cast<std::uint32_t>(pick % tile_cells);
-        features_of(tile.decoded, length, cell, input.data());
-        cell_values(tile.decoded, length, cell, decoded.data());
-        cell_values(tile.source, length, cell, source.data());
+        const std::size_t tile = tile_of(desc, step, sample / tile_cells);
+        const std::uint32_t cell = sample % tile_cells;
+        const auto decoded_tensor = std::span<const float>(tensors.decoded).subspan(tile * bytes, bytes);
+        features_of(decoded_tensor, cells, cell, input.data());
+        cell_values(decoded_tensor, cells, cell, decoded.data());
+        cell_values(std::span<const float>(tensors.source).subspan(tile * bytes, bytes), cells, cell, source.data());
         forward(w, input.data(), hidden.data(), output.data());
         for (std::uint32_t k = 0; k < OUTPUTS; ++k) d_output[k] = scale * (decoded[k] + output[k] / CELL_FEATURE_SCALE - source[k]);
         for (std::uint32_t k = 0; k < OUTPUTS; ++k) gradient.second_bias[k] += d_output[k];
@@ -261,162 +261,44 @@ Fidelity::Score error_of (std::span<const float> corrected, std::span<const std:
     return score;
 }
 
-// MARK: - ONNX's protobuf (https://protobuf.dev/programming-guides/encoding/; field numbers from
-// onnx.proto, onnx 1.23), each field written by hand from the schema.
+// The model's graphs, written as ONNX's own ModelProto (IrisSlideOnnxGraph.hpp, OnnxThroughOnnx_45.20).
 
-/// Protobuf's wire types and its varint's groups of seven bits, each byte but the last flagged.
-constexpr std::uint32_t WIRE_VARINT      = 0;
-constexpr std::uint32_t WIRE_LENGTH      = 2;
-constexpr std::uint32_t WIRE_TYPE_BITS   = 3;
-constexpr std::uint32_t VARINT_BITS      = 7;
-constexpr std::uint64_t VARINT_PAYLOAD   = 0x7FU;
-constexpr std::uint64_t VARINT_CONTINUES = 0x80U;
-
-/// Each onnx.proto field this writer sets, by its message, named once.
-namespace onnx_field {
-namespace model     { constexpr std::uint32_t IR_VERSION = 1, PRODUCER_NAME = 2, GRAPH = 7, OPSET_IMPORT = 8; }
-namespace opset     { constexpr std::uint32_t OPSET_DOMAIN = 1, OPSET_VERSION = 2; }
-namespace graph     { constexpr std::uint32_t NODE = 1, NAME = 2, INITIALIZER = 5, INPUT = 11, OUTPUT = 12; }
-namespace node      { constexpr std::uint32_t INPUT = 1, OUTPUT = 2, OP_TYPE = 4, ATTRIBUTE = 5; }
-namespace attribute { constexpr std::uint32_t NAME = 1, INTS = 8, TYPE = 20; }
-namespace tensor    { constexpr std::uint32_t DIMS = 1, DATA_TYPE = 2, NAME = 8, RAW_DATA = 9; }
-namespace value     { constexpr std::uint32_t NAME = 1, TYPE = 2; }                  // ValueInfoProto
-namespace type      { constexpr std::uint32_t TENSOR_TYPE = 1; }                     // TypeProto
-namespace tensor_type { constexpr std::uint32_t ELEM_TYPE = 1, SHAPE = 2; }          // TypeProto.Tensor
-namespace shape     { constexpr std::uint32_t DIM = 1; }                             // TensorShapeProto
-namespace dimension { constexpr std::uint32_t DIM_VALUE = 1, DIM_PARAM = 2; }        // TensorShapeProto.Dimension
-} // namespace onnx_field
-
-class Proto {
-public:
-    Proto& varint (std::uint32_t field, std::uint64_t value) { key(field, WIRE_VARINT); put(value); return *this; }
-    Proto& bytes (std::uint32_t field, std::span<const std::uint8_t> value)
-    {
-        key(field, WIRE_LENGTH);
-        put(value.size());
-        _bytes.insert(_bytes.end(), value.begin(), value.end());
-        return *this;
-    }
-    Proto& text (std::uint32_t field, std::string_view value)
-    {
-        return bytes(field, std::span(reinterpret_cast<const std::uint8_t*>(value.data()), value.size()));
-    }
-    Proto& message (std::uint32_t field, const Proto& value) { return bytes(field, value._bytes); }
-    [[nodiscard]] const std::vector<std::uint8_t>& data () const noexcept { return _bytes; }
-
-private:
-    void key (std::uint32_t field, std::uint32_t wire) { put((std::uint64_t{field} << WIRE_TYPE_BITS) | wire); }
-    void put (std::uint64_t value)
-    {
-        while (value >= VARINT_CONTINUES) {
-            _bytes.push_back(static_cast<std::uint8_t>((value & VARINT_PAYLOAD) | VARINT_CONTINUES));
-            value >>= VARINT_BITS;
-        }
-        _bytes.push_back(static_cast<std::uint8_t>(value));
-    }
-    std::vector<std::uint8_t> _bytes;
-};
-
-constexpr std::uint64_t ONNX_FLOAT   = 1;    // TensorProto.DataType FLOAT, and the integer profile's
-constexpr std::uint64_t ONNX_UINT8   = 2;    // UINT8 and INT32 (D41)
-constexpr std::uint64_t ONNX_INT32   = 6;
-constexpr std::uint64_t ONNX_FLOAT16 = 10;   // TensorProto.DataType FLOAT16
-constexpr std::uint64_t ONNX_INTS    = 7;    // AttributeProto.INTS
-constexpr std::uint64_t ONNX_IR      = 10;
-constexpr std::uint64_t ONNX_OPSET   = 21;
-
-Proto value_info (std::string_view name)
+/// The contract's tensor, binary16 [N, 48, H, W]: the batch and the tile's edge in cells named, so one model serves any
+/// batch and any tile length; the channels fixed.
+void contract_tensor (onnx::ValueInfoProto& value, std::string_view name)
 {
-    Proto dims;
-    // The batch and the tile's edge in cells are named (dim_param), so one model serves any batch and
-    // any tile length; the channels are fixed (dim_value).
-    for (const std::string_view named : {"N", "", "H", "W"}) {
-        Proto dim;
-        if (named.empty()) dim.varint(onnx_field::dimension::DIM_VALUE, OUTPUTS);
-        else dim.text(onnx_field::dimension::DIM_PARAM, named);
-        dims.message(onnx_field::shape::DIM, dim);
-    }
-    Proto tensor;
-    tensor.varint(onnx_field::tensor_type::ELEM_TYPE, ONNX_FLOAT16).message(onnx_field::tensor_type::SHAPE, dims);
-    Proto type;
-    type.message(onnx_field::type::TENSOR_TYPE, tensor);
-    Proto info;
-    info.text(onnx_field::value::NAME, name).message(onnx_field::value::TYPE, type);
-    return info;
+    OnnxGraph::tensor(value, name, onnx::TensorProto::FLOAT16, {{.name = "N"}, {.size = OUTPUTS}, {.name = "H"}, {.name = "W"}});
 }
 
-Proto initializer (std::string_view name, std::span<const std::int64_t> dims, std::span<const float> values)
+/// @p values as binary16, little-endian, as IFE stores it, for a binary16 initializer.
+std::vector<std::uint8_t> halves_of (std::span<const float> values)
 {
-    Proto tensor;
-    for (const std::int64_t dim : dims) tensor.varint(onnx_field::tensor::DIMS, static_cast<std::uint64_t>(dim));
-    tensor.varint(onnx_field::tensor::DATA_TYPE, ONNX_FLOAT16).text(onnx_field::tensor::NAME, name);
-    // raw_data is little-endian binary16, as IFE stores it
     std::vector<std::uint8_t> halves(values.size() * sizeof(std::uint16_t));
     for (std::size_t at = 0; at < values.size(); ++at) Iris::File::store_f16(&halves[at * sizeof(std::uint16_t)], values[at]);
-    tensor.bytes(onnx_field::tensor::RAW_DATA, halves);
-    return tensor;
+    return halves;
 }
 
-/// An initializer of ONNX type @p type holding @p bytes as stored, little-endian.
-Proto raw_initializer (std::string_view name, std::span<const std::int64_t> dims, std::uint64_t type, std::span<const std::uint8_t> bytes)
+/// A Conv node from @p input through @p weight and @p bias to @p output, a square kernel and padding.
+void conv (onnx::GraphProto& graph, std::string_view input, std::string_view weight, std::string_view bias, std::string_view output,
+           std::int64_t kernel, std::int64_t pad)
 {
-    Proto tensor;
-    for (const std::int64_t dim : dims) tensor.varint(onnx_field::tensor::DIMS, static_cast<std::uint64_t>(dim));
-    tensor.varint(onnx_field::tensor::DATA_TYPE, type).text(onnx_field::tensor::NAME, name);
-    tensor.bytes(onnx_field::tensor::RAW_DATA, bytes);
-    return tensor;
+    onnx::NodeProto& node = OnnxGraph::node(graph, "Conv", {input, weight, bias}, {output});
+    OnnxGraph::attribute(node, "kernel_shape", {kernel, kernel});
+    OnnxGraph::attribute(node, "pads", {pad, pad, pad, pad});
 }
 
-/// @p values as 32-bit little-endian words: int32 as they are, float32 by their bits.
-template <typename Value>
-    requires (sizeof(Value) == sizeof(std::uint32_t))
-std::vector<std::uint8_t> words_of (std::span<const Value> values)
+/// A QLinearConv node reading @p input, its scale and zero point named `<input>.scale` and `<input>.zero`, through
+/// @p layer's weights and bias to @p output, in ONNX's input order: x, x_scale, x_zero_point, w, w_scale,
+/// w_zero_point, y_scale, y_zero_point, B.
+void qlinear_conv (onnx::GraphProto& graph, const std::string& input, const std::string& layer, const std::string& output, std::int64_t kernel,
+                   std::int64_t pad)
 {
-    constexpr std::uint32_t BYTE_BITS = 8;
-    std::vector<std::uint8_t> bytes;
-    for (const Value value : values) {
-        const auto word = std::bit_cast<std::uint32_t>(value);
-        for (std::uint32_t b = 0; b < sizeof(word); ++b) bytes.push_back(static_cast<std::uint8_t>(word >> (BYTE_BITS * b)));
-    }
-    return bytes;
-}
-
-Proto ints_attribute (std::string_view name, std::span<const std::int64_t> values)
-{
-    Proto attribute;
-    attribute.text(onnx_field::attribute::NAME, name);
-    for (const std::int64_t value : values) attribute.varint(onnx_field::attribute::INTS, static_cast<std::uint64_t>(value));
-    attribute.varint(onnx_field::attribute::TYPE, ONNX_INTS);
-    return attribute;
-}
-
-Proto conv (std::string_view input, std::string_view weight, std::string_view bias, std::string_view output, std::int64_t kernel, std::int64_t pad)
-{
-    Proto node;
-    node.text(onnx_field::node::INPUT, input).text(onnx_field::node::INPUT, weight).text(onnx_field::node::INPUT, bias);
-    node.text(onnx_field::node::OUTPUT, output).text(onnx_field::node::OP_TYPE, "Conv");
-    const std::array<std::int64_t, 2> kernels {kernel, kernel};
-    const std::array<std::int64_t, 4> pads {pad, pad, pad, pad};
-    node.message(onnx_field::node::ATTRIBUTE, ints_attribute("kernel_shape", kernels));
-    node.message(onnx_field::node::ATTRIBUTE, ints_attribute("pads", pads));
-    return node;
-}
-
-/// A QLinearConv node reading @p input, its scale and zero point named `<input>.scale` and
-/// `<input>.zero`, through @p layer's weights and bias to @p output, in ONNX's input order: x,
-/// x_scale, x_zero_point, w, w_scale, w_zero_point, y_scale, y_zero_point, B.
-Proto qlinear_conv (const std::string& input, const std::string& layer, const std::string& output, std::int64_t kernel, std::int64_t pad)
-{
-    Proto node;
-    for (const std::string& name : {input, input + ".scale", input + ".zero", layer + ".weight", layer + ".weight.scale",
-                                    layer + ".weight.zero", output + ".scale", output + ".zero", layer + ".bias"})
-        node.text(onnx_field::node::INPUT, name);
-    node.text(onnx_field::node::OUTPUT, output).text(onnx_field::node::OP_TYPE, "QLinearConv");
-    const std::array<std::int64_t, 2> kernels {kernel, kernel};
-    const std::array<std::int64_t, 4> pads {pad, pad, pad, pad};
-    node.message(onnx_field::node::ATTRIBUTE, ints_attribute("kernel_shape", kernels));
-    node.message(onnx_field::node::ATTRIBUTE, ints_attribute("pads", pads));
-    return node;
+    onnx::NodeProto& node = OnnxGraph::node(graph, "QLinearConv",
+                                            {input, input + ".scale", input + ".zero", layer + ".weight", layer + ".weight.scale",
+                                             layer + ".weight.zero", output + ".scale", output + ".zero", layer + ".bias"},
+                                            {output});
+    OnnxGraph::attribute(node, "kernel_shape", {kernel, kernel});
+    OnnxGraph::attribute(node, "pads", {pad, pad, pad, pad});
 }
 
 // MARK: - Integer inference's arithmetic (D41)
@@ -537,7 +419,8 @@ void cell_features (std::span<const std::uint8_t> decoded, std::uint32_t tile_le
         throw std::invalid_argument("a tile of " + std::to_string(decoded.size()) + " bytes into " + std::to_string(features.size()) +
                                     " inputs; a tile of " + std::to_string(tile_length) + " pixels is " + std::to_string(tile_bytes(tile_length)) +
                                     " bytes and " + std::to_string(std::size_t{cells} * INPUTS) + " inputs");
-    for (std::uint32_t cell = 0; cell < cells; ++cell) features_of(decoded, tile_length, cell, &features[std::size_t{cell} * INPUTS]);
+    const std::vector<float> tensor = tensor_of(decoded, tile_length);
+    for (std::uint32_t cell = 0; cell < cells; ++cell) features_of(tensor, cells_across(tile_length), cell, &features[std::size_t{cell} * INPUTS]);
 }
 
 void quantize (Weights& weights) noexcept
@@ -571,6 +454,15 @@ TrainResult train (const TrainDesc& desc)
     const Recipe& recipe = desc.recipe;
     Weights w = initial_weights(recipe.seed);
 
+    // RTM Encode_19 (TileBatched_45.17): every training tile as its tensor, once; a step's batch is every cell of
+    // recipe.tiles of them, [tiles, 48, cells, cells].
+    const std::size_t bytes = tile_bytes(desc.tile_length);
+    TrainingTensors tensors {.decoded = std::vector<float>(desc.train.size() * bytes), .source = std::vector<float>(desc.train.size() * bytes)};
+    for (std::size_t tile = 0; tile < desc.train.size(); ++tile) {
+        to_tensor(desc.train[tile].decoded, desc.tile_length, std::span(tensors.decoded).subspan(tile * bytes, bytes));
+        to_tensor(desc.train[tile].source, desc.tile_length, std::span(tensors.source).subspan(tile * bytes, bytes));
+    }
+    const std::uint64_t batch = std::uint64_t{recipe.tiles} * cells_of(desc.tile_length);
     Weights mean {}, variance {}, total {};
     std::vector<Weights> chunks(BATCH_CHUNKS);
     const Workers workers(std::clamp<std::uint32_t>(desc.threads, 1, BATCH_CHUNKS));
@@ -578,11 +470,11 @@ TrainResult train (const TrainDesc& desc)
     for (std::uint32_t step = 0; step < recipe.steps; ++step) {
         // The chunks' gradients, each by whichever worker claims it; the sums do not depend on which.
         std::atomic<std::uint32_t> next {0};
-        const auto work = [&next, &recipe, &desc, &w, &chunks, step]() noexcept {
+        const auto work = [&next, batch, &desc, &tensors, &w, &chunks, step]() noexcept {
             for (std::uint32_t chunk = next.fetch_add(1); chunk < BATCH_CHUNKS; chunk = next.fetch_add(1)) {
-                const auto first = static_cast<std::uint32_t>(std::uint64_t{recipe.batch} * chunk / BATCH_CHUNKS);
-                const auto last  = static_cast<std::uint32_t>(std::uint64_t{recipe.batch} * (chunk + 1) / BATCH_CHUNKS);
-                chunk_gradient(desc, w, step, first, last, chunks[chunk]);
+                const auto first = static_cast<std::uint32_t>(batch * chunk / BATCH_CHUNKS);
+                const auto last  = static_cast<std::uint32_t>(batch * (chunk + 1) / BATCH_CHUNKS);
+                chunk_gradient(desc, tensors, w, step, first, last, chunks[chunk]);
             }
         };
         workers.run(work);
@@ -639,12 +531,13 @@ void correct_tile (const Weights& weights, std::span<const std::uint8_t> decoded
         throw std::invalid_argument("a tile to correct of " + std::to_string(decoded.size()) + " bytes into " + std::to_string(corrected.size()) +
                                     " values; " + std::to_string(bytes) + " each for a tile of " + std::to_string(tile_length) + " pixels");
     const std::uint32_t across = cells_across(tile_length), cells = cells_of(tile_length);
+    const std::vector<float> tensor = tensor_of(decoded, tile_length);
     std::array<float, INPUTS> input {};
     std::array<float, HIDDEN> hidden {};
     std::array<float, OUTPUTS> output {}, values {};
     for (std::uint32_t cell = 0; cell < cells; ++cell) {
-        features_of(decoded, tile_length, cell, input.data());
-        cell_values(decoded, tile_length, cell, values.data());
+        features_of(tensor, across, cell, input.data());
+        cell_values(tensor, across, cell, values.data());
         forward(weights, input.data(), hidden.data(), output.data());
         const std::uint32_t row = cell / across, column = cell % across;
         for (std::uint32_t pixel = 0; pixel < CELL_PIXELS; ++pixel) {
@@ -716,30 +609,22 @@ std::vector<std::uint8_t> onnx_model (const ConvGraph& graph)
 {
     // The second convolution is pointwise: a 1 x 1 kernel, no padding.
     constexpr std::int64_t POINTWISE_SIDE = 1, POINTWISE_PAD = 0;
-    Proto body;
-    body.message(onnx_field::graph::NODE, conv("tiles", "first.weight", "first.bias", "hidden", CONV_SIDE, (CONV_SIDE - 1) / 2));
-    Proto relu;
-    relu.text(onnx_field::node::INPUT, "hidden").text(onnx_field::node::OUTPUT, "rectified").text(onnx_field::node::OP_TYPE, "Relu");
-    body.message(onnx_field::graph::NODE, relu);
-    body.message(onnx_field::graph::NODE,
-                 conv("rectified", "second.weight", "second.bias", "corrections", POINTWISE_SIDE, POINTWISE_PAD));
-    body.text(onnx_field::graph::NAME, "slide_network");
+    onnx::GraphProto body;
+    conv(body, "tiles", "first.weight", "first.bias", "hidden", CONV_SIDE, (CONV_SIDE - 1) / 2);
+    OnnxGraph::node(body, "Relu", {"hidden"}, {"rectified"});
+    conv(body, "rectified", "second.weight", "second.bias", "corrections", POINTWISE_SIDE, POINTWISE_PAD);
+    body.set_name("slide_network");
     const std::array<std::int64_t, 4> first_dims {HIDDEN, OUTPUTS, CONV_SIDE, CONV_SIDE};
     const std::array<std::int64_t, 1> first_bias_dims {HIDDEN};
     const std::array<std::int64_t, 4> second_dims {OUTPUTS, HIDDEN, POINTWISE_SIDE, POINTWISE_SIDE};
     const std::array<std::int64_t, 1> second_bias_dims {OUTPUTS};
-    body.message(onnx_field::graph::INITIALIZER, initializer("first.weight", first_dims, graph.first));
-    body.message(onnx_field::graph::INITIALIZER, initializer("first.bias", first_bias_dims, graph.first_bias));
-    body.message(onnx_field::graph::INITIALIZER, initializer("second.weight", second_dims, graph.second));
-    body.message(onnx_field::graph::INITIALIZER, initializer("second.bias", second_bias_dims, graph.second_bias));
-    body.message(onnx_field::graph::INPUT, value_info("tiles"));
-    body.message(onnx_field::graph::OUTPUT, value_info("corrections"));
-    Proto opset;
-    opset.text(onnx_field::opset::OPSET_DOMAIN, "").varint(onnx_field::opset::OPSET_VERSION, ONNX_OPSET);
-    Proto model;
-    model.varint(onnx_field::model::IR_VERSION, ONNX_IR).text(onnx_field::model::PRODUCER_NAME, "Iris-Slide");
-    model.message(onnx_field::model::GRAPH, body).message(onnx_field::model::OPSET_IMPORT, opset);
-    return model.data();
+    OnnxGraph::initializer(body, "first.weight", first_dims, onnx::TensorProto::FLOAT16, halves_of(graph.first));
+    OnnxGraph::initializer(body, "first.bias", first_bias_dims, onnx::TensorProto::FLOAT16, halves_of(graph.first_bias));
+    OnnxGraph::initializer(body, "second.weight", second_dims, onnx::TensorProto::FLOAT16, halves_of(graph.second));
+    OnnxGraph::initializer(body, "second.bias", second_bias_dims, onnx::TensorProto::FLOAT16, halves_of(graph.second_bias));
+    contract_tensor(*body.add_input(), "tiles");
+    contract_tensor(*body.add_output(), "corrections");
+    return OnnxGraph::serialized(std::move(body));
 }
 
 QuantizedGraph quantize (const ConvGraph& graph, std::span<const std::span<const std::uint8_t>> calibration, std::uint32_t tile_length)
@@ -768,19 +653,13 @@ QuantizedGraph quantize (const ConvGraph& graph, std::span<const std::span<const
 std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph)
 {
     constexpr std::int64_t POINTWISE_SIDE = 1, POINTWISE_PAD = 0;
-    Proto body;
+    onnx::GraphProto body;
     // The contract's binary16 tiles to their uint8 values at 1/255, which QLinearConv reads.
-    Proto quantize;
-    for (const std::string_view name : {"tiles", "tiles.scale", "tiles.zero"}) quantize.text(onnx_field::node::INPUT, name);
-    quantize.text(onnx_field::node::OUTPUT, "levels").text(onnx_field::node::OP_TYPE, "QuantizeLinear");
-    body.message(onnx_field::graph::NODE, quantize);
-    body.message(onnx_field::graph::NODE, qlinear_conv("levels", "first", "hidden", CONV_SIDE, (CONV_SIDE - 1) / 2));
-    body.message(onnx_field::graph::NODE, qlinear_conv("hidden", "second", "quantized", POINTWISE_SIDE, POINTWISE_PAD));
-    Proto dequantize;
-    for (const std::string_view name : {"quantized", "corrections.scale", "quantized.zero"}) dequantize.text(onnx_field::node::INPUT, name);
-    dequantize.text(onnx_field::node::OUTPUT, "corrections").text(onnx_field::node::OP_TYPE, "DequantizeLinear");
-    body.message(onnx_field::graph::NODE, dequantize);
-    body.text(onnx_field::graph::NAME, "slide_model_quantized");
+    OnnxGraph::node(body, "QuantizeLinear", {"tiles", "tiles.scale", "tiles.zero"}, {"levels"});
+    qlinear_conv(body, "levels", "first", "hidden", CONV_SIDE, (CONV_SIDE - 1) / 2);
+    qlinear_conv(body, "hidden", "second", "quantized", POINTWISE_SIDE, POINTWISE_PAD);
+    OnnxGraph::node(body, "DequantizeLinear", {"quantized", "corrections.scale", "quantized.zero"}, {"corrections"});
+    body.set_name("slide_model_quantized");
 
     // Each scale as float32: the input's 1/255, each layer's a power of two times it (D41).
     std::array<float, HIDDEN> first_scales {};
@@ -809,32 +688,29 @@ std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph)
     // uint8 input with a uint8 output alone, and the hidden layer is uint8; DequantizeLinear subtracts it back.
     const std::array<std::uint8_t, 1> output_zero {OUTPUT_ZERO_POINT};
     const std::array<float, 1> dequantization {dequantization_scale(graph)};
-    for (const Proto& tensor : {initializer("tiles.scale", scalar, input_scale),   // binary16, as QuantizeLinear takes the tiles' type
-                                raw_initializer("tiles.zero", scalar, ONNX_UINT8, one_zero),
-                                raw_initializer("levels.scale", scalar, ONNX_FLOAT, words_of<float>(input_scale)),
-                                raw_initializer("levels.zero", scalar, ONNX_UINT8, one_zero),
-                                raw_initializer("first.weight", first_dims, ONNX_UINT8, first_stored),
-                                raw_initializer("first.weight.scale", hidden_dims, ONNX_FLOAT, words_of<float>(first_scales)),
-                                raw_initializer("first.weight.zero", hidden_dims, ONNX_UINT8, std::span(weight_zero.data(), HIDDEN)),
-                                raw_initializer("hidden.scale", scalar, ONNX_FLOAT, words_of<float>(hidden_scale)),
-                                raw_initializer("hidden.zero", scalar, ONNX_UINT8, one_zero),
-                                raw_initializer("first.bias", hidden_dims, ONNX_INT32, words_of<std::int32_t>(graph.first_bias)),
-                                raw_initializer("second.weight", second_dims, ONNX_UINT8, second_stored),
-                                raw_initializer("second.weight.scale", output_dims, ONNX_FLOAT, words_of<float>(second_scales)),
-                                raw_initializer("second.weight.zero", output_dims, ONNX_UINT8, weight_zero),
-                                raw_initializer("quantized.scale", scalar, ONNX_FLOAT, words_of<float>(output_scale)),
-                                raw_initializer("quantized.zero", scalar, ONNX_UINT8, output_zero),
-                                initializer("corrections.scale", scalar, dequantization),   // binary16, so the output is binary16 as the contract's tensors are
-                                raw_initializer("second.bias", output_dims, ONNX_INT32, words_of<std::int32_t>(graph.second_bias))})
-        body.message(onnx_field::graph::INITIALIZER, tensor);
-    body.message(onnx_field::graph::INPUT, value_info("tiles"));
-    body.message(onnx_field::graph::OUTPUT, value_info("corrections"));
-    Proto opset;
-    opset.text(onnx_field::opset::OPSET_DOMAIN, "").varint(onnx_field::opset::OPSET_VERSION, ONNX_OPSET);
-    Proto model;
-    model.varint(onnx_field::model::IR_VERSION, ONNX_IR).text(onnx_field::model::PRODUCER_NAME, "Iris-Slide");
-    model.message(onnx_field::model::GRAPH, body).message(onnx_field::model::OPSET_IMPORT, opset);
-    return model.data();
+    const auto add = [&body](std::string_view name, std::span<const std::int64_t> dims, onnx::TensorProto::DataType type,
+                             std::span<const std::uint8_t> bytes) { OnnxGraph::initializer(body, name, dims, type, bytes); };
+    constexpr auto FLOAT = onnx::TensorProto::FLOAT, UINT8 = onnx::TensorProto::UINT8, INT32 = onnx::TensorProto::INT32;
+    add("tiles.scale", scalar, onnx::TensorProto::FLOAT16, halves_of(input_scale));   // binary16, as QuantizeLinear takes the tiles' type
+    add("tiles.zero", scalar, UINT8, one_zero);
+    add("levels.scale", scalar, FLOAT, OnnxGraph::little_endian<float>(input_scale));
+    add("levels.zero", scalar, UINT8, one_zero);
+    add("first.weight", first_dims, UINT8, first_stored);
+    add("first.weight.scale", hidden_dims, FLOAT, OnnxGraph::little_endian<float>(first_scales));
+    add("first.weight.zero", hidden_dims, UINT8, std::span(weight_zero.data(), HIDDEN));
+    add("hidden.scale", scalar, FLOAT, OnnxGraph::little_endian<float>(hidden_scale));
+    add("hidden.zero", scalar, UINT8, one_zero);
+    add("first.bias", hidden_dims, INT32, OnnxGraph::little_endian<std::int32_t>(graph.first_bias));
+    add("second.weight", second_dims, UINT8, second_stored);
+    add("second.weight.scale", output_dims, FLOAT, OnnxGraph::little_endian<float>(second_scales));
+    add("second.weight.zero", output_dims, UINT8, weight_zero);
+    add("quantized.scale", scalar, FLOAT, OnnxGraph::little_endian<float>(output_scale));
+    add("quantized.zero", scalar, UINT8, output_zero);
+    add("corrections.scale", scalar, onnx::TensorProto::FLOAT16, halves_of(dequantization));   // binary16, so the output is binary16 as the contract's tensors are
+    add("second.bias", output_dims, INT32, OnnxGraph::little_endian<std::int32_t>(graph.second_bias));
+    contract_tensor(*body.add_input(), "tiles");
+    contract_tensor(*body.add_output(), "corrections");
+    return OnnxGraph::serialized(std::move(body));
 }
 
 } // namespace IrisSlide::Model

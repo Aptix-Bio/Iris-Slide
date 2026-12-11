@@ -8,7 +8,7 @@ Each is the encoder's command line (the reference model trained on the CPU, the 
 platform, ARCHITECTURE D40), then IrisSlideClinical appending the patient as FHIR JSON. The patient
 and the slide's identifiers are test data and say so: TEST- values, and HL7's HTEST security label on
 every resource. The encoder writes its log beside each, whose final PSNR and SSIM against the source
-the set pins (`scores`). The standard library alone.
+the set pins (`scores`), SSIM asked for with `--ssim on`. The standard library alone.
 """
 
 import json
@@ -98,9 +98,12 @@ def bundle_bytes() -> bytes:
 
 
 def cipher_arguments(executable: Path, folder: Path, golden: CipherGolden, work: Path) -> list[str]:
-    """The encoder's command line that writes `golden` into `work` from the set's source in `folder`."""
+    """The encoder's command line that writes `golden` into `work` from the set's source in `folder`: the reference
+    model in fp16, as the hosted goldens were made before a single-plane slide's default became uint8
+    (OrtInference_45.14), and the log's SSIM, which the pins hold and the encoder scores only when asked
+    (ScoreOnce_45.5)."""
     arguments = [str(executable), "-s", str(folder / golden.source), "-o", str(work), "-e", str(golden.encoding),
-                 "--model", "reference"]
+                 "--model", "reference", "--precision", "fp16", "--ssim", "on"]
     for key, value in I2S_PAIRS:
         arguments += ["--i2s", f"{key}={value}"]
     return arguments + ["--i2s-version", I2S_VERSION]

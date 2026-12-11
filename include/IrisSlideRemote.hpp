@@ -256,9 +256,9 @@ template <OnTilesReceived OnReceived>
 [[nodiscard]] Iris::Result drain_on_received_callbacks (const Slide& slide, OnReceived&& on_tiles_received) noexcept;
 
 // RTM Phantom_10
-/// A caller's callback for the tiles let go: given them as one span, it throws nothing.
+/// A caller's callback for the tiles let go: the shape of OnTilesReceived, one definition, named for its event.
 template <class F>
-concept OnTilesReleased = std::is_nothrow_invocable_v<F&, std::span<const RemoteTile>>;
+concept OnTilesReleased = OnTilesReceived<F>;
 
 // RTM Phantom_10
 /// Says which tiles of @p slide the caller still wants, the tiles in its view, so a pan fetches what is on screen

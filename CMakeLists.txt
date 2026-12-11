@@ -172,6 +172,11 @@ if (IRIS_BUILD_ENCODER)
     find_package(AOM CONFIG REQUIRED)
     find_package(libyuv CONFIG REQUIRED)
     list(APPEND IrisSlideEncoderDependencies AOM::aom yuv)
+    # RTM Encode_19, Encode_25 (OnnxThroughOnnx_45.20): ONNX's library writes the slide's model and the log's SSIM graph as
+    # its own ModelProto, generated from onnx.proto, and checks each with its checker (src/IrisSlideOnnxGraph.hpp).
+    find_package(ONNX CONFIG REQUIRED)
+    find_package(protobuf CONFIG REQUIRED)
+    list(APPEND IrisSlideEncoderDependencies ONNX::onnx ONNX::onnx_proto protobuf::libprotobuf)
 endif()
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

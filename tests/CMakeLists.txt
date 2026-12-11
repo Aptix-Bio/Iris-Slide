@@ -73,6 +73,7 @@ if (IRIS_BUILD_ENCODER)
         "lambda_negative|-s,absent.dcm,--lambda,-1|2|lambda \"-1\" is not a number at least 0"
         "codebook_one|-s,absent.dcm,--codebook,1|1|a codebook of 1 entries"
         "validate_unknown|-s,absent.dcm,--validate,yes|2|validate \"yes\" is not on or off"
+        "ssim_unknown|-s,absent.dcm,--ssim,yes|2|ssim \"yes\" is not on or off"
         # RTM Identity_07 (I2sOnCommandLine_32.19): a slide's I2S pairs from the command line, as Python takes them.
         "i2s_no_equals|-s,absent.dcm,--i2s,Manufacturer|2|--i2s takes KEY=VALUE, given \"Manufacturer\""
         "i2s_no_version|-s,absent.dcm,--i2s,Manufacturer=TEST|2|--i2s needs --i2s-version"

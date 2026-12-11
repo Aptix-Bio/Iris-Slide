@@ -43,6 +43,6 @@ set(DECODE_GOLDENS
     "iris/step4/grid_8x8.jpeg.iris|1613195|0ee15c4ed827fc5ff9ee81128432ff2f9ad2c60b0e697d2d2bc321c943f3ad7b"
     "iris/step4/grid_8x8.av1.iris|1700287|62783e0f4fa284c8ac3ee983175cc8eb605c3a31f123b535d25783491d1e0ee9"
     "iris/step4/grid_8x8_z5.av1.iris|3518655|184d0fa38a4b8ba2c7deaf5f459c8d128cc45eee2a48c777433c1250df5998f9"
-    "cipher/grid_8x8.jpeg.cpu.iris|2133373|0b6cf94c636b75f613cab0b2582f8fc94e221ea163a8271031ffb6a29c7ca1c0"
-    "cipher/grid_8x8.av1.cpu.iris|2235251|f075621e0a329b7d6a3bc6863411237be770ad9bdd3e0963285a238c40392fe9"
+    "cipher/grid_8x8.jpeg.cpu.iris|2133383|5f12abb950b5adc158e72614bec5852cff1aac7b7b2c637f5f22ce61ed89a11a"
+    "cipher/grid_8x8.av1.cpu.iris|2235762|6035a933e17b3ec33a85f02dffecb70a24a5c52909ff4f4eedbab8d37293a94b"
 )

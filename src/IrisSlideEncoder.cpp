@@ -57,6 +57,7 @@
 #include "IrisSlideModel.hpp"
 #if IRIS_SLIDE_ONNX_RUNTIME
 #include "IrisSlideModelValidation.hpp"
+#include "IrisSlideOnnx.hpp"
 #endif
 
 namespace IrisSlide {
@@ -365,6 +366,10 @@ private:
     void model_trained (const Result& result, TrainedModel&& model) noexcept;   // takes `model` when the encode is active
     void fit_codebook () noexcept;
     void score_tile (std::uint32_t x, std::uint32_t r, std::span<const std::uint8_t> pixels, const Buffer& stream);
+    /// Each tile of @p images against the tile of @p sources at the same place, its SSIM added to the score @p into
+    /// names for it, when the encode asks for SSIM (ScoreOnce_45.5); nothing otherwise.
+    void add_ssim (std::span<const std::uint8_t> images, std::span<const std::uint8_t> sources,
+                   std::span<Fidelity::Score* const> into) const;
     // RTM Encode_29 (InferenceHookBatched_45.3): the model's inference handed batches of tiles, the
     // training samples' and then the finest layer's, each run on from its completion: nothing waits.
     struct InferenceRun;
@@ -474,6 +479,9 @@ private:
     struct TileScores { Fidelity::Score decoded, model, drawn; };
     std::vector<TileScores>      _scores;
     Fidelity::Score               _held_decoded, _held_model;
+#if IRIS_SLIDE_ONNX_RUNTIME
+    std::unique_ptr<const OnnxSsim> _ssim;   // the log's SSIM, made when the encode asks for it (ScoreOnce_45.5)
+#endif
     std::chrono::steady_clock::time_point _started {}, _training_started {};
     double                       _training_seconds = 0.0;
     /// What a trainer's completion reaches: this encoder while it lives, and whether the completion
@@ -504,6 +512,11 @@ _pool       (std::make_unique<Iris::Async::Pool>(desc.concurrency))
 {
     // RTM Encode_20: a precision left unset is the slide's default, now that its focal planes are known.
     if (!_cipher.precision) _cipher.precision = default_precision(_planes);
+#if IRIS_SLIDE_ONNX_RUNTIME
+    // RTM Encode_25 (ScoreOnce_45.5): SSIM's graph loaded once, when the encode asks for SSIM; check_cipher refused
+    // the option in a build without ONNX Runtime.
+    if (_cipher.log_ssim) _ssim = std::make_unique<const OnnxSsim>(Fidelity::ssim_graph(RECUT_TILE), RECUT_TILE);
+#endif
     // The layers, the source's first, each the 2x reduction of the one before, every
     // log2(step)-th written, until a written one fits one tile.
     const std::uint32_t per_step = reductions_per_step(desc.layer_step);
@@ -771,14 +784,15 @@ void Encoder_t::prepare_sample (std::size_t at) noexcept
 }
 
 namespace {
-/// The parent build's device trainer (IrisSlideDeviceHooks.hpp); in a build without the hook none is compiled,
-/// and trainer_of never calls this.
-ModelTrainer device_reference_trainer ([[maybe_unused]] ModelPrecision precision)
+/// The reference model's trainer: the parent build's device trainer where it defines the hook
+/// (IrisSlideDeviceHooks.hpp), the CPU trainer otherwise.
+// RTM Encode_29 (DeviceHooks_45.4)
+ModelTrainer reference_model_trainer (ModelPrecision precision)
 {
 #if IRIS_SLIDE_DEVICE_HOOKS
     return device_hooks::reference_trainer(precision);
 #else
-    return nullptr;
+    return reference_trainer(precision);
 #endif
 }
 
@@ -788,9 +802,7 @@ ModelTrainer trainer_of (const EncoderCipher& cipher)
     switch (cipher.model) {
         case EncoderModel::MODEL_CALLER: return cipher.trainer;
         case EncoderModel::MODEL_NONE:
-        // RTM Encode_29 (DeviceHooks_45.4): the parent build's device trainer where it defines the hook.
-        case EncoderModel::MODEL_REFERENCE: return is_device_hooks_built() ? device_reference_trainer(*cipher.precision)
-                                                                           : reference_trainer(*cipher.precision);
+        case EncoderModel::MODEL_REFERENCE: return reference_model_trainer(*cipher.precision);
     }
     return reference_trainer(*cipher.precision);   // unreachable: check_cipher refuses a value the enumeration does not hold
 }
@@ -1044,6 +1056,8 @@ void Encoder_t::score_tile (std::uint32_t x, std::uint32_t r, std::span<const st
     const std::size_t at = std::size_t{r} * _layers.front().across + x;
     TileScores& scores = _scores[at];
     scores.decoded = Fidelity::score(decoded_rgb, source_rgb, RECUT_TILE);
+    const std::array<Fidelity::Score*, 1> decoded_score {&scores.decoded};
+    add_ssim(decoded_rgb, source_rgb, decoded_score);
     if (_model.onnx.empty() || !_infers) return;   // no model, or a caller's model with no inference
     // RTM Encode_29: the tile kept in its own slot until its group's run is made; the tile that ends
     // its group makes the run and hands it to the inference, and the tile is scored from the run's
@@ -1072,6 +1086,25 @@ void Encoder_t::score_tile (std::uint32_t x, std::uint32_t r, std::span<const st
     issue_run(run);
 }
 
+// RTM Encode_25 (ScoreOnce_45.5): SSIM through ONNX Runtime, the tiles of one stage or more in one run.
+void Encoder_t::add_ssim (std::span<const std::uint8_t> images, std::span<const std::uint8_t> sources,
+                          std::span<Fidelity::Score* const> into) const
+{
+#if IRIS_SLIDE_ONNX_RUNTIME
+    if (!_ssim) return;
+    std::vector<double> sums(into.size());
+    _ssim->sums(images, sources, sums);
+    for (std::size_t at = 0; at < into.size(); ++at) {
+        into[at]->ssim_sum += sums[at];
+        into[at]->ssim_windows += _ssim->windows();
+    }
+#else
+    static_cast<void>(images);
+    static_cast<void>(sources);
+    static_cast<void>(into);
+#endif
+}
+
 // RTM Encode_23, Encode_25, Encode_29: a finest tile scored with the model and as drawn with the
 // codebook, its indices picked and coded, from its run's corrections; the last tile scored lets the
 // encode seal.
@@ -1084,13 +1117,22 @@ void Encoder_t::finish_tile (const std::shared_ptr<InferenceRun>& run, std::uint
             const auto corrections = std::span<const float>(run->corrections).subspan(tile * bytes, bytes);
             const std::vector<std::uint8_t>& source = _tile_source[at];
             TileScores& scores = _scores[at];
-            scores.model = Fidelity::score(drawn_tile(decoded, corrections, nullptr, {}, RECUT_TILE), source, RECUT_TILE);
+            // The tile with the model, then as drawn with the codebook, one after another, so their SSIM is one run.
+            std::vector<std::uint8_t> drawn = drawn_tile(decoded, corrections, nullptr, {}, RECUT_TILE);
+            scores.model = Fidelity::score(drawn, source, RECUT_TILE);
+            std::vector<Fidelity::Score*> ssim_of {&scores.model};
             if (_codebook) {
                 CodedTile coded = code_tile(*_codebook, corrections, decoded, source, RECUT_TILE, _cipher.codebook_lambda, CIPHER_LANES_DEFAULT);
-                scores.drawn = Fidelity::score(drawn_tile(decoded, corrections, &_codebook->fitted, coded.indices, RECUT_TILE), source, RECUT_TILE);
+                const std::vector<std::uint8_t> with_codebook = drawn_tile(decoded, corrections, &_codebook->fitted, coded.indices, RECUT_TILE);
+                scores.drawn = Fidelity::score(with_codebook, source, RECUT_TILE);
+                if (_cipher.log_ssim) drawn.insert(drawn.end(), with_codebook.begin(), with_codebook.end());
+                ssim_of.push_back(&scores.drawn);
                 std::vector<std::uint16_t>().swap(coded.indices);   // scored; the lanes alone are kept
                 _coded[at] = std::move(coded);
             }
+            std::vector<std::uint8_t> sources;
+            for (std::size_t copy = 0; copy < ssim_of.size() && _cipher.log_ssim; ++copy) sources.insert(sources.end(), source.begin(), source.end());
+            add_ssim(drawn, sources, ssim_of);
         }
     } catch (const std::exception& error) {
         fail(std::string("finest-layer tile ") + std::to_string(at) + " was not scored: " + error.what());
@@ -1405,7 +1447,7 @@ std::string decimals (double value, int digits)
     const int written = std::snprintf(text.data(), text.size(), "%.*f", digits, value);
     return std::string(text.data(), static_cast<std::size_t>(std::max(written, 0)));
 }
-constexpr int DB_DIGITS = 4, SSIM_DIGITS = 6, SECONDS_DIGITS = 2;
+constexpr int DB_DIGITS = 4, SSIM_DIGITS = 6, BITS_DIGITS = 6, SECONDS_DIGITS = 2;
 } // namespace
 
 /// The log's name for what trained the slide's model: none when the slide carries none.
@@ -1421,7 +1463,7 @@ std::string Encoder_t::trainer_name () const
 }
 
 // RTM Encode_25: `key = value` lines beside the slide, `<source stem>.<encoding>.log`, written to a
-// partial file and renamed into place, so no reader sees half a log. The finest layer's PSNR and SSIM
+// partial file and renamed into place, so no reader sees half a log. The finest layer's PSNR, and its SSIM when asked for,
 // against the source as decoded, with the model and as drawn with the codebook; `final_*` repeats
 // the last of these the slide carries.
 void Encoder_t::write_log () const
@@ -1457,20 +1499,20 @@ void Encoder_t::write_log () const
     if (_codebook) {
         const double cells = double(_scores.size()) * Model::cells_of(RECUT_TILE);
         lines.emplace_back("codebook_entries", std::to_string(_codebook->fitted.entries));
-        lines.emplace_back("codebook_bits_per_cell", decimals(8.0 * double(index_bytes) / cells, SSIM_DIGITS));
+        lines.emplace_back("codebook_bits_per_cell", decimals(8.0 * double(index_bytes) / cells, BITS_DIGITS));
     }
     lines.emplace_back("decoded_psnr_db", decimals(Fidelity::psnr(decoded), DB_DIGITS));
-    lines.emplace_back("decoded_ssim", decimals(Fidelity::ssim(decoded), SSIM_DIGITS));
+    if (_cipher.log_ssim) lines.emplace_back("decoded_ssim", decimals(Fidelity::ssim(decoded), SSIM_DIGITS));
     if (has_scored_model) {
         lines.emplace_back("network_psnr_db", decimals(Fidelity::psnr(model), DB_DIGITS));
-        lines.emplace_back("network_ssim", decimals(Fidelity::ssim(model), SSIM_DIGITS));
+        if (_cipher.log_ssim) lines.emplace_back("network_ssim", decimals(Fidelity::ssim(model), SSIM_DIGITS));
     }
     if (has_codebook) {
         lines.emplace_back("codebook_psnr_db", decimals(Fidelity::psnr(drawn), DB_DIGITS));
-        lines.emplace_back("codebook_ssim", decimals(Fidelity::ssim(drawn), SSIM_DIGITS));
+        if (_cipher.log_ssim) lines.emplace_back("codebook_ssim", decimals(Fidelity::ssim(drawn), SSIM_DIGITS));
     }
     lines.emplace_back("final_psnr_db", decimals(Fidelity::psnr(*final_score), DB_DIGITS));
-    lines.emplace_back("final_ssim", decimals(Fidelity::ssim(*final_score), SSIM_DIGITS));
+    if (_cipher.log_ssim) lines.emplace_back("final_ssim", decimals(Fidelity::ssim(*final_score), SSIM_DIGITS));
     lines.emplace_back("slide_bytes", std::to_string(std::filesystem::file_size(_file)));
     lines.emplace_back("encode_seconds",
                        decimals(std::chrono::duration<double>(std::chrono::steady_clock::now() - _started).count(), SECONDS_DIGITS));

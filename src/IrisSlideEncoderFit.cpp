@@ -46,6 +46,10 @@ void cell_residuals (std::span<const std::uint8_t> decoded, std::span<const std:
 } // namespace
 
 namespace {
+/// The finest tiles a CPU run of the model takes, [N, 48, cells, cells] (OrtBatched_45.18, decided 2026-12-11: the
+/// inference batched as the trainer is, on the tensor layout they share). *(Set from the sweep of 2026-12-11.)*
+constexpr std::uint32_t ONNX_BATCH_TILES = 8;
+
 // RTM Encode_29 (OrtInference_45.14): the model's inference is ONNX Runtime's run of the slide's own graph on
 // its CPU provider, one thread a run, so the encoder's workers run batches side by side, the corrections the
 // codebook is fitted to those a reader's ONNX Runtime computes (D39, D46). The uint8 graph's run is ONNX's
@@ -55,6 +59,7 @@ TrainedModel onnx_model_of (std::span<const std::uint8_t> onnx, std::uint32_t ti
 {
     TrainedModel model;
     model.onnx.assign(onnx.begin(), onnx.end());
+    model.batch_tiles = ONNX_BATCH_TILES;   // RTM Encode_29 (OrtBatched_45.18): [N, 48, cells, cells] a run
 #if IRIS_SLIDE_ONNX_RUNTIME
     const auto session = std::make_shared<const OnnxModel>(std::span(model.onnx), tile_length, OnnxDevice::CPU);
     model.correct = [session, tile_length](const InferenceBatch& batch, const InferenceDone& done) noexcept {
@@ -138,6 +143,9 @@ void check_cipher (const EncoderCipher& cipher)
                                  "hooks, one of which runs its inference; configure with IRIS_SLIDE_ONNX_RUNTIME=ON");
     if (cipher.validate && !is_validation_built())
         throw std::runtime_error("validate was asked for in a build without ONNX Runtime; configure with IRIS_SLIDE_ONNX_RUNTIME=ON");
+    // RTM Encode_25 (ScoreOnce_45.5): the log's SSIM is computed by ONNX Runtime.
+    if (cipher.log_ssim && !is_validation_built())
+        throw std::runtime_error("log_ssim was asked for in a build without ONNX Runtime, which computes it; configure with IRIS_SLIDE_ONNX_RUNTIME=ON");
 }
 
 bool is_validation_built () noexcept

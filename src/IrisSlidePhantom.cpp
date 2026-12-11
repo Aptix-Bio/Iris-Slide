@@ -240,7 +240,8 @@ void Phantom_t::request_tiles(const Phantom& self, FetchRequest& request)
     std::optional<Iris::TileIndex> popped = wanted.pop();
     std::uint64_t identity = 0;
     for (; popped; popped = wanted.pop()) {
-        if (let_go(*popped)) continue;
+        const bool released = let_go(*popped);
+        if (released) continue;
         identity = _fetches.fetch_add(1, std::memory_order_relaxed) + 1;
         const bool won = claim(*popped, identity, Claim::WANTED);
         if (won) break;
@@ -698,7 +699,8 @@ void Phantom_t::want_tile(Iris::TileIndex tile, std::uint64_t view)
     // A lost compare-and-swap reloads `seen`; a tile another thread made WANTED in this view, or claimed,
     // or landed meanwhile is left to it.
     while (state_in(seen) == TileState::FREE || is_stale(seen, view)) {
-        if (!word.compare_exchange_weak(seen, wanted_in(view), std::memory_order_acq_rel, std::memory_order_acquire)) continue;
+        const bool took = word.compare_exchange_weak(seen, wanted_in(view), std::memory_order_acq_rel, std::memory_order_acquire);
+        if (!took) continue;
         if (state_in(seen) == TileState::WANTED) return;   // already queued: its entry serves the new view
         try {
             _wanted.push(tile);   // queued once, by the thread whose compare-and-swap took it from FREE
@@ -728,13 +730,17 @@ bool Phantom_t::let_go(Iris::TileIndex tile)
         // No report could be kept. The tile is set FREE all the same, so a later read or want_tiles wants it and
         // queues it anew, where a tile left WANTED with its queue entry consumed would never be fetched; the
         // throw reaches the fetch's caller, which so learns that a report was lost.
-        while (is_stale(seen, view))
-            if (word.compare_exchange_weak(seen, word_of(TileState::FREE), std::memory_order_acq_rel, std::memory_order_acquire)) break;
+        while (is_stale(seen, view)) {
+            const bool freed = word.compare_exchange_weak(seen, word_of(TileState::FREE), std::memory_order_acq_rel, std::memory_order_acquire);
+            if (freed) break;
+        }
         throw;
     }
     // A lost compare-and-swap reloads `seen`: a read or want_tiles may have wanted it again meanwhile.
-    while (is_stale(seen, view))
-        if (word.compare_exchange_weak(seen, word_of(TileState::FREE), std::memory_order_acq_rel, std::memory_order_acquire)) return true;
+    while (is_stale(seen, view)) {
+        const bool freed = word.compare_exchange_weak(seen, word_of(TileState::FREE), std::memory_order_acq_rel, std::memory_order_acquire);
+        if (freed) return true;
+    }
     return false;
 }
 

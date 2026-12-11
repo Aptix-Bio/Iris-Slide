@@ -226,6 +226,7 @@ const irisSlide = await createModule();
 - `--lambda`: the codebook's rate weight, a cell's entry costing its squared error plus λ times its bits (default 30)
 - `--samples`: the tissue tiles the model trains on, a quarter held out (default 64)
 - `--validate`: `on` to run the trained model through ONNX Runtime before it is embedded (default `off`; needs a build with `IRIS_SLIDE_ONNX_RUNTIME=ON`)
+- `--ssim`: `on` to score the finest layer's SSIM through ONNX Runtime and write it in the encode's log beside the PSNR, which is always scored (default `off`; needs a build with `IRIS_SLIDE_ONNX_RUNTIME=ON`)
 
 The cipher's options are described in full in [docs/slide_model.md](docs/slide_model.md#options).
 
