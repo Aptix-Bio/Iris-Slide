@@ -5,12 +5,13 @@
  * the remote file into the memory the library names, and the library keeps what it reads in a local
  * cache of the file.
  *
- * RTM Phantom_01, Phantom_03, Phantom_04, Phantom_05, Phantom_06, Phantom_07, Phantom_09
+ * RTM Phantom_01, Phantom_03, Phantom_04, Phantom_05, Phantom_06, Phantom_07, Phantom_09, Phantom_10, Phantom_11
  *
  * A remote read works in five steps:
  *  1. A read of a tile the cache does not hold yet queues the tile and returns at once, a success
  *     that says so (TileReadInfo::resident and TileGetInfo::resident false).
- *  2. fetch_tiles drains the queue using the file's structure, read when the slide opened.
+ *  2. fetch_tiles drains the queue, oldest first, using the file's structure, read when the slide opened; a queued tile
+ *     the caller no longer wants (want_tiles) is let go instead, and the caller is told.
  *  3. It plans a request, one byte range around a run of queued tiles, sized from the link's measured
  *     bandwidth and round trip, and hands it to the network function.
  *  4. The network function writes the reply straight into the cache, saying how many bytes are in as
@@ -31,7 +32,7 @@
  *   // ... reads queue the tiles they miss; then, on a fetch thread or once a frame:
  *   bool requested = true;
  *   while (requested) IrisSlide::fetch_tiles(slide, network_fn, requested);
- *   IrisSlide::drain_on_received_callbacks(slide, [](std::span<const IrisSlide::ReceivedTile> tiles) noexcept {
+ *   IrisSlide::drain_on_received_callbacks(slide, [](std::span<const IrisSlide::RemoteTile> tiles) noexcept {
  *       for (const auto& [layer, tile] : tiles) redraw(layer, tile);
  *   });
  * @endcode
@@ -92,12 +93,13 @@ struct ByteRange {
     bool operator== (const ByteRange&) const = default;
 };
 
-// RTM Phantom_09
-/// A tile that arrived, as a reader names it: its layer and its tile within the layer.
-struct ReceivedTile {
+// RTM Phantom_09, Phantom_10
+/// A remote slide's tile as a reader names it: its layer and its tile within the layer. A tile that arrived
+/// (drain_on_received_callbacks), one a caller still wants and one let go (want_tiles).
+struct RemoteTile {
     std::uint32_t layer = 0;
     std::uint32_t tile  = 0;
-    bool operator== (const ReceivedTile&) const = default;
+    bool operator== (const RemoteTile&) const = default;
 };
 
 // RTM Phantom_01
@@ -209,7 +211,7 @@ concept NetworkFn = std::is_nothrow_invocable_v<F&, FetchRequest&&>;
 // RTM Phantom_09
 /// A caller's callback for the tiles that arrived: given them as one span, it throws nothing.
 template <class F>
-concept OnTilesReceived = std::is_nothrow_invocable_v<F&, std::span<const ReceivedTile>>;
+concept OnTilesReceived = std::is_nothrow_invocable_v<F&, std::span<const RemoteTile>>;
 
 // RTM Phantom_01
 /// Opens the remote slide @p info names into @p slide, reading its structure through @p network_fn: the
@@ -229,7 +231,8 @@ template <NetworkFn Network>
 
 // RTM Phantom_04
 /// Hands @p network_fn the next request for the tiles reads of @p slide found missing, inline, before
-/// returning, planned around the oldest wanted tile still unclaimed (D13): one run of wanted tiles, so a
+/// returning, planned around the oldest wanted tile still unclaimed (D13), a tile the caller no longer wants
+/// (want_tiles) let go on the way: one run of wanted tiles, so a
 /// caller who calls until @p requested is false has every run in flight at once. A failed request's tiles come first,
 /// so a network function that fails at once is handed that retry again on the next call: a loop stops after a request
 /// fails, and tries again later. @p requested says whether @p network_fn was called: false when nothing is wanted, and for
@@ -251,6 +254,28 @@ template <NetworkFn Network>
 template <OnTilesReceived OnReceived>
 [[nodiscard]] Iris::Result drain_on_received_callbacks (const Slide& slide, OnReceived&& on_tiles_received) noexcept;
 
+// RTM Phantom_10
+/// A caller's callback for the tiles let go: given them as one span, it throws nothing.
+template <class F>
+concept OnTilesReleased = std::is_nothrow_invocable_v<F&, std::span<const RemoteTile>>;
+
+// RTM Phantom_10
+/// Says which tiles of @p slide the caller still wants, the tiles in its view, so a pan fetches what is on screen
+/// and lets go of what left it (decided 2026-12-10 by the maintainer). Each tile of @p wanted that is neither
+/// readable nor in flight is wanted from this call on, and queued if it was not, as a read of it would queue it.
+/// The queue stays oldest first, with a short circuit: a queued tile that is neither in the latest @p wanted
+/// nor read since is let go when fetch_tiles reaches it: it returns to not wanted and no request carries it, so
+/// a later read or want_tiles queues it again. @p on_released is called on the calling thread, once, with every tile let go
+/// since the last call, in the order they were let go; not at all when none was: a caller keeping a set of the
+/// tiles it awaits erases them, so it reads them again when they come back into view. A caller that never calls
+/// want_tiles fetches every tile its reads queue, as before. A tile in flight or readable is left as it is.
+/// Call it from one thread at a time, typically once a frame before the fetch; a read made on another thread
+/// while it runs may be let go. A tile @p wanted names that the slide does not have is
+/// SlideError::REMOTE_FETCH_FAILED naming its layer and tile, and nothing is changed; no slide is
+/// REMOTE_FETCH_FAILED. For a slide opened from a local file nothing is wanted or let go.
+template <OnTilesReleased OnReleased>
+[[nodiscard]] Iris::Result want_tiles (const Slide& slide, std::span<const RemoteTile> wanted, OnReleased&& on_released) noexcept;
+
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ //
 // MARK: - Implementation
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ //
@@ -268,7 +293,11 @@ using Remote = std::shared_ptr<Phantom_t>;
 /// The cache behind @p slide into @p remote; empty for a slide opened from a local file.
 [[nodiscard]] IRIS_EXPORT Iris::Result remote_of (const Slide& slide, Remote& remote) noexcept;
 /// Every tile that arrived since the last drain, appended to @p tiles.
-[[nodiscard]] IRIS_EXPORT Iris::Result take_tiles_received (const Remote& remote, std::vector<ReceivedTile>& tiles) noexcept;
+[[nodiscard]] IRIS_EXPORT Iris::Result take_tiles_received (const Remote& remote, std::vector<RemoteTile>& tiles) noexcept;
+// RTM Phantom_10
+/// Wants @p wanted as of a new view; every tile let go since the last call appended to @p released.
+[[nodiscard]] IRIS_EXPORT Iris::Result want (const Remote& remote, std::span<const RemoteTile> wanted,
+                                             std::vector<RemoteTile>& released) noexcept;
 } // namespace detail
 
 template <NetworkFn Network>
@@ -309,9 +338,21 @@ Iris::Result drain_on_received_callbacks(const Slide& slide, OnReceived&& on_til
     detail::Remote remote;
     Iris::Result taken = detail::remote_of(slide, remote);
     if (taken.failed() || !remote) return taken;
-    std::vector<ReceivedTile> tiles;
+    std::vector<RemoteTile> tiles;
     taken = detail::take_tiles_received(remote, tiles);
-    if (taken.succeeded() && !tiles.empty()) on_tiles_received(std::span<const ReceivedTile>(tiles));
+    if (taken.succeeded() && !tiles.empty()) on_tiles_received(std::span<const RemoteTile>(tiles));
+    return taken;
+}
+
+template <OnTilesReleased OnReleased>
+Iris::Result want_tiles(const Slide& slide, std::span<const RemoteTile> wanted, OnReleased&& on_released) noexcept
+{
+    detail::Remote remote;
+    Iris::Result taken = detail::remote_of(slide, remote);
+    if (taken.failed() || !remote) return taken;
+    std::vector<RemoteTile> released;
+    taken = detail::want(remote, wanted, released);
+    if (taken.succeeded() && !released.empty()) on_released(std::span<const RemoteTile>(released));
     return taken;
 }
 } // namespace IrisSlide

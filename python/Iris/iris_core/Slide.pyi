@@ -7,7 +7,7 @@ import collections.abc
 import numpy
 import numpy.typing
 import typing
-__all__: list[str] = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'CipherAppendInfo', 'CipherInfo', 'CipherStream', 'ClinicalEncoding', 'ClinicalStreamInfo', 'CodebookDtype', 'CodebookRole', 'Context', 'Encoding', 'FetchRequest', 'Metadata', 'MetadataType', 'ModelContract', 'Slide', 'SlideInfo', 'TileCorrection', 'TileGetInfo', 'TileIndicesInfo', 'TileReadInfo', 'append_cipher', 'drain_on_received_callbacks', 'fetch_tiles', 'get_codec_version', 'open_remote_slide', 'open_slide', 'validate_slide_path']
+__all__: list[str] = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'CipherAppendInfo', 'CipherInfo', 'CipherStream', 'ClinicalEncoding', 'ClinicalStreamInfo', 'CodebookDtype', 'CodebookRole', 'Context', 'Encoding', 'FetchRequest', 'Metadata', 'MetadataType', 'ModelContract', 'Slide', 'SlideInfo', 'TileCorrection', 'TileGetInfo', 'TileIndicesInfo', 'TileReadInfo', 'append_cipher', 'drain_on_received_callbacks', 'fetch_tiles', 'get_codec_version', 'open_remote_slide', 'open_slide', 'validate_slide_path', 'want_tiles']
 class Encoding:
     """
     Members:
@@ -902,4 +902,8 @@ def open_slide(file_path: str, codec_context: Context = None, write_access: bool
 def validate_slide_path(file_path: str) -> Iris.iris_core.Result:
     """
     Method to validate a whole slide image file to assess if the file path can produce a valid Iris Slide Slide. Returns a Result with possible erorr message on failure
+    """
+def want_tiles(slide: Slide, wanted: collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsInt | typing.SupportsIndex]], on_released: collections.abc.Callable) -> None:
+    """
+    Says which tiles of the slide are still wanted, the tiles in view, as a list of (layer, tile): each not yet arrived nor in flight is wanted and queued, and a queued tile neither in the latest list nor read since is let go when fetch_tiles reaches it, never requested. Calls on_released on this thread, once, with a list of (layer, tile) for every tile let go since the last call, and not at all when none was, so a caller awaiting them reads them again when they come back into view. Nothing for a slide opened from a file. Raises RuntimeError naming a layer or tile the slide does not have, nothing changed
     """

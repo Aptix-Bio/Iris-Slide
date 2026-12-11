@@ -1,4 +1,4 @@
-// RTM Phantom_01, Phantom_03, Phantom_04, Phantom_05, Phantom_06, Phantom_07, Phantom_09
+// RTM Phantom_01, Phantom_03, Phantom_04, Phantom_05, Phantom_06, Phantom_07, Phantom_09, Phantom_10, Phantom_11
 // PhantomSlide_20 (ARCHITECTURE D13): a remote slide read through its phantom. The slides are written
 // through IFE's Builder in the test and served from a copy of their bytes by a network function in the test,
 // which writes each requested range into the phantom's arena and calls the request's completion. Two
@@ -931,11 +931,11 @@ TEST_CASE("Every byte said received lands every tile before the completion, whic
     CHECK(held.complete.on_received(held.range.size).succeeded());
     for (const std::uint32_t tile : WIDE_RUN) CHECK(is_resident(opened.slide, WIDE_FINEST, tile));
     CHECK(held.complete(Iris::Result::success()).succeeded());
-    std::vector<IrisSlide::ReceivedTile> drained;
-    REQUIRE(IrisSlide::drain_on_received_callbacks(opened.slide, [&drained](std::span<const IrisSlide::ReceivedTile> tiles) noexcept {
+    std::vector<IrisSlide::RemoteTile> drained;
+    REQUIRE(IrisSlide::drain_on_received_callbacks(opened.slide, [&drained](std::span<const IrisSlide::RemoteTile> tiles) noexcept {
                 drained.insert(drained.end(), tiles.begin(), tiles.end());
             }).succeeded());
-    CHECK(drained == std::vector<IrisSlide::ReceivedTile> {{WIDE_FINEST, 0}, {WIDE_FINEST, 1}, {WIDE_FINEST, 2}});
+    CHECK(drained == std::vector<IrisSlide::RemoteTile> {{WIDE_FINEST, 0}, {WIDE_FINEST, 1}, {WIDE_FINEST, 2}});
     CHECK(drain(opened.slide, remote) == 0);   // nothing left wanted
 }
 
@@ -1110,7 +1110,7 @@ TEST_CASE("The opening's requests accept bytes received and complete whole; a co
     }
     // The opening makes no tile readable, so there is nothing to drain.
     bool called = false;
-    const auto note = [&called](std::span<const IrisSlide::ReceivedTile>) noexcept { called = true; };
+    const auto note = [&called](std::span<const IrisSlide::RemoteTile>) noexcept { called = true; };
     REQUIRE(IrisSlide::drain_on_received_callbacks(slide, note).succeeded());
     CHECK_FALSE(called);
     // A slide opened from a local file has nothing to fetch or drain; no slide is refused.
@@ -1137,11 +1137,11 @@ TEST_CASE("Tiles received are drained on the caller's thread, each once, every t
     const Remote remote = remote_of(write_wide_slide(folder.path));
     const Opened opened = open_described(remote, {.request_size = WHOLE_RUN, .keep_retrieved_tile_indices = true});
     const std::thread::id caller = std::this_thread::get_id();
-    std::vector<std::vector<IrisSlide::ReceivedTile>> drained;
+    std::vector<std::vector<IrisSlide::RemoteTile>> drained;
     bool off_the_caller = false;
     const auto drain_now = [&opened, &drained, &off_the_caller, caller] {
         const Iris::Result taken = IrisSlide::drain_on_received_callbacks(
-            opened.slide, [&drained, &off_the_caller, caller](std::span<const IrisSlide::ReceivedTile> tiles) noexcept {
+            opened.slide, [&drained, &off_the_caller, caller](std::span<const IrisSlide::RemoteTile> tiles) noexcept {
                 off_the_caller = off_the_caller || std::this_thread::get_id() != caller;
                 drained.emplace_back(tiles.begin(), tiles.end());
             });
@@ -1162,7 +1162,7 @@ TEST_CASE("Tiles received are drained on the caller's thread, each once, every t
     std::thread([&held] { static_cast<void>(held.complete(Iris::Result::success())); }).join();
     drain_now();
     drain_now();   // nothing landed since: no call
-    using Tiles = std::vector<IrisSlide::ReceivedTile>;
+    using Tiles = std::vector<IrisSlide::RemoteTile>;
     CHECK(drained == std::vector<Tiles> {{{WIDE_FINEST, 0}}, {{WIDE_FINEST, 1}}, {{WIDE_FINEST, 2}}});
     CHECK_FALSE(off_the_caller);
 
@@ -1181,10 +1181,229 @@ TEST_CASE("Tiles received are drained on the caller's thread, each once, every t
     queue_tiles(quiet.slide, WIDE_FINEST, WIDE_RUN);
     CHECK(drain(quiet.slide, remote) == 1);
     bool called = false;
-    REQUIRE(IrisSlide::drain_on_received_callbacks(quiet.slide, [&called](std::span<const IrisSlide::ReceivedTile>) noexcept {
+    REQUIRE(IrisSlide::drain_on_received_callbacks(quiet.slide, [&called](std::span<const IrisSlide::RemoteTile>) noexcept {
                 called = true;
             }).succeeded());
     CHECK_FALSE(called);
+}
+
+namespace {
+using Tiles = std::vector<IrisSlide::RemoteTile>;
+/// want_tiles of @p wanted on @p slide; the tiles it let go, in the order it gave them.
+Tiles want(const IrisSlide::Slide& slide, const Tiles& wanted)
+{
+    Tiles released;
+    const Iris::Result result = IrisSlide::want_tiles(slide, wanted, [&released](std::span<const IrisSlide::RemoteTile> tiles) noexcept {
+        released.insert(released.end(), tiles.begin(), tiles.end());
+    });
+    INFO(result.message);
+    REQUIRE(result.succeeded());
+    return released;
+}
+/// fetch_tiles until nothing is requested, every request arriving; the tiles every request carried, and each
+/// range asked for in @p asked.
+std::uint32_t fetch_all(const IrisSlide::Slide& slide, const Remote& remote, std::vector<ByteRange>& asked)
+{
+    std::uint32_t carried = 0;
+    bool requested = true;
+    while (requested) {
+        REQUIRE(asked.size() <= WIDE_TILES);   // a slide that asks forever fails here
+        const Iris::Result taken = IrisSlide::fetch_tiles(
+            slide, [&remote, &asked, &carried](FetchRequest&& request) noexcept {
+                carried += request.tiles;
+                serving(remote, asked)(std::move(request));
+            }, requested);
+        INFO(taken.message);
+        REQUIRE(taken.succeeded());
+    }
+    return carried;
+}
+std::uint32_t fetch_all(const IrisSlide::Slide& slide, const Remote& remote)
+{
+    std::vector<ByteRange> asked;
+    return fetch_all(slide, remote, asked);
+}
+/// Whether any range of @p asked carries wide tile @p global's stream: write_wide_slide fills each tile's
+/// WIDE_TILE bytes with its global index. Checked from the ranges, since a read of the tile would want it.
+bool asks_for(const Remote& remote, const std::vector<ByteRange>& asked, Iris::TileIndex global)
+{
+    return std::ranges::any_of(asked, [&remote, global](const ByteRange& range) {
+        const auto first = remote.begin() + static_cast<std::ptrdiff_t>(range.offset);
+        const auto last = first + static_cast<std::ptrdiff_t>(range.size);
+        return std::search_n(first, last, WIDE_TILE, static_cast<std::byte>(global)) != last;
+    });
+}
+} // namespace
+
+TEST_CASE("A pan lets go of the queued tiles that left the view, before they are fetched, and reports them", "[Phantom_10]")
+{
+    const encoder_test::ScratchFolder folder("phantom");
+    const Remote remote = remote_of(write_wide_slide(folder.path));
+    const IrisSlide::Slide slide = open_described(remote, {.request_size = WHOLE_RUN}).slide;
+    // The first view's tiles are read, and queued, but not fetched before the view pans away.
+    queue_tiles(slide, WIDE_FINEST, WIDE_RUN);
+    const Tiles panned {{WIDE_FINEST, 20}, {WIDE_FINEST, 21}};
+    CHECK(want(slide, panned).empty());   // nothing let go yet: no fetch has reached the queue
+    // Tile 2 is read again after the pan, so it is still wanted.
+    REQUIRE_FALSE(is_resident(slide, WIDE_FINEST, 2));
+    // The fetch asks for tile 2 and the new view's tiles, which no read queued, and nothing of tiles 0 and 1.
+    std::vector<ByteRange> asked;
+    CHECK(fetch_all(slide, remote, asked) == 3);
+    for (const std::uint32_t tile : {0U, 1U}) CHECK_FALSE(asks_for(remote, asked, WIDE_FINEST_FIRST + tile));
+    for (const std::uint32_t tile : {2U, 20U, 21U}) CHECK(is_resident(slide, WIDE_FINEST, tile));
+    // The next call reports the tiles let go, once, in the order they were.
+    CHECK(want(slide, panned) == Tiles {{WIDE_FINEST, 0}, {WIDE_FINEST, 1}});
+    CHECK(want(slide, panned).empty());
+    // A tile let go is queued again by its next read.
+    REQUIRE_FALSE(is_resident(slide, WIDE_FINEST, 0));
+    CHECK(fetch_all(slide, remote) == 1);
+    CHECK(is_resident(slide, WIDE_FINEST, 0));
+    CHECK(want(slide, panned).empty());
+}
+
+TEST_CASE("A run planned around a tile still wanted stops at a queued tile that left the view", "[Phantom_10]")
+{
+    const encoder_test::ScratchFolder folder("phantom");
+    const Remote remote = remote_of(write_wide_slide(folder.path));
+    const IrisSlide::Slide slide = open_described(remote, {.request_size = WHOLE_RUN}).slide;
+    // Tile 2 queued before tile 1, its neighbour in the file, so tile 2 is planned while tile 1 is still queued.
+    constexpr std::array<std::uint32_t, 2> READ {2, 1};
+    queue_tiles(slide, WIDE_FINEST, READ);
+    const Tiles kept {{WIDE_FINEST, 2}};
+    CHECK(want(slide, kept).empty());
+    std::vector<ByteRange> asked;
+    CHECK(fetch_all(slide, remote, asked) == 1);   // tile 2 alone: the run stops at tile 1, which left the view
+    CHECK_FALSE(asks_for(remote, asked, WIDE_FINEST_FIRST + 1));
+    CHECK(want(slide, kept) == Tiles {{WIDE_FINEST, 1}});
+}
+
+TEST_CASE("A queued tile that left the view and is named again before a fetch is fetched once and not let go", "[Phantom_10]")
+{
+    const encoder_test::ScratchFolder folder("phantom");
+    const Remote remote = remote_of(write_wide_slide(folder.path));
+    const IrisSlide::Slide slide = open_described(remote, {.request_size = WHOLE_RUN}).slide;
+    constexpr std::array<std::uint32_t, 2> READ {0, 1};
+    queue_tiles(slide, WIDE_FINEST, READ);
+    CHECK(want(slide, {{WIDE_FINEST, 0}, {WIDE_FINEST, 1}}).empty());
+    CHECK(want(slide, {{WIDE_FINEST, 20}}).empty());   // tiles 0 and 1 left the view, still queued
+    const Tiles back {{WIDE_FINEST, 0}, {WIDE_FINEST, 20}};
+    CHECK(want(slide, back).empty());                 // tile 0 came back before any fetch
+    std::vector<ByteRange> asked;
+    CHECK(fetch_all(slide, remote, asked) == 2);      // tiles 0 and 20, each once
+    CHECK(asks_for(remote, asked, WIDE_FINEST_FIRST + 0));
+    CHECK_FALSE(asks_for(remote, asked, WIDE_FINEST_FIRST + 1));
+    CHECK(want(slide, back) == Tiles {{WIDE_FINEST, 1}});
+    CHECK(is_resident(slide, WIDE_FINEST, 0));
+    CHECK(is_resident(slide, WIDE_FINEST, 20));
+}
+
+TEST_CASE("A tile want_tiles names that the slide does not have is refused naming it, and nothing changes; a local slide wants nothing",
+          "[Phantom_10]")
+{
+    const encoder_test::ScratchFolder folder("phantom");
+    const std::filesystem::path path = write_wide_slide(folder.path);
+    const Remote remote = remote_of(path);
+    const IrisSlide::Slide slide = open_described(remote, {.request_size = WHOLE_RUN}).slide;
+    bool called = false;
+    const auto note = [&called](std::span<const IrisSlide::RemoteTile>) noexcept { called = true; };
+    const Tiles past_layer {{WIDE_FINEST, 3}, {static_cast<std::uint32_t>(WIDE_LAYERS.size()), 0}};
+    const Iris::Result no_layer = IrisSlide::want_tiles(slide, past_layer, note);
+    CHECK(no_layer.domain == Iris::Domain::IRIS_SLIDE);
+    CHECK(no_layer.code == static_cast<std::uint32_t>(IrisSlide::SlideError::REMOTE_FETCH_FAILED));
+    CHECK_THAT(no_layer.message, ContainsSubstring("layer 2"));
+    const Tiles past_tile {{WIDE_FINEST, 64}};
+    const Iris::Result no_tile = IrisSlide::want_tiles(slide, past_tile, note);
+    CHECK(no_tile.code == static_cast<std::uint32_t>(IrisSlide::SlideError::REMOTE_FETCH_FAILED));
+    CHECK_THAT(no_tile.message, ContainsSubstring("tile 64"));
+    CHECK(fetch_all(slide, remote) == 0);   // tile 3, named beside the refused tile, was not queued
+    CHECK_FALSE(called);
+    const Tiles view {{WIDE_FINEST, 3}};
+    CHECK(IrisSlide::want_tiles(open_local(path), view, note).succeeded());
+    CHECK_FALSE(called);
+}
+
+TEST_CASE("A view panning while threads fetch and land leaves its last view resident, and every tile not resident reported let go",
+          "[Phantom_07][Phantom_10]")
+{
+    const encoder_test::ScratchFolder folder("phantom");
+    const Remote remote = remote_of(write_wide_slide(folder.path));
+    const IrisSlide::Slide slide = open_described(remote, {.request_size = WHOLE_RUN}).slide;
+    constexpr std::uint32_t FINEST_TILES = 8 * 8, VIEW = 6, PANS = 200;
+    std::atomic<std::uint32_t> failed {0};
+    std::atomic<bool> panned {false};
+    const auto fetch = [&slide, &remote, &failed, &panned]() {
+        while (!panned.load()) {
+            bool requested = false;
+            const Iris::Result taken = IrisSlide::fetch_tiles(
+                slide, [&remote, &failed](FetchRequest&& request) noexcept {
+                    const std::size_t half = request.range.size / 2;
+                    write_part(remote, request, 0, half);
+                    if (request.complete.on_received(half).failed()) ++failed;
+                    write_part(remote, request, half, request.range.size);
+                    if (request.complete(Iris::Result::success()).failed()) ++failed;
+                }, requested);
+            if (taken.failed()) ++failed;
+            if (!requested) std::this_thread::yield();
+        }
+    };
+    std::vector<std::thread> fetchers;
+    for (std::size_t fetcher = 0; fetcher < FETCHERS; ++fetcher) fetchers.emplace_back(fetch);
+    // The view slides along the finest layer and back, on this thread, as a caller's frames do.
+    std::vector<bool> released(FINEST_TILES, false);
+    Tiles view;
+    for (std::uint32_t pan = 0; pan < PANS; ++pan) {
+        const std::uint32_t first = pan % (2 * (FINEST_TILES - VIEW));
+        const std::uint32_t at = first < FINEST_TILES - VIEW ? first : 2 * (FINEST_TILES - VIEW) - first;
+        view.clear();
+        for (std::uint32_t tile = at; tile < at + VIEW; ++tile) view.push_back({WIDE_FINEST, tile});
+        for (const IrisSlide::RemoteTile& let_go : want(slide, view)) released[let_go.tile] = true;
+    }
+    panned = true;
+    for (std::thread& thread : fetchers) thread.join();
+    CHECK(failed.load() == 0);
+    // What the fetchers had not reached is fetched now, and the last tiles let go are reported.
+    static_cast<void>(fetch_all(slide, remote));
+    for (const IrisSlide::RemoteTile& let_go : want(slide, view)) released[let_go.tile] = true;
+    for (const IrisSlide::RemoteTile& tile : view) CHECK(is_resident(slide, WIDE_FINEST, tile.tile));
+    for (std::uint32_t tile = 0; tile < FINEST_TILES; ++tile) {
+        INFO("tile " << tile);
+        CHECK((released[tile] || is_resident(slide, WIDE_FINEST, tile)));
+    }
+}
+
+TEST_CASE("A remote slide's messages name its source only up to its query or fragment", "[Phantom_11]")
+{
+    // A signed URL's token and a case identifier, which no message may show.
+    const std::string shown = "https://host/slide.iris";
+    const std::string source = shown + "?X-Amz-Signature=secret-7f3a#case-1234";
+    const auto check_message = [&shown](const Iris::Result& result) {
+        INFO(result.message);
+        CHECK(result.failed());
+        CHECK_THAT(result.message, ContainsSubstring(shown));
+        CHECK_THAT(result.message, !ContainsSubstring("secret-7f3a"));
+        CHECK_THAT(result.message, !ContainsSubstring("case-1234"));
+    };
+    // Refused before any request: a request size whose least passes its most.
+    IrisSlide::Slide never;
+    std::vector<ByteRange> asked;
+    const Remote none;
+    check_message(open_serving(none, {.source = source, .request_size = IrisSlide::RequestBytes {.least = 2, .most = 1}}, asked, never));
+    // Refused by the header's check: bytes that are not an Iris file.
+    const Remote not_iris(std::size_t {1} << 12, std::byte {0x5A});
+    check_message(open_serving(not_iris, {.source = source}, asked, never));
+    // Refused by the cache's own checks once open: a tile want_tiles names that the slide does not have.
+    const encoder_test::ScratchFolder folder("phantom");
+    const Remote remote = remote_of(write_wide_slide(folder.path));
+    const Opened opened = open_described(remote, {.source = source, .request_size = WHOLE_RUN});
+    const Tiles past {{WIDE_FINEST, 64}};
+    check_message(IrisSlide::want_tiles(opened.slide, past, [](std::span<const IrisSlide::RemoteTile>) noexcept {}));
+    // A count of bytes received that falls.
+    queue_tiles(opened.slide, WIDE_FINEST, WIDE_RUN);
+    FetchRequest held = hold_next(opened.slide);
+    write_range(remote, held);
+    REQUIRE(held.complete.on_received(held.range.size).succeeded());
+    check_message(held.complete.on_received(1));
+    static_cast<void>(held.complete(Iris::Result::success()));
 }
 
 TEST_CASE("Eight threads reading, fetching and landing at once leave every tile resident with the file's bytes",

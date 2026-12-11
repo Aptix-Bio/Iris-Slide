@@ -38,6 +38,17 @@
 #include <string>
 #include <utility>
 namespace IrisSlide {
+// RTM Phantom_10
+/// The global index of @p layer's first tile in @p extent: IFE's global tile indexing numbers every tile of a
+/// layer before the next layer's. @p layer is at most the extent's layer count.
+inline std::uint64_t first_global_tile (const Iris::Extent& extent, std::uint32_t layer) noexcept
+{
+    std::uint64_t first = 0;
+    for (std::uint32_t before = 0; before < layer; ++before)
+        first += std::uint64_t {extent.layers[before].xTiles} * extent.layers[before].yTiles;
+    return first;
+}
+
 // RTM Api_06
 /// Every failure the codec reports: its own domain and code, the message
 /// naming the offending value, and the caller's file and line (an Iris::Location).

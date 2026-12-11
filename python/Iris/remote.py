@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import http.client
+import re
 import threading
 import urllib.parse
 from collections.abc import Callable, Iterator
@@ -54,6 +55,13 @@ def _sent(connection: http.client.HTTPConnection, method: str, target: str, head
     return connection.getresponse()
 
 
+# RTM Phantom_11
+def _shown(url: str) -> str:
+    """url as every message names it: up to its first ? or #, since a URL's query or fragment may carry a
+    signed URL's token or a case identifier, and a caller shows these messages."""
+    return re.split(r"[?#]", url, maxsplit=1)[0]
+
+
 @contextlib.contextmanager
 def _reply(url: str, method: str, headers: dict[str, str]) -> Iterator[http.client.HTTPResponse]:
     """The host's reply to method on url, over this thread's connection to its host, a new one when
@@ -65,7 +73,7 @@ def _reply(url: str, method: str, headers: dict[str, str]) -> Iterator[http.clie
     parts = urllib.parse.urlsplit(url)
     connection_type = _CONNECTION_TYPES.get(parts.scheme)
     if connection_type is None:
-        raise ValueError(f"{url} is not an HTTP or HTTPS URL, which this network function reads")
+        raise ValueError(f"{_shown(url)} is not an HTTP or HTTPS URL, which this network function reads")
     origin = (parts.scheme, parts.netloc)
     target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     sent = {"User-Agent": _USER_AGENT, **headers}
@@ -77,6 +85,10 @@ def _reply(url: str, method: str, headers: dict[str, str]) -> Iterator[http.clie
     try:
         try:
             reply = _sent(connection, method, target, sent)
+        # RTM Phantom_11: http.client's own message quotes the whole URL, query included, so it is replaced, and
+        # its cause dropped, which carries the same text.
+        except http.client.InvalidURL:
+            raise ValueError(f"{_shown(url)} holds a space or control character, which a request line cannot carry") from None
         # How a host's close reaches a kept connection: http.client's RemoteDisconnected (a
         # ConnectionResetError) or a reset on POSIX, an abort on Windows, a broken pipe on the send.
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
@@ -159,13 +171,13 @@ def fetch_range(url: str, offset: int, size: int, destination: memoryview,
     with _reply(url, "GET", {"Range": f"bytes={offset}-{offset + size - 1}"}) as reply:
         if reply.status != _PARTIAL_CONTENT:
             raise RuntimeError(
-                f"{url} answered a range request for bytes {offset}-{offset + size - 1} with status {reply.status}, "
+                f"{_shown(url)} answered a range request for bytes {offset}-{offset + size - 1} with status {reply.status}, "
                 f"where a partial reply ({_PARTIAL_CONTENT}) was asked for: the host does not serve byte ranges")
         written = _received_into(reply, destination[:size], on_received)
         if written != size:
-            raise RuntimeError(f"{url} answered the range {offset}-{offset + size - 1} ({size} bytes) with {written} bytes")
+            raise RuntimeError(f"{_shown(url)} answered the range {offset}-{offset + size - 1} ({size} bytes) with {written} bytes")
         if reply.read(1):
-            raise RuntimeError(f"{url} answered the range {offset}-{offset + size - 1} ({size} bytes) with more bytes than it holds")
+            raise RuntimeError(f"{_shown(url)} answered the range {offset}-{offset + size - 1} ({size} bytes) with more bytes than it holds")
 
 
 def fetch(request: Request) -> None:

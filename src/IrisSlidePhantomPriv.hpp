@@ -18,6 +18,8 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "IrisSlidePriv.hpp"
@@ -29,6 +31,14 @@
 namespace IrisSlide {
 /// What the library holds a remote slide's cache by; callers hold the Slide.
 using Phantom = detail::Remote;
+
+// RTM Phantom_11
+/// @p source as every message names it: up to its first `?` or `#`, since a URL's query or fragment may carry
+/// a signed URL's token or a case identifier, and a caller shows these messages (decided 2026-12-10).
+inline std::string shown_source(std::string_view source)
+{
+    return std::string(source.substr(0, source.find_first_of("?#")));
+}
 
 // RTM Phantom_06
 /// What the phantom holds of one tile, for Slide_t's reads: its stream in the arena and its focal
@@ -58,7 +68,10 @@ public:
     /// request's size, and for a tile frame refused, that tile wanted again.
     void receive(detail::Request& request, Iris::File::Size received);
     /// Appends to @p tiles every tile landed since the last call (RemoteSlideOpenInfo::keep_retrieved_tile_indices).
-    void take_received(std::vector<ReceivedTile>& tiles);
+    void take_received(std::vector<RemoteTile>& tiles);
+    /// Wants @p tiles as of a new view, then appends to @p released every tile let go since the last call
+    /// (want_tiles). Throws ResultFailure naming a tile the slide does not have, before anything changes.
+    void want(std::span<const RemoteTile> tiles, std::vector<RemoteTile>& released);
     /// The Slide once the structure has landed, sharing @p self; null before. Throws the refusal.
     [[nodiscard]] Slide slide(const Phantom& self);
     /// Waits while an opening request is in flight; then throws ResultFailure with the network function's
@@ -126,10 +139,21 @@ private:
     [[nodiscard]] Iris::Result ife_refusal(Iris::File::FileError code, const std::string& why) const;
     [[nodiscard]] Iris::Result check_refusal(const Iris::File::blocks::Status& status, const std::string& block) const;
     void want_again(std::uint32_t first, std::uint32_t end);
-    [[nodiscard]] bool claim(Iris::TileIndex tile, std::uint64_t identity) noexcept;
+    /// Wants @p tile as of @p view: a FREE tile becomes WANTED and is queued, a WANTED tile of an earlier view
+    /// is moved to @p view, and any other is left as it is.
+    void want_tile(Iris::TileIndex tile, std::uint64_t view);
+    /// Lets @p tile go when it is WANTED as of a view before the latest: FREE again, and kept for want_tiles'
+    /// report. Whether it was let go.
+    [[nodiscard]] bool let_go(Iris::TileIndex tile);
+    /// Which states a claim takes a tile from: a popped tile only from WANTED, since a FREE one was let go after
+    /// it was queued; a tile beside it, which a request carries as part of its run or its padding, from either.
+    enum class Claim : std::uint8_t { WANTED, WANTED_OR_FREE };
+    [[nodiscard]] bool claim(Iris::TileIndex tile, std::uint64_t identity, Claim from) noexcept;
+    /// Global tile index of @p tile. Throws ResultFailure naming a layer or tile the slide does not have.
+    [[nodiscard]] Iris::TileIndex global_of(const RemoteTile& tile) const;
     [[nodiscard]] std::uint64_t landed_word(const detail::Request& request, Iris::TileIndex tile, Iris::Result& outcome) const;
     [[nodiscard]] std::uint16_t layer_planes(Iris::TileIndex tile) const;
-    [[nodiscard]] ReceivedTile place_of(Iris::TileIndex tile) const;
+    [[nodiscard]] RemoteTile place_of(Iris::TileIndex tile) const;
     [[nodiscard]] std::span<std::byte> destination(Iris::File::Offset at, Iris::File::Size size) const noexcept;
     [[nodiscard]] RequestBytes request_size() const noexcept;
     void time_request(const detail::Request& request) noexcept;
@@ -152,14 +176,20 @@ private:
     /// taken by await_opening, so the opener returns it.
     Iris::Result               _opening_failure = Iris::Result::success();
     std::optional<Opened>      _opened;     ///< emplaced before OPEN is published
-    Iris::FIFO::Queue<Iris::TileIndex> _wanted;     ///< tiles reads found missing, oldest first
+    Iris::FIFO::Queue<Iris::TileIndex> _wanted;     ///< tiles reads and want_tiles wanted, oldest first
+    /// The latest view want_tiles named: a WANTED tile's state word carries the view it is wanted in, and one
+    /// wanted in an earlier view is let go when a fetch pops it. 0 until want_tiles is first called.
+    std::atomic<std::uint64_t> _view {0};
+    /// Tiles let go and not yet reported, in the order they were: pushed by the fetch that popped them, taken by
+    /// want_tiles on the caller's thread.
+    Iris::FIFO::Queue<RemoteTile>      _released;
     /// Runs of a failed request's tiles not landed, each asked for again into the arena bytes its request
     /// reserved, before any wanted tile: they stay GETTING under the request's identity, so no other
     /// fetch claims them, and a retry needs no new room (decided 2026-12-08).
     Iris::FIFO::Queue<detail::Request> _retries;
     /// Tiles landed and not yet drained, in the order they landed: pushed on the network function's thread,
     /// taken on the caller's (drain_on_received_callbacks). Filled only for RemoteSlideOpenInfo::keep_retrieved_tile_indices.
-    Iris::FIFO::Queue<ReceivedTile>    _received;
+    Iris::FIFO::Queue<RemoteTile>    _received;
     std::atomic<std::uint64_t> _fetches {0};        ///< the last request identity handed out
     /// The link as the landed requests measured it: the fewest nanoseconds one took from hand-out to
     /// completion, and the most bytes per second one moved. Each only falls or only rises, by
