@@ -691,9 +691,12 @@ IrisSlide::ModelTrainer batched_trainer(std::uint32_t batch_tiles, std::shared_p
                         const std::lock_guard lock(device->mutex);
                         const bool is_held = device->calls.size() >= device->free_calls;
                         device->calls.push_back(batch.tiles);
-                        device->threads.emplace_back([device, is_held, inference, batch, done = std::move(done)] {
+                        // The thread names the device and owns no share of it: the test owns it, and its
+                        // destructor joins the threads, which a thread holding the last share would join itself.
+                        PlayedDevice* const played = device.get();
+                        device->threads.emplace_back([played, is_held, inference, batch, done = std::move(done)] {
                             std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                            while (is_held && device->held.load()) std::this_thread::sleep_for(encoder_test::POLL);
+                            while (is_held && played->held.load()) std::this_thread::sleep_for(encoder_test::POLL);
                             inference(batch, done);
                         });
                     };

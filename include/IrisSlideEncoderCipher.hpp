@@ -45,6 +45,7 @@ struct ModelTrainingInfo {
     std::uint32_t                  concurrency = 1;   ///< the encode's worker threads, which the trainer may use
 };
 
+// RTM Encode_29
 /// A batch of decoded tiles handed to a model's inference: `tiles` whole tiles one after another in
 /// `decoded`, each `tile_length` x `tile_length` RGB8 in row order, and as many floats in `corrections`
 /// for the inference to write: for each value, the amount in 0..1 a viewer adds to the value / 255
@@ -57,12 +58,14 @@ struct InferenceBatch {
     std::span<float>              corrections;
 };
 
+// RTM Encode_29
 /// An inference's completion: call it once, with the inference's Result, after the batch's corrections
 /// are written, from any thread, at any time after the inference is called, before it returns or after.
 /// A failed Result fails the encode with its message; a second call does nothing; a call after the
 /// encode was interrupted or the encoder dropped reaches nothing.
 using InferenceDone = std::function<void(Result result)>;
 
+// RTM Encode_29
 /// A model's inference over a batch of decoded tiles (InferenceBatch). It may return before it
 /// completes, as an asynchronous operation's initiating function does, so no encoder thread waits on a
 /// device; the encoder goes on from @p done. The encoder calls it on its worker threads, several at
@@ -74,6 +77,7 @@ using InferenceDone = std::function<void(Result result)>;
 /// destroyed from one of its own workers.
 using ModelInference = std::function<void(const InferenceBatch& batch, InferenceDone done)>;
 
+// RTM Encode_29
 /// The most tiles a model's inference may take a call (TrainedModel::batch_tiles): a batch the encoder
 /// holds in memory as decoded tiles and their corrections, about 0.98 MB a 256 tile.
 constexpr std::uint32_t INFERENCE_BATCH_MAX = 256;
@@ -86,7 +90,7 @@ constexpr std::uint32_t INFERENCE_BATCH_MAX = 256;
 struct TrainedModel {
     std::vector<std::uint8_t> onnx;
     ModelInference            correct = nullptr;
-    /// The tiles the encoder hands `correct` a call, 1 to INFERENCE_BATCH_MAX: the finest layer's tiles in
+    /// RTM Encode_29: the tiles the encoder hands `correct` a call, 1 to INFERENCE_BATCH_MAX: the finest layer's tiles in
     /// groups of this many in row-major order, the last group of a layer and of the samples fewer. 1, the
     /// CPU's choice, keeps the encode's workers inferring in parallel; a device's inference names the
     /// batch its dispatch runs fastest at, [N, 48, H, W] in the contract's terms.

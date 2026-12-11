@@ -33,10 +33,9 @@ constexpr std::size_t ROW_BLOCK = 4;
 
 /// ReLU as the scalar loop takes it, std::max(sum, 0.0F): 0 where the sum is below 0, the sum itself
 /// otherwise, so a -0 or a NaN is kept as std::max keeps it.
-template <class V>
-HWY_INLINE V relu (Lanes d, V sum)
+HWY_INLINE hn::VFromD<Lanes> relu (Lanes d, hn::VFromD<Lanes> sum)
 {
-    const V zero = hn::Zero(d);
+    const auto zero = hn::Zero(d);
     return hn::IfThenElse(hn::Lt(sum, zero), zero, sum);
 }
 

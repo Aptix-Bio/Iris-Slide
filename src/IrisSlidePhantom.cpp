@@ -719,10 +719,19 @@ bool Phantom_t::let_go(Iris::TileIndex tile)
     std::uint64_t seen = word.load(std::memory_order_acquire);
     const std::uint64_t view = _view.load(std::memory_order_acquire);
     if (!is_stale(seen, view)) return false;
-    // Kept for the report before the tile is set FREE, so a tile set FREE is always reported, even when the push
-    // throws: its queue entry is consumed, and a tile FREE and unreported would leave its caller awaiting it. A
+    // Kept for the report before the tile is set FREE, so a tile set FREE is reported whenever a report can be
+    // kept: its queue entry is consumed, and a tile FREE and unreported would leave its caller awaiting it. A
     // report of a tile a read wants again meanwhile only has its caller read it again.
-    _released.push(place_of(tile));
+    try {
+        _released.push(place_of(tile));
+    } catch (const std::bad_alloc&) {
+        // No report could be kept. The tile is set FREE all the same, so a later read or want_tiles wants it and
+        // queues it anew, where a tile left WANTED with its queue entry consumed would never be fetched; the
+        // throw reaches the fetch's caller, which so learns that a report was lost.
+        while (is_stale(seen, view))
+            if (word.compare_exchange_weak(seen, word_of(TileState::FREE), std::memory_order_acq_rel, std::memory_order_acquire)) break;
+        throw;
+    }
     // A lost compare-and-swap reloads `seen`: a read or want_tiles may have wanted it again meanwhile.
     while (is_stale(seen, view))
         if (word.compare_exchange_weak(seen, word_of(TileState::FREE), std::memory_order_acq_rel, std::memory_order_acquire)) return true;

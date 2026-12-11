@@ -260,7 +260,8 @@ QuantizedGraph quantize (const ConvGraph& graph, std::span<const std::span<const
 /// even, as ONNX's QuantizeLinear rounds, the hidden layer clamped to 0..255 and the output to int8,
 /// then the output dequantized by dequantization_scale and rounded to binary16, as the graph's
 /// output is; into @p corrections, tile_bytes floats in 0..1, pixels in row order, as
-/// tile_corrections writes them. What the encoder fits the codebook against.
+/// tile_corrections writes them, for each tile of @p decoded, whole tiles one after another, as the float
+/// pass takes them. What the encoder fits the codebook against.
 void tile_corrections (const QuantizedGraph& graph, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections);
 
 /// @p graph as an ONNX model (IR 10, opset 21) under MODEL_CONTRACT_RGB_CORRECTIONS as IFE 1.1 states

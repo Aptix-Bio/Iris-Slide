@@ -1375,13 +1375,16 @@ TEST_CASE("A remote slide's messages name its source only up to its query or fra
 {
     // A signed URL's token and a case identifier, which no message may show.
     const std::string shown = "https://host/slide.iris";
-    const std::string source = shown + "?X-Amz-Signature=secret-7f3a#case-1234";
+    // A credential in the URL's userinfo, which no message may show either (VisibleFirstFixes_43.7).
+    const std::string source = "https://reader:pass-91c2@host/slide.iris?X-Amz-Signature=secret-7f3a#case-1234";
     const auto check_message = [&shown](const Iris::Result& result) {
         INFO(result.message);
         CHECK(result.failed());
         CHECK_THAT(result.message, ContainsSubstring(shown));
         CHECK_THAT(result.message, !ContainsSubstring("secret-7f3a"));
         CHECK_THAT(result.message, !ContainsSubstring("case-1234"));
+        CHECK_THAT(result.message, !ContainsSubstring("pass-91c2"));
+        CHECK_THAT(result.message, !ContainsSubstring("reader"));
     };
     // Refused before any request: a request size whose least passes its most.
     IrisSlide::Slide never;

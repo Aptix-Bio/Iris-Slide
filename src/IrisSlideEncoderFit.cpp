@@ -155,18 +155,11 @@ TrainedModel model_of (const Model::QuantizedGraph& graph)
     TrainedModel model;
     const auto model_bytes = Model::onnx_model(graph);
     model.onnx.assign(model_bytes.begin(), model_bytes.end());
-    // RTM Encode_29: each tile of the batch in turn, completed before the call returns.
+    // RTM Encode_29: the batch through Model::tile_corrections, completed before the call returns.
     model.correct = [graph](const InferenceBatch& batch, const InferenceDone& done) {
         Result result = Result::success();
         try {
-            const std::size_t bytes = Model::tile_bytes(batch.tile_length);
-            if (batch.decoded.size() != std::size_t{batch.tiles} * bytes || batch.corrections.size() != batch.decoded.size())
-                throw std::invalid_argument("a batch of " + std::to_string(batch.tiles) + " tiles in " + std::to_string(batch.decoded.size()) +
-                                            " bytes into " + std::to_string(batch.corrections.size()) + " corrections; " +
-                                            std::to_string(bytes) + " each");
-            for (std::uint32_t tile = 0; tile < batch.tiles; ++tile)
-                Model::tile_corrections(graph, batch.decoded.subspan(tile * bytes, bytes), batch.tile_length,
-                                        batch.corrections.subspan(tile * bytes, bytes));
+            Model::tile_corrections(graph, batch.decoded, batch.tile_length, batch.corrections);
         } catch (const std::exception& e) {
             result = codec_failure(SlideError::ENCODER_FAILED, e.what());
         }

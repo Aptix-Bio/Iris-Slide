@@ -57,9 +57,11 @@ def _sent(connection: http.client.HTTPConnection, method: str, target: str, head
 
 # RTM Phantom_11
 def _shown(url: str) -> str:
-    """url as every message names it: up to its first ? or #, since a URL's query or fragment may carry a
-    signed URL's token or a case identifier, and a caller shows these messages."""
-    return re.split(r"[?#]", url, maxsplit=1)[0]
+    """url as every message names it: up to its first ? or #, and without its user:password@, since a URL's
+    query or fragment may carry a signed URL's token or a case identifier and its userinfo a credential, and a
+    caller shows these messages."""
+    kept = re.split(r"[?#]", url, maxsplit=1)[0]
+    return re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@", r"\1", kept)
 
 
 @contextlib.contextmanager

@@ -361,13 +361,14 @@ class RemoteSlideTest(unittest.TestCase):
     def test_a_refusal_names_the_source_only_up_to_its_query_or_fragment(self) -> None:
         # RTM Phantom_11
         shown = "ftp://host/slide.iris"
-        for source in (shown + "?X-Amz-Signature=secret-7f3a", shown + "#case-1234"):
+        for source in (shown + "?X-Amz-Signature=secret-7f3a", shown + "#case-1234", "ftp://reader:pass-91c2@host/slide.iris"):
             with self.subTest(source=source):
                 with self.assertRaises(ValueError) as refused:
                     Slide.open_remote_slide(source)
                 self.assertIn(shown, str(refused.exception))
                 self.assertNotIn("secret-7f3a", str(refused.exception))
                 self.assertNotIn("case-1234", str(refused.exception))
+                self.assertNotIn("pass-91c2", str(refused.exception))
         with RangeHost(b"\x5a" * 4096) as host:
             with self.assertRaises(RuntimeError) as refused:
                 Slide.open_remote_slide(f"{host.url}?X-Amz-Signature=secret-7f3a")

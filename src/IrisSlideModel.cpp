@@ -66,10 +66,13 @@ double cos_pi (double t) noexcept
 
 /// Each 8-bit value / EIGHT_BIT, the one division features_of takes of a byte, made once: the table's
 /// entries are the quotients themselves, so the inputs are the same bits (InferenceBatched_45.2).
-const std::array<float, 256>& unit_values () noexcept
+/// The values an 8-bit channel takes.
+constexpr std::size_t BYTE_VALUES = std::size_t {std::numeric_limits<std::uint8_t>::max()} + 1;
+
+const std::array<float, BYTE_VALUES>& unit_values () noexcept
 {
-    static const std::array<float, 256> values = [] {
-        std::array<float, 256> quotients {};
+    static const std::array<float, BYTE_VALUES> values = [] {
+        std::array<float, BYTE_VALUES> quotients {};
         for (std::uint32_t value = 0; value < quotients.size(); ++value) quotients[value] = static_cast<float>(value) / EIGHT_BIT;
         return quotients;
     }();
@@ -79,7 +82,7 @@ const std::array<float, 256>& unit_values () noexcept
 /// The 203 inputs of cell @p cell of @p decoded, of edge @p length, into @p out.
 void features_of (std::span<const std::uint8_t> decoded, std::uint32_t length, std::uint32_t cell, float* out) noexcept
 {
-    const std::array<float, 256>& unit = unit_values();
+    const std::array<float, BYTE_VALUES>& unit = unit_values();
     const std::uint32_t across = cells_across(length);
     const std::uint32_t row = cell / across, column = cell % across;
     std::array<float, CHANNELS> mean {};
@@ -150,6 +153,20 @@ void check_length (std::uint32_t length)
     if (length == 0 || length % CELL_SIDE != 0)
         throw std::invalid_argument("a tile length of " + std::to_string(length) + " pixels, which 4 x 4 cells do not divide");
 }
+
+/// A tile's bytes, once @p decoded is checked to hold whole tiles of @p tile_length and @p corrections as many
+/// values: the batch rule both inference passes take. Throws std::invalid_argument naming the sizes.
+std::size_t checked_batch (std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<const float> corrections)
+{
+    check_length(tile_length);
+    const std::size_t bytes = tile_bytes(tile_length);
+    if (decoded.empty() || decoded.size() % bytes != 0 || corrections.size() != decoded.size())
+        throw std::invalid_argument("tiles of " + std::to_string(decoded.size()) + " bytes into " + std::to_string(corrections.size()) +
+                                    " corrections; whole tiles of " + std::to_string(bytes) + " bytes each for a tile of " +
+                                    std::to_string(tile_length) + " pixels, and as many corrections");
+    return bytes;
+}
+
 
 } // namespace
 
@@ -656,12 +673,7 @@ TrainResult scored (const TrainDesc& desc, const Weights& w)
 // dense layer twice, which gives forward's bits on every target (IrisSlideSIMDDense.hpp).
 void tile_corrections (const Weights& weights, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections)
 {
-    check_length(tile_length);
-    const std::size_t bytes = tile_bytes(tile_length);
-    if (decoded.empty() || decoded.size() % bytes != 0 || corrections.size() != decoded.size())
-        throw std::invalid_argument("tiles of " + std::to_string(decoded.size()) + " bytes into " + std::to_string(corrections.size()) +
-                                    " corrections; whole tiles of " + std::to_string(bytes) + " bytes each for a tile of " +
-                                    std::to_string(tile_length) + " pixels, and as many corrections");
+    const std::size_t bytes = checked_batch(decoded, tile_length, corrections);
     const std::uint32_t across = cells_across(tile_length);
     const Iris::SIMD::DenseLayer hidden_layer {.weights = weights.first, .bias = weights.first_bias, .inputs = INPUTS, .units = HIDDEN, .relu = true};
     const Iris::SIMD::DenseLayer output_layer {.weights = weights.second, .bias = weights.second_bias, .inputs = HIDDEN, .units = OUTPUTS};
@@ -814,13 +826,11 @@ QuantizedGraph quantize (const ConvGraph& graph, std::span<const std::span<const
     return q;
 }
 
-void tile_corrections (const QuantizedGraph& graph, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections)
+namespace {
+/// One tile of @p graph's corrections (tile_corrections).
+void graph_tile_corrections (const QuantizedGraph& graph, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections)
 {
-    check_length(tile_length);
-    const std::size_t bytes = tile_bytes(tile_length);
-    if (decoded.size() != bytes || corrections.size() != bytes)
-        throw std::invalid_argument("a tile of " + std::to_string(decoded.size()) + " bytes into " + std::to_string(corrections.size()) +
-                                    " corrections; " + std::to_string(bytes) + " each for a tile of " + std::to_string(tile_length) + " pixels");
+    // Pre: one tile of tile_length, checked by tile_corrections.
     // The first layer's weights by patch value, as the cells read them.
     std::array<std::array<std::int32_t, PATCH_INPUTS>, HIDDEN> patch_weights {};
     for (std::uint32_t j = 0; j < HIDDEN; ++j)
@@ -848,6 +858,15 @@ void tile_corrections (const QuantizedGraph& graph, std::span<const std::uint8_t
                 Iris::File::half_to_float(Iris::File::float_to_half(static_cast<float>(level) * output_scale));
         }
     }
+}
+} // namespace
+
+// RTM Encode_29: a batch of tiles, each through the integer pass in turn, checked as the float pass checks one.
+void tile_corrections (const QuantizedGraph& graph, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections)
+{
+    const std::size_t bytes = checked_batch(decoded, tile_length, corrections);
+    for (std::size_t tile_at = 0; tile_at < decoded.size(); tile_at += bytes)
+        graph_tile_corrections(graph, decoded.subspan(tile_at, bytes), tile_length, corrections.subspan(tile_at, bytes));
 }
 
 std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph)

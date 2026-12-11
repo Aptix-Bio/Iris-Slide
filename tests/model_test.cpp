@@ -205,6 +205,28 @@ N::Weights random_weights(std::uint32_t seed)
 /// pass computes them in fp32: per cell from cell_features, each unit's bias and then each input's product
 /// added in input order, the product and the sum each rounded on its own, so the test's compiler cannot
 /// fuse them, whatever its contraction default.
+/// One dense layer of the scalar pass for one cell: each unit's bias, then each input's product added in
+/// input order, the product and the sum each rounded on its own, then ReLU where asked.
+template <std::size_t Inputs, std::size_t Units>
+std::array<float, Units> scalar_layer(const float* in, const std::array<float, Inputs * Units>& weights,
+                                      const std::array<float, Units>& bias, bool relu)
+{
+    std::array<float, Units> out {};
+    for (std::size_t u = 0; u < Units; ++u) {
+        float sum = bias[u];
+        for (std::size_t i = 0; i < Inputs; ++i) {
+            const float product = in[i] * weights[i * Units + u];
+            sum = sum + product;
+        }
+        out[u] = relu ? std::max(sum, 0.0F) : sum;
+    }
+    return out;
+}
+
+/// The corrections of each tile of @p tiles (whole tiles of @p length, one after another) as D40's scalar
+/// pass computes them in fp32, per cell from cell_features through scalar_layer twice, written apart from
+/// the library's code so the test's compiler cannot fuse a product into its sum, whatever its contraction
+/// default.
 std::vector<float> scalar_corrections(const N::Weights& w, std::span<const std::uint8_t> tiles, std::uint32_t length)
 {
     const std::size_t bytes = N::tile_bytes(length);
@@ -213,25 +235,13 @@ std::vector<float> scalar_corrections(const N::Weights& w, std::span<const std::
     for (std::size_t tile = 0; tile < tiles.size() / bytes; ++tile) {
         N::cell_features(tiles.subspan(tile * bytes, bytes), length, features);
         for (std::uint32_t cell = 0; cell < cells; ++cell) {
-            std::array<float, N::HIDDEN> hidden {};
-            for (std::uint32_t j = 0; j < N::HIDDEN; ++j) {
-                float sum = w.first_bias[j];
-                for (std::uint32_t i = 0; i < N::INPUTS; ++i) {
-                    const float product = features[std::size_t{cell} * N::INPUTS + i] * w.first[std::size_t{i} * N::HIDDEN + j];
-                    sum = sum + product;
-                }
-                hidden[j] = std::max(sum, 0.0F);
-            }
+            const auto hidden = scalar_layer<N::INPUTS, N::HIDDEN>(&features[std::size_t{cell} * N::INPUTS], w.first, w.first_bias, true);
+            const auto outputs = scalar_layer<N::HIDDEN, N::OUTPUTS>(hidden.data(), w.second, w.second_bias, false);
             const std::uint32_t row = cell / across, column = cell % across;
             for (std::uint32_t k = 0; k < N::OUTPUTS; ++k) {
-                float sum = w.second_bias[k];
-                for (std::uint32_t j = 0; j < N::HIDDEN; ++j) {
-                    const float product = hidden[j] * w.second[std::size_t{j} * N::OUTPUTS + k];
-                    sum = sum + product;
-                }
                 const std::uint32_t pixel = k / N::CHANNELS, ch = k % N::CHANNELS;
                 const std::uint32_t y = row * N::CELL_SIDE + pixel / N::CELL_SIDE, x = column * N::CELL_SIDE + pixel % N::CELL_SIDE;
-                out[tile * bytes + (std::size_t{y} * length + x) * N::CHANNELS + ch] = sum / N::CELL_FEATURE_SCALE;
+                out[tile * bytes + (std::size_t{y} * length + x) * N::CHANNELS + ch] = outputs[k] / N::CELL_FEATURE_SCALE;
             }
         }
     }
@@ -280,6 +290,29 @@ TEST_CASE("The model's inference over a batch of tiles is D40's scalar pass bit 
         CHECK(differ == 0);
     }
     hwy::SetSupportedTargetsForTest(0);
+}
+
+TEST_CASE("The batched inference draws the bits correct_tile draws through the scalar pass training runs", "[Encode_29]")
+{
+    // D40: inference (Iris::SIMD's dense layer) and training and scoring (the scalar forward pass) are two
+    // routes through the model's forward pass, which must give one result. correct_tile runs the scalar pass
+    // the trainer runs; each value it draws is the decoded value / 255 plus its correction, clamped to 0..1,
+    // times 255, which the test recomputes from tile_corrections' corrections, bit for bit.
+    const std::uint32_t length = GENERATE(TILE_SIDE, 36U);
+    const N::Weights weights = random_weights(13);
+    const auto tile = batch_of(1, length);
+    std::vector<float> corrections(tile.size()), drawn(tile.size());
+    N::tile_corrections(weights, tile, length, corrections);
+    N::correct_tile(weights, tile, length, drawn);
+    std::size_t differ = 0;
+    for (std::size_t at = 0; at < tile.size(); ++at) {
+        const float value = static_cast<float>(tile[at]) / N::EIGHT_BIT;
+        const float sum = value + corrections[at];
+        const float from_batch = std::clamp(sum, 0.0F, 1.0F) * N::EIGHT_BIT;
+        differ += std::bit_cast<std::uint32_t>(from_batch) != std::bit_cast<std::uint32_t>(drawn[at]);
+    }
+    INFO(differ << " of " << tile.size() << " values differ");
+    CHECK(differ == 0);
 }
 
 TEST_CASE("Iris::SIMD's dense layer keeps a -0 sum and a NaN through its ReLU as std::max keeps them, on every target", "[Encode_29]")
