@@ -22,16 +22,19 @@ namespace {
 constexpr std::size_t SAMPLES_RUN = 4;
 } // namespace
 
-ModelValidation validate_model (const TrainedModel& model, std::span<const ModelSample> samples, std::uint32_t tile_length)
+ModelValidation validate_model (const TrainedModel& model, std::span<const ModelSample> samples,
+                                std::span<const std::vector<float>> inferred, std::uint32_t tile_length)
 {
     const OnnxModel ort(model.onnx, tile_length, OnnxDevice::CPU);
     ModelValidation found;
-    std::vector<float> ran(Model::tile_bytes(tile_length)), own(ran.size());
+    if (!inferred.empty() && inferred.size() != samples.size())
+        throw std::invalid_argument("the model's own inference of " + std::to_string(inferred.size()) + " samples for " +
+                                    std::to_string(samples.size()));
+    std::vector<float> ran(Model::tile_bytes(tile_length));
     for (std::size_t at = 0; at < std::min(samples.size(), SAMPLES_RUN); ++at) {
         ort.run(samples[at].decoded, ran);
-        if (model.correct) {
-            const Result inferred = model.correct(samples[at].decoded, tile_length, own);
-            if (inferred.failed()) throw std::runtime_error("the slide's model does not run in ONNX Runtime: its own inference failed: " + inferred.message);
+        if (!inferred.empty()) {
+            const std::vector<float>& own = inferred[at];
             for (std::size_t value = 0; value < ran.size(); ++value)
                 found.largest_difference = std::max(found.largest_difference, std::abs(ran[value] - own[value]));
         }

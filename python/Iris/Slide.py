@@ -35,6 +35,7 @@ get_codec_version = _slide_module.get_codec_version
 open_remote_slide = _slide_module.open_remote_slide
 open_slide = _slide_module.open_slide
 validate_slide_path = _slide_module.validate_slide_path
+want_tiles = _slide_module.want_tiles
 
 __all__ = [
     'AssociatedImageEncoding',
@@ -64,5 +65,6 @@ __all__ = [
     'get_codec_version',
     'open_remote_slide',
     'open_slide',
-    'validate_slide_path'
+    'validate_slide_path',
+    'want_tiles'
 ]

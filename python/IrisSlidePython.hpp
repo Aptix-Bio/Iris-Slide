@@ -124,16 +124,38 @@ inline void _drain_on_received_callbacks (const Slide& slide, const py::function
 {
     std::vector<std::pair<std::uint32_t, std::uint32_t>> arrived;
     bool lost = false;
-    raise_if_failed(drain_on_received_callbacks(slide, [&arrived, &lost](std::span<const ReceivedTile> tiles) noexcept {
+    raise_if_failed(drain_on_received_callbacks(slide, [&arrived, &lost](std::span<const RemoteTile> tiles) noexcept {
         try {
             arrived.assign(tiles.size(), {});
-            std::ranges::transform(tiles, arrived.begin(), [](const ReceivedTile& tile) { return std::pair {tile.layer, tile.tile}; });
+            std::ranges::transform(tiles, arrived.begin(), [](const RemoteTile& tile) { return std::pair {tile.layer, tile.tile}; });
         } catch (const std::bad_alloc&) {
             lost = true;   // raised below as MemoryError, since the callback cannot throw
         }
     }));
     if (lost) throw std::bad_alloc();
     if (!arrived.empty()) on_tiles_received(arrived);
+}
+// RTM Phantom_10
+/// want_tiles with the caller's wanted tiles as (layer, tile) tuples and a Python callable taking a list of
+/// (layer, tile) tuples, called on this thread once with every tile let go since the last call, and not at
+/// all when none was.
+inline void _want_tiles (const Slide& slide, const std::vector<std::pair<std::uint32_t, std::uint32_t>>& wanted,
+                         const py::function& on_released)
+{
+    std::vector<RemoteTile> tiles(wanted.size());
+    std::ranges::transform(wanted, tiles.begin(), [](const auto& tile) { return RemoteTile {.layer = tile.first, .tile = tile.second}; });
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> released;
+    bool lost = false;
+    raise_if_failed(want_tiles(slide, tiles, [&released, &lost](std::span<const RemoteTile> let_go) noexcept {
+        try {
+            released.assign(let_go.size(), {});
+            std::ranges::transform(let_go, released.begin(), [](const RemoteTile& tile) { return std::pair {tile.layer, tile.tile}; });
+        } catch (const std::bad_alloc&) {
+            lost = true;   // raised below as MemoryError, since the callback cannot throw
+        }
+    }));
+    if (lost) throw std::bad_alloc();
+    if (!released.empty()) on_released(released);
 }
 // RTM Phantom_06
 /// The caches open_remote_slide opened through Iris.remote, with no network function of the caller's:
@@ -207,7 +229,7 @@ inline Slide _open_remote_slide (const std::string& source, const Context& conte
     const py::module_ remote_module = py::module_::import("Iris.remote");
     const bool served = remote_module.attr("serves")(source).cast<bool>();
     if (!network_fn && !served) throw std::invalid_argument
-        (source + " is not an HTTP or HTTPS URL, which open_remote_slide reads without a network_fn");
+        (shown_source(source) + " is not an HTTP or HTTPS URL, which open_remote_slide reads without a network_fn");   // RTM Phantom_11
     const py::function network = network_fn ? *network_fn : remote_module.attr("fetch").cast<py::function>();
     detail::Remote remote;
     raise_if_failed(detail::create_remote({.context = context, .source = source, .request_size = request_size,
@@ -840,6 +862,9 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
     m.def("drain_on_received_callbacks", &_drain_on_received_callbacks,
           "Calls on_tiles_received on this thread, once, with a list of (layer, tile) for every tile of the slide that arrived since the last drain, in the order they arrived, and not at all when none has. Kept only for a slide opened with keep_retrieved_tile_indices",
           py::arg("slide"), py::arg("on_tiles_received"));
+    m.def("want_tiles",         &_want_tiles,
+          "Says which tiles of the slide are still wanted, the tiles in view, as a list of (layer, tile): each not yet arrived nor in flight is wanted and queued, and a queued tile neither in the latest list nor read since is let go when fetch_tiles reaches it, and no request carries it. Calls on_released on this thread, once, with a list of (layer, tile) for every tile let go since the last call, and not at all when none was, so a caller awaiting them reads them again when they come back into view. Nothing for a slide opened from a file. Raises RuntimeError naming a layer or tile the slide does not have, nothing changed",
+          py::arg("slide"), py::arg("wanted"), py::arg("on_released"));
     m.def("open_slide",         &_open_slide,
           "Method to open a whole slide image file at the given file path with optional Iris Slide Context for efficiency and GPU optimizations as well as a write_access boolean flag request mutable access. Returns a NULL object on failure. For more information about failure, use validate_slide_path and examine the result.message",
           py::arg("file_path"),

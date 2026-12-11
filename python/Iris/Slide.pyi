@@ -31,5 +31,6 @@ from Iris.iris_core.Slide import get_codec_version
 from Iris.iris_core.Slide import open_remote_slide
 from Iris.iris_core.Slide import open_slide
 from Iris.iris_core.Slide import validate_slide_path
+from Iris.iris_core.Slide import want_tiles
 from __future__ import annotations
-__all__: list = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'CipherAppendInfo', 'CipherInfo', 'CipherStream', 'ClinicalEncoding', 'ClinicalStreamInfo', 'CodebookDtype', 'CodebookRole', 'Context', 'Encoding', 'FetchRequest', 'Metadata', 'MetadataType', 'ModelContract', 'Slide', 'SlideInfo', 'TileGetInfo', 'TileIndicesInfo', 'TileReadInfo', 'append_cipher', 'drain_on_received_callbacks', 'fetch_tiles', 'get_codec_version', 'open_remote_slide', 'open_slide', 'validate_slide_path']
+__all__: list = ['AssociatedImageEncoding', 'AssociatedImageInfo', 'Attributes', 'CipherAppendInfo', 'CipherInfo', 'CipherStream', 'ClinicalEncoding', 'ClinicalStreamInfo', 'CodebookDtype', 'CodebookRole', 'Context', 'Encoding', 'FetchRequest', 'Metadata', 'MetadataType', 'ModelContract', 'Slide', 'SlideInfo', 'TileGetInfo', 'TileIndicesInfo', 'TileReadInfo', 'append_cipher', 'drain_on_received_callbacks', 'fetch_tiles', 'get_codec_version', 'open_remote_slide', 'open_slide', 'validate_slide_path', 'want_tiles']

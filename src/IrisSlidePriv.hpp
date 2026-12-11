@@ -35,9 +35,39 @@
 
 #include <cstdint>
 #include <stdexcept>
+#include <algorithm>
 #include <string>
+#include <string_view>
 #include <utility>
 namespace IrisSlide {
+// RTM Phantom_11
+/// @p source as every message names it: up to its first `?` or `#`, and without a URL's `user:password@`, since
+/// a URL's query or fragment may carry a signed URL's token or a case identifier and its userinfo a credential, and a caller shows these messages (decided 2026-12-10). Here, beside the
+/// library's other private helpers, so the Python binding's own refusals name a source the same way.
+inline std::string shown_source(std::string_view source)
+{
+    // A URL's userinfo (user:password@ before the host) is dropped too, since it carries a credential.
+    const std::string_view kept = source.substr(0, source.find_first_of("?#"));
+    const std::size_t scheme = kept.find("://");
+    if (scheme == std::string_view::npos) return std::string(kept);
+    const std::size_t host = scheme + 3;
+    const std::size_t authority_end = std::min(kept.find('/', host), kept.size());
+    const std::size_t at = kept.substr(host, authority_end - host).rfind('@');
+    if (at == std::string_view::npos) return std::string(kept);
+    return std::string(kept.substr(0, host)) + std::string(kept.substr(host + at + 1));
+}
+
+// RTM Phantom_10
+/// The global index of @p layer's first tile in @p extent: IFE's global tile indexing numbers every tile of a
+/// layer before the next layer's. @p layer is at most the extent's layer count.
+inline std::uint64_t first_global_tile (const Iris::Extent& extent, std::uint32_t layer) noexcept
+{
+    std::uint64_t first = 0;
+    for (std::uint32_t before = 0; before < layer; ++before)
+        first += std::uint64_t {extent.layers[before].xTiles} * extent.layers[before].yTiles;
+    return first;
+}
+
 // RTM Api_06
 /// Every failure the codec reports: its own domain and code, the message
 /// naming the offending value, and the caller's file and line (an Iris::Location).

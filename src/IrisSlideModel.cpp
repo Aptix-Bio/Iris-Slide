@@ -63,9 +63,25 @@ double cos_pi (double t) noexcept
 
 // MARK: - The model's arithmetic
 
+/// Each 8-bit value / EIGHT_BIT, the one division features_of takes of a byte, made once: the table's
+/// entries are the quotients themselves, so the inputs are the same bits (InferenceBatched_45.2).
+/// The values an 8-bit channel takes.
+constexpr std::size_t BYTE_VALUES = std::size_t {std::numeric_limits<std::uint8_t>::max()} + 1;
+
+const std::array<float, BYTE_VALUES>& unit_values () noexcept
+{
+    static const std::array<float, BYTE_VALUES> values = [] {
+        std::array<float, BYTE_VALUES> quotients {};
+        for (std::uint32_t value = 0; value < quotients.size(); ++value) quotients[value] = static_cast<float>(value) / EIGHT_BIT;
+        return quotients;
+    }();
+    return values;
+}
+
 /// The 203 inputs of cell @p cell of @p decoded, of edge @p length, into @p out.
 void features_of (std::span<const std::uint8_t> decoded, std::uint32_t length, std::uint32_t cell, float* out) noexcept
 {
+    const std::array<float, BYTE_VALUES>& unit = unit_values();
     const std::uint32_t across = cells_across(length);
     const std::uint32_t row = cell / across, column = cell % across;
     std::array<float, CHANNELS> mean {};
@@ -73,7 +89,7 @@ void features_of (std::span<const std::uint8_t> decoded, std::uint32_t length, s
         float sum = 0.0F;
         for (std::uint32_t r = 0; r < CELL_SIDE; ++r)
             for (std::uint32_t c = 0; c < CELL_SIDE; ++c)
-                sum += static_cast<float>(decoded[(std::size_t{row * CELL_SIDE + r} * length + column * CELL_SIDE + c) * CHANNELS + ch]) / EIGHT_BIT;
+                sum += unit[decoded[(std::size_t{row * CELL_SIDE + r} * length + column * CELL_SIDE + c) * CHANNELS + ch]];
         mean[ch] = sum / static_cast<float>(CELL_PIXELS);
     }
     for (std::uint32_t R = 0; R < PATCH_SIDE; ++R) {
@@ -82,7 +98,7 @@ void features_of (std::span<const std::uint8_t> decoded, std::uint32_t length, s
             const std::int64_t x = std::int64_t{column} * CELL_SIDE - PATCH_MARGIN + C;
             const bool inside = y >= 0 && y < length && x >= 0 && x < length;
             for (std::uint32_t ch = 0; ch < CHANNELS; ++ch) {
-                const float value = inside ? static_cast<float>(decoded[(static_cast<std::size_t>(y) * length + static_cast<std::size_t>(x)) * CHANNELS + ch]) / EIGHT_BIT : 0.0F;
+                const float value = inside ? unit[decoded[(static_cast<std::size_t>(y) * length + static_cast<std::size_t>(x)) * CHANNELS + ch]] : 0.0F;
                 out[(R * PATCH_SIDE + C) * CHANNELS + ch] = (value - mean[ch]) * CELL_FEATURE_SCALE;
             }
         }
@@ -434,17 +450,6 @@ constexpr std::size_t first_at (std::uint32_t j, std::uint32_t k) noexcept
     return ((std::size_t{j} * OUTPUTS + channel) * CONV_SIDE + R / CELL_SIDE) * CONV_SIDE + C / CELL_SIDE;
 }
 
-/// @p sum x 2^-@p shift rounded to the nearest integer, ties to even, as ONNX's QuantizeLinear rounds
-/// (https://onnx.ai/onnx/operators/onnx__QuantizeLinear.html, read 2026-12-06).
-constexpr std::int64_t round_shift (std::int64_t sum, std::int32_t shift) noexcept
-{
-    if (shift <= 0) return sum * (std::int64_t{1} << -shift);
-    const std::int64_t whole = sum >> shift;   // floor, for either sign
-    const std::int64_t rest = sum - (whole << shift);
-    const std::int64_t half = std::int64_t{1} << (shift - 1);
-    return rest > half || (rest == half && (whole & 1) != 0) ? whole + 1 : whole;
-}
-
 /// The smallest exponent e with 2^e at least @p value, which is positive and finite.
 std::int32_t exponent_holding (double value) noexcept
 {
@@ -626,30 +631,6 @@ TrainResult scored (const TrainDesc& desc, const Weights& w)
     return result;
 }
 
-void tile_corrections (const Weights& weights, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections)
-{
-    check_length(tile_length);
-    const std::size_t bytes = tile_bytes(tile_length);
-    if (decoded.size() != bytes || corrections.size() != bytes)
-        throw std::invalid_argument("a tile of " + std::to_string(decoded.size()) + " bytes into " + std::to_string(corrections.size()) +
-                                    " corrections; " + std::to_string(bytes) + " each for a tile of " + std::to_string(tile_length) + " pixels");
-    const std::uint32_t across = cells_across(tile_length), cells = cells_of(tile_length);
-    std::array<float, INPUTS> input {};
-    std::array<float, HIDDEN> hidden {};
-    std::array<float, OUTPUTS> output {};
-    for (std::uint32_t cell = 0; cell < cells; ++cell) {
-        features_of(decoded, tile_length, cell, input.data());
-        forward(weights, input.data(), hidden.data(), output.data());
-        const std::uint32_t row = cell / across, column = cell % across;
-        for (std::uint32_t pixel = 0; pixel < CELL_PIXELS; ++pixel) {
-            const std::uint32_t r = pixel / CELL_SIDE, c = pixel % CELL_SIDE;
-            for (std::uint32_t ch = 0; ch < CHANNELS; ++ch)
-                corrections[(std::size_t{row * CELL_SIDE + r} * tile_length + column * CELL_SIDE + c) * CHANNELS + ch] =
-                    output[pixel * CHANNELS + ch] / CELL_FEATURE_SCALE;
-        }
-    }
-}
-
 void correct_tile (const Weights& weights, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrected)
 {
     check_length(tile_length);
@@ -782,42 +763,6 @@ QuantizedGraph quantize (const ConvGraph& graph, std::span<const std::span<const
     quantize_layer(graph.second, graph.second_bias, std::ldexp(double{INPUT_SCALE}, q.hidden_exponent), second_highest - MAX_SHIFT, second_highest,
                    q.second, q.second_bias, q.second_exponent, "second");
     return q;
-}
-
-void tile_corrections (const QuantizedGraph& graph, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections)
-{
-    check_length(tile_length);
-    const std::size_t bytes = tile_bytes(tile_length);
-    if (decoded.size() != bytes || corrections.size() != bytes)
-        throw std::invalid_argument("a tile of " + std::to_string(decoded.size()) + " bytes into " + std::to_string(corrections.size()) +
-                                    " corrections; " + std::to_string(bytes) + " each for a tile of " + std::to_string(tile_length) + " pixels");
-    // The first layer's weights by patch value, as the cells read them.
-    std::array<std::array<std::int32_t, PATCH_INPUTS>, HIDDEN> patch_weights {};
-    for (std::uint32_t j = 0; j < HIDDEN; ++j)
-        for (std::uint32_t k = 0; k < PATCH_INPUTS; ++k) patch_weights[j][k] = graph.first[first_at(j, k)];
-    const float output_scale = dequantization_scale(graph);
-    const std::uint32_t across = cells_across(tile_length);
-    Patch levels {};
-    std::array<std::int64_t, HIDDEN> hidden {};
-    for (std::uint32_t cell = 0; cell < cells_of(tile_length); ++cell) {
-        const std::uint32_t row = cell / across, column = cell % across;
-        patch_levels(decoded, tile_length, row, column, levels);
-        for (std::uint32_t j = 0; j < HIDDEN; ++j) {
-            std::int64_t sum = graph.first_bias[j];
-            for (std::uint32_t k = 0; k < PATCH_INPUTS; ++k) sum += std::int64_t{patch_weights[j][k]} * levels[k];
-            hidden[j] = std::clamp<std::int64_t>(round_shift(sum, hidden_shift(graph, j)), 0, HIDDEN_LEVEL_MAX);
-        }
-        for (std::uint32_t k = 0; k < OUTPUTS; ++k) {
-            std::int64_t sum = graph.second_bias[k];
-            for (std::uint32_t j = 0; j < HIDDEN; ++j) sum += std::int64_t{graph.second[std::size_t{k} * HIDDEN + j]} * hidden[j];
-            const std::int64_t level = std::clamp<std::int64_t>(round_shift(sum, output_shift(graph, k)), OUTPUT_LEVEL_MIN, OUTPUT_LEVEL_MAX);
-            // Output k is pixel (r, c)'s channel ch of the cell: k = (r * 4 + c) * 3 + ch.
-            const std::uint32_t pixel = k / CHANNELS, r = pixel / CELL_SIDE, c = pixel % CELL_SIDE, ch = k % CHANNELS;
-            // The product is exact in float32 (8 bits times binary16's 11); the graph's output rounds it to binary16.
-            corrections[(std::size_t{row * CELL_SIDE + r} * tile_length + column * CELL_SIDE + c) * CHANNELS + ch] =
-                Iris::File::half_to_float(Iris::File::float_to_half(static_cast<float>(level) * output_scale));
-        }
-    }
 }
 
 std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph)

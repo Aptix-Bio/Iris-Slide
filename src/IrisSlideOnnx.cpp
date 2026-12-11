@@ -111,19 +111,23 @@ OnnxModel::OnnxModel (std::span<const std::uint8_t> onnx, std::uint32_t tile_len
 
 OnnxModel::~OnnxModel () = default;
 
+// RTM Encode_29: a batch of whole tiles in one run, [N, 48, cells, cells], as the contract names N.
 void OnnxModel::run (std::span<const std::uint8_t> decoded, std::span<float> corrections) const
 {
     const std::uint32_t length = _session->length;
     const std::int64_t cells = _session->cells;
-    if (decoded.size() != Model::tile_bytes(length) || corrections.size() != decoded.size())
-        refuse("a tile of " + std::to_string(decoded.size()) + " bytes into " + std::to_string(corrections.size()) + " corrections; " +
-               std::to_string(Model::tile_bytes(length)) + " each");
-    // The contract's input: [1, 48, cells, cells] fp16, each value / 255.
+    const std::size_t bytes = Model::tile_bytes(length);
+    if (decoded.empty() || decoded.size() % bytes != 0 || corrections.size() != decoded.size())
+        refuse("tiles of " + std::to_string(decoded.size()) + " bytes into " + std::to_string(corrections.size()) +
+               " corrections; whole tiles of " + std::to_string(bytes) + " bytes each, and as many corrections");
+    const auto tiles = static_cast<std::int64_t>(decoded.size() / bytes);
+    // The contract's input: [N, 48, cells, cells] fp16, each value / 255, the tiles one after another.
     std::vector<Ort::Float16_t> input(decoded.size());
     for (std::size_t at = 0; at < decoded.size(); ++at)
-        input[contract_index(at, length)] = Ort::Float16_t::FromBits(Iris::File::float_to_half(static_cast<float>(decoded[at]) / EIGHT_BIT_MAX));
+        input[at / bytes * bytes + contract_index(at % bytes, length)] =
+            Ort::Float16_t::FromBits(Iris::File::float_to_half(static_cast<float>(decoded[at]) / EIGHT_BIT_MAX));
     const Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-    const std::array<std::int64_t, 4> shape {1, CONTRACT_CHANNELS, cells, cells};
+    const std::array<std::int64_t, 4> shape {tiles, CONTRACT_CHANNELS, cells, cells};
     const char* inputs[] = {_session->input.c_str()};
     const char* outputs[] = {_session->output.c_str()};
     Ort::Value tensor = Ort::Value::CreateTensor<Ort::Float16_t>(memory, input.data(), input.size(), shape.data(), shape.size());
@@ -131,14 +135,14 @@ void OnnxModel::run (std::span<const std::uint8_t> decoded, std::span<float> cor
     try {
         ran = _session->session->Run(Ort::RunOptions {nullptr}, inputs, &tensor, 1, outputs, 1);
     } catch (const Ort::Exception& e) {
-        refuse(std::string("it does not run on a ") + std::to_string(length) + "-pixel tile: " + e.what());
+        refuse(std::string("it does not run on ") + std::to_string(tiles) + " tiles of " + std::to_string(length) + " pixels: " + e.what());
     }
     if (ran.front().GetTensorTypeAndShapeInfo().GetShape() != std::vector<std::int64_t>(shape.begin(), shape.end()))
-        refuse("its corrections for a tile of " + std::to_string(cells) + " x " + std::to_string(cells) + " cells are not [1, 48, " +
-               std::to_string(cells) + ", " + std::to_string(cells) + "]");
+        refuse("its corrections for " + std::to_string(tiles) + " tiles of " + std::to_string(cells) + " x " + std::to_string(cells) +
+               " cells are not [" + std::to_string(tiles) + ", 48, " + std::to_string(cells) + ", " + std::to_string(cells) + "]");
     const Ort::Float16_t* values = ran.front().GetTensorData<Ort::Float16_t>();
     for (std::size_t at = 0; at < decoded.size(); ++at) {
-        corrections[at] = Iris::File::half_to_float(values[contract_index(at, length)].val);
+        corrections[at] = Iris::File::half_to_float(values[at / bytes * bytes + contract_index(at % bytes, length)].val);
         if (!std::isfinite(corrections[at])) refuse("a correction it gives is not finite");
     }
 }

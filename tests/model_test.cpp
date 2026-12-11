@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -26,6 +27,10 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include "IrisSlideModel.hpp"
+#if IRIS_SLIDE_ONNX_RUNTIME
+#include "IrisSlideOnnx.hpp"
+#include "IrisSlideModelValidation.hpp"
+#endif
 #include "encoder_test_support.hpp"
 
 namespace N = IrisSlide::Model;
@@ -218,6 +223,23 @@ TEST_CASE("The trained weights are the same bits for any thread count, and on ev
     INFO("FNV-1a of the weights: 0x" << std::hex << hash_of(one.weights));
     CHECK(hash_of(one.weights) == 0xF83955F06215E4F5ULL);
 }
+
+namespace {
+/// Per-cell outputs, `outputs[cell * OUTPUTS + k]`, as a tile's values in row order, each divided by @p divisor:
+/// the layout corrections take.
+std::vector<float> in_value_order(const std::vector<double>& outputs, std::uint32_t length, double divisor)
+{
+    const std::uint32_t across = N::cells_across(length);
+    std::vector<float> values(N::tile_bytes(length));
+    for (std::size_t at = 0; at < values.size(); ++at) {
+        const std::size_t pixel = at / N::CHANNELS, x = pixel % length, y = pixel / length;
+        const std::size_t cell = (y / N::CELL_SIDE) * across + x / N::CELL_SIDE;
+        const std::size_t k = ((y % N::CELL_SIDE) * N::CELL_SIDE + x % N::CELL_SIDE) * N::CHANNELS + at % N::CHANNELS;
+        values[at] = static_cast<float>(outputs[cell * N::OUTPUTS + k] / divisor);
+    }
+    return values;
+}
+} // namespace
 
 TEST_CASE("The trained model is quantized as it ships: each weight column on the int8 levels of an fp16 scale, each bias fp16", "[Encode_20]")
 {
@@ -443,18 +465,26 @@ TEST_CASE("The quantized graph keeps D41's profile: int8 weights, every shift 0 
         if (folded.first[at] == 0.0F) CHECK(g.first[at] == 0);
 }
 
-TEST_CASE("The encoder's integer inference is ONNX's QLinearConv, QLinearConv and DequantizeLinear on the quantized graph, value for value",
-          "[Encode_20]")
+#if IRIS_SLIDE_ONNX_RUNTIME
+TEST_CASE("ONNX Runtime's run of the quantized graph is ONNX's QLinearConv, QLinearConv and DequantizeLinear, value for value",
+          "[Encode_20][Encode_29]")
 {
-    // The encoder fits the codebook against these corrections, so a cell's entry is chosen against
-    // the correction a viewer computes from the same graph (D41); the reference here is ONNX's real
-    // arithmetic over the 3 x 3 graph, written apart from the encoder's shifts and patch gather.
+    // The encoder's CPU inference is ONNX Runtime's run of the slide's own graph (OrtInference_45.14), and
+    // it fits the codebook and picks each cell's entry against these corrections, so the slide's indices are
+    // the same bits on every machine only if ONNX Runtime's integer run is exact (D40, D41). The reference
+    // is ONNX's arithmetic over the 3 x 3 graph, written in this test apart from ONNX Runtime.
     const std::uint32_t length = GENERATE(TILE_SIDE, 36U);
     const Tiles tiles(2, 1, length);
     const N::QuantizedGraph g = quantized_on(tiles, length).graph;
     const auto& tile = tiles.decoded.back();
     std::vector<float> corrections(tile.size());
-    N::tile_corrections(g, tile, length, corrections);
+    const std::vector<std::uint8_t> onnx = N::onnx_model(g);
+    const IrisSlide::OnnxModel session(onnx, length, IrisSlide::OnnxDevice::CPU);
+    session.run(tile, corrections);
+    // A batch that is not whole tiles is refused naming the sizes, nothing run.
+    std::vector<float> short_corrections(tile.size() - 1);
+    CHECK_THROWS_WITH(session.run(std::span(tile).first(tile.size() - 1), short_corrections),
+                      Catch::Matchers::ContainsSubstring("whole tiles of " + std::to_string(tile.size()) + " bytes each"));
     const std::vector<double> expected = quantized_graph_outputs(g, tile, length);
     const std::uint32_t across = N::cells_across(length);
     std::size_t differing = 0;
@@ -467,15 +497,40 @@ TEST_CASE("The encoder's integer inference is ONNX's QLinearConv, QLinearConv an
     INFO("tile length " << length);
     CHECK(differing == 0);
 }
+#endif
+
+#if IRIS_SLIDE_ONNX_RUNTIME
+TEST_CASE("ONNX Runtime's run of the fp16 graph agrees with the model's arithmetic within the bar validation keeps", "[Encode_20][Encode_24]")
+{
+    // The fp16 model's inference is ONNX Runtime's run of its folded graph in binary16, which rounds where the
+    // model's arithmetic (model_outputs, in double) does not: held to ONNX_RUNTIME_AGREEMENT (D39, D46's
+    // amendment: two levels on Linux arm64, whose ONNX Runtime computes fp16 natively), and printed.
+    const Tiles tiles(2, 1);
+    const N::Weights weights = N::train({.train = tiles.train, .held_out = tiles.held_out, .tile_length = TILE_SIDE,
+                                         .recipe = short_recipe(), .threads = 4}).weights;
+    const auto& tile = tiles.decoded.back();
+    const std::vector<float> expected = in_value_order(model_outputs(weights, tile, TILE_SIDE), TILE_SIDE, N::CELL_FEATURE_SCALE);
+    const std::vector<std::uint8_t> onnx = N::onnx_model(N::fold(weights));
+    const IrisSlide::OnnxModel session(onnx, TILE_SIDE, IrisSlide::OnnxDevice::CPU);
+    std::vector<float> ran(tile.size());
+    session.run(tile, ran);
+    float largest = 0.F;
+    for (std::size_t at = 0; at < ran.size(); ++at) largest = std::max(largest, std::abs(ran[at] - expected[at]));
+    std::printf("ONNX Runtime's fp16 run against the model's arithmetic: largest difference %.6f (%.3f 8-bit levels)\n", double(largest),
+                double(largest) * 255.0);
+    CHECK(largest < IrisSlide::ONNX_RUNTIME_AGREEMENT);
+}
+#endif
 
 TEST_CASE("The quantized model corrects held-out tiles about as well as the fp16 model it was made from", "[Encode_20]")
 {
     const Tiles tiles(3, 1);
     const Quantized q = quantized_on(tiles);
     const N::TrainingTile& held = tiles.held_out.front();
-    std::vector<float> fp16(held.decoded.size()), integer(held.decoded.size());
-    N::tile_corrections(q.trained.weights, held.decoded, TILE_SIDE, fp16);
-    N::tile_corrections(q.graph, held.decoded, TILE_SIDE, integer);
+    // The fp16 model's corrections and the quantized graph's, each from the test's own transcription of the
+    // model's arithmetic (model_outputs, quantized_graph_outputs), in the tile's value order.
+    const std::vector<float> fp16 = in_value_order(model_outputs(q.trained.weights, held.decoded, TILE_SIDE), TILE_SIDE, N::CELL_FEATURE_SCALE);
+    const std::vector<float> integer = in_value_order(quantized_graph_outputs(q.graph, held.decoded, TILE_SIDE), TILE_SIDE, 1.0);
     const double decoded = psnr_of(corrected_by(held.decoded, std::vector<float>(held.decoded.size())), held.source);
     const double fp16_psnr = psnr_of(corrected_by(held.decoded, fp16), held.source);
     const double integer_psnr = psnr_of(corrected_by(held.decoded, integer), held.source);
@@ -547,3 +602,32 @@ TEST_CASE("The C++ trainer on a real slide's training window, against the resear
     }
     CHECK(result.model_psnr > result.decoded_psnr);
 }
+
+#if IRIS_SLIDE_ONNX_RUNTIME
+TEST_CASE("Timing: one 256 tile's inference through ONNX Runtime, and a batch of 8, on one thread", "[.][Encode_28][benchmark]")
+{
+    // EncodeRateBaseline_45.1: hidden from the default run; prints milliseconds a tile, the best of REPEATS
+    // runs, of the encoder's inference (ONNX Runtime's CPU run of the slide's graph), uint8 and fp16.
+    constexpr int REPEATS = 20;
+    const Tiles tiles(2, 0);
+    const Quantized q = quantized_on(tiles);
+    for (const bool quantized : {true, false}) {
+        const std::vector<std::uint8_t> onnx = quantized ? N::onnx_model(q.graph) : N::onnx_model(N::fold(q.trained.weights));
+        const IrisSlide::OnnxModel session(onnx, TILE_SIDE, IrisSlide::OnnxDevice::CPU);
+        for (const std::uint32_t count : {1U, 8U}) {
+            std::vector<std::uint8_t> batch;
+            for (std::uint32_t at = 0; at < count; ++at) batch.insert(batch.end(), tiles.decoded[at % 2].begin(), tiles.decoded[at % 2].end());
+            std::vector<float> corrections(batch.size());
+            double best = 1e30;
+            for (int at = 0; at < REPEATS; ++at) {
+                const auto start = std::chrono::steady_clock::now();
+                session.run(batch, corrections);
+                best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+            }
+            std::printf("ONNX Runtime, %s model: %u tiles of 256, %.3f ms a tile (best of %d)\n", quantized ? "uint8" : "fp16", count,
+                        best / count, REPEATS);
+        }
+    }
+    SUCCEED();
+}
+#endif

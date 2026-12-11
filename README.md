@@ -120,7 +120,7 @@ A remote read works in five steps:
 4. The reply is written straight into the local cache, and each tile becomes readable as soon as its bytes arrive.
 5. The caller is told which tiles arrived, on its own thread.
 
-The C++ library holds no network library: the caller brings a network function that reads a byte range into the memory the library names (`include/IrisSlideRemote.hpp`). `open_remote_slide` opens the slide through it, as `open_slide` opens a local file, and returns once the structure has arrived. The `Slide` keeps no network function, and its reads never wait: a tile not yet arrived reads as not resident and is queued. The caller then calls `fetch_tiles` with its network function until it hands out nothing, which puts a request for every run of wanted tiles in flight at once, and `drain_on_received_callbacks` on its own thread to learn which tiles arrived. Python offers the same calls for a network function of the caller's own (`Slide.open_remote_slide(source, network_fn=...)`, `Slide.fetch_tiles`, `Slide.drain_on_received_callbacks`).
+The C++ library holds no network library: the caller brings a network function that reads a byte range into the memory the library names (`include/IrisSlideRemote.hpp`). `open_remote_slide` opens the slide through it, as `open_slide` opens a local file, and returns once the structure has arrived. The `Slide` keeps no network function, and its reads never wait: a tile not yet arrived reads as not resident and is queued. The caller then calls `fetch_tiles` with its network function until it hands out nothing, which puts a request for every run of wanted tiles in flight at once, and `drain_on_received_callbacks` on its own thread to learn which tiles arrived. After a pan, `want_tiles` names the tiles still in view, so the queued tiles that left it are let go before they are fetched and handed back to the caller. Python offers the same calls for a network function of the caller's own (`Slide.open_remote_slide(source, network_fn=...)`, `Slide.fetch_tiles`, `Slide.drain_on_received_callbacks`, `Slide.want_tiles`).
 
 # Installation
 
@@ -221,6 +221,7 @@ const irisSlide = await createModule();
 - `--memory-budget`: GiB held at once at most (default: half of physical memory); under the system's memory pressure the encoder holds less
 - `-c, --concurrency`: worker threads (default: every core)
 - `--model`: the slide's model, trained on its own tiles and written in its CIPHER block: `reference` (the default) or `none`
+- `--precision`: the reference model's arithmetic: `uint8` quantized, the same slide on every machine, or `fp16` (default `uint8` for one focal plane, `fp16` for a Z-stack); the encoder infers through ONNX Runtime, so the reference model needs a build with `IRIS_SLIDE_ONNX_RUNTIME=ON`
 - `--codebook`: the codebook's entries, added after the model; `0` for the model alone (default 16)
 - `--lambda`: the codebook's rate weight, a cell's entry costing its squared error plus λ times its bits (default 30)
 - `--samples`: the tissue tiles the model trains on, a quarter held out (default 64)

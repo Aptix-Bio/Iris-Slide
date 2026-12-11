@@ -30,6 +30,11 @@ else()
     set(iris_slide_onnx_default OFF)
 endif()
 option(IRIS_SLIDE_ONNX_RUNTIME "Run a slide's model through ONNX Runtime: read_tile's cipher and the encoder's check (vcpkg.json's onnxruntime feature)" ${iris_slide_onnx_default})
+# RTM Encode_29 (DeviceHooks_45.4, ARCHITECTURE D42 amended 2026-12-11): the encoder trains and infers the
+# reference model through a trainer a parent build defines for its GPU device (src/IrisSlideDeviceHooks.hpp).
+# A parent build that sets it links that definition into every target that compiles the encoder; the open
+# build leaves it off and calls no hook.
+option(IRIS_SLIDE_DEVICE_HOOKS "Train and infer the encoder's reference model through the device hook a parent build defines" OFF)
 
 # VcpkgCaching_2 (RTM Build_01, Build_05): every dependency, first-party and third-party, comes
 # from vcpkg.json through cmake/toolchains/vcpkg.cmake, prebuilt from vcpkg's binary cache,
@@ -263,6 +268,11 @@ function(iris_slide_compile_settings target)
         target_compile_options(${target} PRIVATE /utf-8)
     endif()
 endfunction()
+# RTM Encode_29: the settings a target compiling the encoder's sources takes beside those: whether it calls
+# the device hook (IRIS_SLIDE_DEVICE_HOOKS), which the parent build that sets the option defines.
+function(iris_slide_encoder_settings target)
+    target_compile_definitions(${target} PRIVATE IRIS_SLIDE_DEVICE_HOOKS=$<BOOL:${IRIS_SLIDE_DEVICE_HOOKS}>)
+endfunction()
 add_library(
     IrisSlideLib OBJECT
     ${IrisSlideSources}
@@ -330,6 +340,7 @@ if (IRIS_BUILD_ENCODER AND (IRIS_BUILD_SHARED OR IRIS_BUILD_STATIC))
         ${SLIDE_SOURCE_DIR}/EncoderMain.cpp
     )
     iris_slide_compile_settings(IrisSlideEncoder)
+    iris_slide_encoder_settings(IrisSlideEncoder)
     target_link_libraries (
         IrisSlideEncoder
         PRIVATE Iris::IrisHeaders IrisFileExtensionStatic
@@ -469,6 +480,7 @@ if(IRIS_BUILD_PYTHON)
             ${PROJECT_SOURCE_DIR}/python/IrisEncoderPython.cpp
         )
         iris_slide_compile_settings(IrisSlideEncoderPython)
+        iris_slide_encoder_settings(IrisSlideEncoderPython)
         set_property(
             TARGET IrisSlideEncoderPython
             PROPERTY OUTPUT_NAME encoder

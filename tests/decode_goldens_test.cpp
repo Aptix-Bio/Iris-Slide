@@ -541,6 +541,14 @@ constexpr double ROUND_TRIP_TOLERANCE_DB = 0.01;
 constexpr double LOG_PRECISION_DB = 0.0001;
 /// The log's score keys, in the order a DECODE_GOLDEN_CIPHER_SCORES row holds their values.
 constexpr std::array<std::string_view, 4> SCORE_KEYS {"final_psnr_db", "final_ssim", "network_psnr_db", "decoded_psnr_db"};
+/// How far an fp16 re-encode's model and final scores may sit from the hosted golden's pins (OrtInference_45.14):
+/// its inference is ONNX Runtime's binary16 run, which rounds by the machine's ONNX Runtime, two 8-bit levels at
+/// most a value (D46's amendment); measured 2026-12-11 on macOS arm64 at 0.0005 dB and 0.000007 SSIM. The scores
+/// as decoded and the quantized model's are exact.
+constexpr double FP16_PIN_TOLERANCE_DB = 0.02;
+constexpr double FP16_PIN_TOLERANCE_SSIM = 0.0002;
+/// Whether a round trip's scores are pinned exactly, the quantized model's, or within FP16_PIN_TOLERANCE_*.
+enum class PinRule : std::uint8_t { EXACT, FP16_TOLERANCE };
 
 /// The value of @p key in the encoder's log at @p path.
 std::string log_value(const std::filesystem::path& path, std::string_view key)
@@ -617,7 +625,7 @@ RoundTrip round_trip(IrisSlide::Encoding encoding, IrisSlide::ModelPrecision pre
 /// Checks @p trip against the encoder's log and, for a cipher golden, the log against its pins: with
 /// ONNX Runtime, read_tile returns the tile corrected by the slide's model and codebook, the encoder's
 /// final score; without it, the tile as decoded, the encoder's decoded score.
-void check_round_trip(const RoundTrip& trip, std::string_view golden)
+void check_round_trip(const RoundTrip& trip, std::string_view golden, PinRule rule)
 {
     const double logged_decoded = std::stod(log_value(trip.log, "decoded_psnr_db"));
     const double logged_model = std::stod(log_value(trip.log, "network_psnr_db"));
@@ -633,7 +641,12 @@ void check_round_trip(const RoundTrip& trip, std::string_view golden)
         for (const std::string_view score : SCORE_KEYS) {
             const std::size_t bar = rest.find('|');
             INFO(score);
-            CHECK(log_value(trip.log, score) == rest.substr(0, bar));
+            const std::string logged = log_value(trip.log, score);
+            const std::string pinned(rest.substr(0, bar));
+            const bool is_exact = rule == PinRule::EXACT || score == "decoded_psnr_db";
+            const double tolerance = score == "final_ssim" ? FP16_PIN_TOLERANCE_SSIM : FP16_PIN_TOLERANCE_DB;
+            if (is_exact) CHECK(logged == pinned);
+            else CHECK(std::abs(std::stod(logged) - std::stod(pinned)) <= tolerance);
             rest = bar == std::string_view::npos ? std::string_view() : rest.substr(bar + 1);
         }
     }
@@ -652,19 +665,19 @@ void check_round_trip(const RoundTrip& trip, std::string_view golden)
 TEST_CASE("The AV1 cipher golden's encode, read back, scores against the lossless source as the encoder logged and pinned", "[.goldens][golden_cipher_trip_av1][Encode_20][Encode_24][Testing_05]")
 {
     encoder_test::ScratchFolder folder("cipher_trip");
-    check_round_trip(round_trip(IrisSlide::TILE_ENCODING_AV1, IrisSlide::ModelPrecision::MODEL_FP16, folder.path), "cipher/grid_8x8.av1.cpu.iris");
+    check_round_trip(round_trip(IrisSlide::TILE_ENCODING_AV1, IrisSlide::ModelPrecision::MODEL_FP16, folder.path), "cipher/grid_8x8.av1.cpu.iris", PinRule::FP16_TOLERANCE);
 }
 
 TEST_CASE("The JPEG cipher golden's encode, read back, scores against the lossless source as the encoder logged and pinned", "[.goldens][golden_cipher_trip_jpeg][Encode_20][Encode_24][Testing_05]")
 {
     encoder_test::ScratchFolder folder("cipher_trip");
-    check_round_trip(round_trip(IrisSlide::TILE_ENCODING_JPEG, IrisSlide::ModelPrecision::MODEL_FP16, folder.path), "cipher/grid_8x8.jpeg.cpu.iris");
+    check_round_trip(round_trip(IrisSlide::TILE_ENCODING_JPEG, IrisSlide::ModelPrecision::MODEL_FP16, folder.path), "cipher/grid_8x8.jpeg.cpu.iris", PinRule::FP16_TOLERANCE);
 }
 
 TEST_CASE("The AV1 golden encoded with the quantized model, read back, scores against the lossless source as the encoder logged", "[.goldens][golden_cipher_trip_uint8][Encode_20][Encode_24][Testing_05]")
 {
     encoder_test::ScratchFolder folder("cipher_trip");
-    check_round_trip(round_trip(IrisSlide::TILE_ENCODING_AV1, IrisSlide::ModelPrecision::MODEL_UINT8, folder.path), "");
+    check_round_trip(round_trip(IrisSlide::TILE_ENCODING_AV1, IrisSlide::ModelPrecision::MODEL_UINT8, folder.path), "encode/grid_8x8.av1.uint8", PinRule::EXACT);
 }
 
 // RTM Api_04, Api_08

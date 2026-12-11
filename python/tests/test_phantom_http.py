@@ -327,6 +327,61 @@ class RemoteSlideTest(unittest.TestCase):
         self.assertEqual(drained, [[(TOP_LAYER, tile) for tile in first_run + second_run]])
         Slide.drain_on_received_callbacks(slide, drained.append)   # nothing arrived since: no call
         self.assertEqual(len(drained), 1)
+
+    def test_a_tile_that_left_the_view_is_let_go_and_reported_before_any_request_carries_it(self) -> None:
+        # RTM Phantom_10
+        golden = (goldens() / JPEG).read_bytes()
+        asked: list[int] = []
+
+        def local(request: Slide.FetchRequest) -> None:
+            """The test's own network function: the bytes from the golden's local copy, each request's tiles counted."""
+            asked.append(request.tiles)
+            request.destination[:] = golden[request.offset:request.offset + request.size]
+            request.complete()
+        # Requests of one tile each, so the tiles fetched are the requests' count.
+        slide = Slide.open_remote_slide(f"test:{JPEG}", network_fn=local, request_least=0, request_most=1)
+        asked.clear()   # the opening's requests, which carry no tile
+        left, kept, panned_to = 0, 1, 2
+        for tile in (left, kept):
+            self.assertFalse(slide.get_tile_read_info(TOP_LAYER, tile).resident)   # queued
+        released: list[list[tuple[int, int]]] = []
+        view = [(TOP_LAYER, kept), (TOP_LAYER, panned_to)]
+        Slide.want_tiles(slide, view, released.append)
+        self.assertEqual(released, [])   # nothing let go before a fetch reaches the queue
+        while Slide.fetch_tiles(slide, local):
+            self.assertLessEqual(len(asked), TILES)
+        self.assertEqual(asked, [1, 1])   # the kept tile and the one the pan wanted, never the tile that left
+        Slide.want_tiles(slide, view, released.append)
+        self.assertEqual(released, [[(TOP_LAYER, left)]])
+        for tile in (kept, panned_to):
+            self.assertTrue(slide.get_tile_read_info(TOP_LAYER, tile).resident)
+        with self.assertRaisesRegex(RuntimeError, f"tile {TILES} of layer {TOP_LAYER}"):
+            Slide.want_tiles(slide, [(TOP_LAYER, TILES)], released.append)
+
+    def test_a_refusal_names_the_source_only_up_to_its_query_or_fragment(self) -> None:
+        # RTM Phantom_11
+        shown = "ftp://host/slide.iris"
+        for source in (shown + "?X-Amz-Signature=secret-7f3a", shown + "#case-1234", "ftp://reader:pass-91c2@host/slide.iris",
+                       "ftp://reader:p@ss-91c2@host/slide.iris"):
+            with self.subTest(source=source):
+                with self.assertRaises(ValueError) as refused:
+                    Slide.open_remote_slide(source)
+                self.assertIn(shown, str(refused.exception))
+                self.assertNotIn("secret-7f3a", str(refused.exception))
+                self.assertNotIn("case-1234", str(refused.exception))
+                self.assertNotIn("pass-91c2", str(refused.exception))
+        with RangeHost(b"\x5a" * 4096) as host:
+            with self.assertRaises(RuntimeError) as refused:
+                Slide.open_remote_slide(f"{host.url}?X-Amz-Signature=secret-7f3a")
+            self.assertIn(host.url, str(refused.exception))
+            self.assertNotIn("secret-7f3a", str(refused.exception))
+            # A query http.client refuses: a space in it.
+            with self.assertRaises(ValueError) as invalid:
+                remote.fetch_range(f"{host.url}?X-Amz-Signature=secret 7f3a", 0, 1, memoryview(bytearray(1)))
+            self.assertIn(host.url, str(invalid.exception))
+            self.assertNotIn("secret", str(invalid.exception))
+            self.assertIsNone(invalid.exception.__cause__)
+
     def test_reads_on_one_thread_share_one_connection_to_the_host(self) -> None:
         with RangeHost((goldens() / JPEG).read_bytes()) as host:
             self.assert_reads_as_local(Slide.open_remote_slide(host.url), JPEG)

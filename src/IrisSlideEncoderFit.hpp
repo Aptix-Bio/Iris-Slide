@@ -55,11 +55,13 @@ std::vector<std::uint8_t> rgb_of (std::span<const std::uint8_t> rgba);
 ModelTrainer reference_trainer (ModelPrecision precision);
 
 /// Trained reference-model weights as the model a slide carries: the folded graph as ONNX, and its
-/// inference. What any trainer of the reference model hands back, the reference trainer's and a
-/// caller's (MODEL_CALLER) alike.
-TrainedModel model_of (const Model::Weights& weights);
-/// The quantized graph as the slide carries it, with its integer inference (D41).
-TrainedModel model_of (const Model::QuantizedGraph& graph);
+/// inference for tiles of @p tile_length, ONNX Runtime's run of that graph on its CPU provider (none in a
+/// build without ONNX Runtime). What any trainer of the reference model hands back, the reference
+/// trainer's and a caller's (MODEL_CALLER) alike. Throws std::runtime_error naming what ONNX Runtime refused.
+TrainedModel model_of (const Model::Weights& weights, std::uint32_t tile_length);
+/// The quantized graph as the slide carries it, with ONNX Runtime's run of it as its inference: ONNX's
+/// integer arithmetic, exact (D41).
+TrainedModel model_of (const Model::QuantizedGraph& graph, std::uint32_t tile_length);
 
 
 /// What the encoder keeps of a fitted codebook: the codebook and its rANS table.
@@ -68,11 +70,12 @@ struct CipherCodebook {
     RansTable        table;
 };
 
-/// The codebook of @p entries at @p lambda fitted to the residual @p model leaves on @p train: for each
-/// cell, the source less the model's corrected cell, clamped to 0..255, on @p threads threads (the
-/// encode's concurrency). Throws naming the failure of the model's inference or the fit.
-CipherCodebook fit_cipher_codebook (const TrainedModel& model, std::span<const ModelSample> train, std::uint32_t tile_length,
-                                    std::uint32_t entries, double lambda, std::uint32_t threads);
+/// The codebook of @p entries at @p lambda fitted to the residual the model leaves on @p train, given
+/// its @p corrections of each sample (in order, one a value): for each cell, the source less the
+/// model's corrected cell, clamped to 0..255, on @p threads threads (the encode's concurrency). Throws
+/// naming the failure of the fit, or corrections for another number of samples.
+CipherCodebook fit_cipher_codebook (std::span<const ModelSample> train, std::span<const std::vector<float>> corrections,
+                                    std::uint32_t tile_length, std::uint32_t entries, double lambda, std::uint32_t threads);
 
 /// One tile's coded indices: its lanes' runs over `bytes`, which holds them and nothing more, since a
 /// tile is kept until the slide is sealed; no lanes for a tile whose cells all take entry 0, whose
@@ -85,14 +88,10 @@ struct CodedTile {
 };
 
 /// Picks each cell's entry for one finest-layer tile and codes the indices: the tile as decoded
-/// (@p decoded) corrected by @p corrections (the model's, corrections_of), against the source
+/// (@p decoded) corrected by @p corrections (the model's inference), against the source
 /// (@p source), each RGB8 @p tile_length a side.
 CodedTile code_tile (const CipherCodebook& codebook, std::span<const float> corrections, std::span<const std::uint8_t> decoded,
                      std::span<const std::uint8_t> source, std::uint32_t tile_length, double lambda, std::uint8_t lanes);
-
-/// @p model's corrections of @p decoded (RGB8, @p tile_length a side): one a value, in 0..1. Throws
-/// naming the failure of the model's inference.
-std::vector<float> corrections_of (const TrainedModel& model, std::span<const std::uint8_t> decoded, std::uint32_t tile_length);
 
 // RTM Encode_25
 /// The tile a viewer draws before its slot format: each value of @p decoded plus 255 times its

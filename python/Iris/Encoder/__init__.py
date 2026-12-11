@@ -40,9 +40,11 @@ def encode_slide_file(source: str, outdir: str = "", quality: int | None = None,
     runs the trained model through ONNX Runtime before it is embedded, in a build configured with
     IRIS_SLIDE_ONNX_RUNTIME=ON (refused otherwise). A trainer of the caller's own is C++'s for now: the
     encoder calls a model's inference on all its workers at once, which a Python callable would
-    serialize on the interpreter lock. precision is the reference model's arithmetic, 'fp16' (the
-    default) or 'uint8', quantized as the Iris File Extension's contract allows; any other model
-    refuses 'uint8'.
+    serialize on the interpreter lock. precision is the reference model's arithmetic, 'uint8',
+    quantized as the Iris File Extension's contract allows, whose integer inference gives the same slide
+    on every machine, or 'fp16', the reference model's alone, refused with any other; left as None it is uint8 for a slide
+    of one focal plane and fp16 for a Z-stack. A cipher with the reference
+    model needs a build with ONNX Runtime, which runs its inference.
 
     An option left as None takes the encoder's own default (create_encoder's), so the defaults are
     written once, in the core.

@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <functional>
 #include <span>
+#include <optional>
 #include <vector>
 
 #include "IrisSlideCore.hpp"
@@ -45,26 +46,56 @@ struct ModelTrainingInfo {
     std::uint32_t                  concurrency = 1;   ///< the encode's worker threads, which the trainer may use
 };
 
-/// A model's corrections for one decoded tile: for each value of @p decoded (RGB8 in row order,
-/// @p tile_length a side), the amount in 0..1 a viewer adds to the value / 255 before it clamps, into
-/// @p corrections, in the same order. The encoder calls it on its worker threads, several at once, so
-/// it must be safe to call concurrently; a failed Result fails the encode with its message. The
-/// encoder holds it only while its tasks may call it: until every tile is drawn, or, for an encode
-/// that fails or is interrupted, until the last task calling it returns. An inference that holds the
-/// Encoder that calls it keeps that encoder alive until then; when that release drops the encoder's
-/// last handle, the encoder is destroyed on a thread of its own, since its pool cannot be destroyed
-/// from one of its own workers.
-using ModelInference = std::function<Result(std::span<const std::uint8_t> decoded, std::uint32_t tile_length,
-                                              std::span<float> corrections)>;
+// RTM Encode_29
+/// A batch of decoded tiles handed to a model's inference: `tiles` whole tiles one after another in
+/// `decoded`, each `tile_length` x `tile_length` RGB8 in row order, and as many floats in `corrections`
+/// for the inference to write: for each value, the amount in 0..1 a viewer adds to the value / 255
+/// before it clamps, in the same order. The spans stay valid until the inference's completion is called;
+/// the struct itself is valid only during the call, so an inference that completes later copies it.
+struct InferenceBatch {
+    std::uint32_t                 tile_length = 0;
+    std::uint32_t                 tiles = 0;
+    std::span<const std::uint8_t> decoded;
+    std::span<float>              corrections;
+};
+
+// RTM Encode_29
+/// An inference's completion: call it once, with the inference's Result, after the batch's corrections
+/// are written, from any thread, at any time after the inference is called, before it returns or after.
+/// A failed Result fails the encode with its message; a second call does nothing; a call after the
+/// encode was interrupted or the encoder dropped reaches nothing.
+using InferenceDone = std::function<void(Result result)>;
+
+// RTM Encode_29
+/// A model's inference over a batch of decoded tiles (InferenceBatch). It may return before it
+/// completes, as an asynchronous operation's initiating function does, so no encoder thread waits on a
+/// device; the encoder goes on from @p done. The encoder calls it on its worker threads, several at
+/// once, so it must be safe to call concurrently. The encoder holds it only while its tasks may call it:
+/// until every tile is drawn, or, for an encode that fails or is interrupted, until the last batch it
+/// was handed has completed or the call that handed it has returned, whichever is later. An inference
+/// that holds the Encoder that calls it keeps that encoder alive until then; when that release drops the
+/// encoder's last handle, the encoder is destroyed on a thread of its own, since its pool cannot be
+/// destroyed from one of its own workers.
+using ModelInference = std::function<void(const InferenceBatch& batch, InferenceDone done)>;
+
+// RTM Encode_29
+/// The most tiles a model's inference may take a call (TrainedModel::batch_tiles): a batch the encoder
+/// holds in memory as decoded tiles and their corrections, about 0.98 MB a 256 tile.
+constexpr std::uint32_t INFERENCE_BATCH_MAX = 256;
 
 /// What a trainer hands back: the model the slide carries, a serialised ONNX ModelProto that meets
 /// the Iris File Extension's MODEL_CONTRACT_RGB_CORRECTIONS (input `tiles` and output `corrections`,
 /// each [N, 48, H, W] fp16: a tile as 4 x 4 cells of 48 channels, the value / 255 in and its
-/// correction out), and its inference. Without `correct` the slide carries the model alone and no
-/// codebook, since the codebook is fitted to the model's output.
+/// correction out), its inference, and the batch its inference takes. Without `correct` the slide
+/// carries the model alone and no codebook, since the codebook is fitted to the model's output.
 struct TrainedModel {
     std::vector<std::uint8_t> onnx;
     ModelInference            correct = nullptr;
+    /// RTM Encode_29: the tiles the encoder hands `correct` a call, 1 to INFERENCE_BATCH_MAX: the finest layer's tiles in
+    /// groups of this many in row-major order, the last group of a layer and of the samples fewer. 1, the
+    /// CPU's choice, keeps the encode's workers inferring in parallel; a device's inference names the
+    /// batch its dispatch runs fastest at, [N, 48, H, W] in the contract's terms.
+    std::uint32_t             batch_tiles = 1;
 };
 
 /// A trainer's completion: call it once, with the trainer's Result first and the model, from any
@@ -94,8 +125,9 @@ enum class EncoderModel : std::uint8_t {
 /// The precision of the reference model's arithmetic (D41): its graph's tensors are the IFE
 /// contract's binary16 either way.
 enum class ModelPrecision : std::uint8_t {
-    MODEL_FP16,    ///< fp16 Convs, as the model trains (the default)
-    MODEL_UINT8,   ///< quantized: QuantizeLinear to uint8, QLinearConv with int8 weights, DequantizeLinear
+    MODEL_FP16,    ///< fp16 Convs, as the model trains
+    MODEL_UINT8,   ///< quantized: QuantizeLinear to uint8, QLinearConv with int8 weights, DequantizeLinear: its integer
+                   ///< arithmetic gives the same corrections, and so the same slide, on every machine
 };
 
 /// The codebook size and rate an encode's cipher takes when the caller names none (decided
@@ -108,9 +140,11 @@ constexpr std::uint32_t MODEL_SAMPLES_DEFAULT  = 64;
 /// The cipher an encode lays down in the slide before the tile table that points at it.
 struct EncoderCipher {
     EncoderModel     model            = EncoderModel::MODEL_REFERENCE;
-    /// The reference model's precision; MODEL_UINT8 with any other model is refused, since a caller's
-    /// model brings its own.
-    ModelPrecision   precision        = ModelPrecision::MODEL_FP16;
+    /// The reference model's precision; a caller's model (MODEL_CALLER) brings its own, so one set with any other
+    /// model is refused naming it. Unset, it is MODEL_UINT8 for a slide of one focal plane, the same slide on every
+    /// machine, and MODEL_FP16 for a Z-stack, whose model is quantized on its in-focus plane and corrects the
+    /// other planes better in fp16 (decided 2026-12-11).
+    std::optional<ModelPrecision> precision {};
     /// Codebook entries, entry 0 the zero correction; 0 writes the model alone.
     std::uint32_t    codebook_entries = CODEBOOK_ENTRIES_DEFAULT;
     /// The rate's weight: a cell takes the entry least in squared error (8-bit units, over its 48

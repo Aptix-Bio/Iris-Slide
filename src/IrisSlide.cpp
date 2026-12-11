@@ -317,9 +317,7 @@ TileReadInfo Slide_t::tile_read_info(const TileReadDesc& desc) const
          std::to_string(TILE_LENGTH_MAX) + " is read");
     uint16_t planes = 0;   // refuses a layer or tile the slide does not have, as IFE's own failure
     throw_if_failed(_parser.tile_planes(desc.layer, desc.tile, planes));
-    uint64_t global_index = desc.tile;   // IFE's global tile indexing: the tiles of every layer before this one
-    for (uint32_t layer = 0; layer < desc.layer; ++layer)
-        global_index += uint64_t(table.extent.layers[layer].xTiles) * table.extent.layers[layer].yTiles;
+    const uint64_t global_index = first_global_tile(table.extent, desc.layer) + desc.tile;
     // RTM Phantom_06: a phantom's tile is its own, landed or not; one not landed has nothing to read
     // yet, as a tile not encoded has nothing, and is queued for fetching.
     bool resident = true;

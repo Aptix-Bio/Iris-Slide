@@ -50,9 +50,11 @@ struct ModelValidation {
 /// (MODEL_CONTRACT_RGB_CORRECTIONS): one input `tiles` and one output `corrections`, each a rank-4
 /// fp16 tensor of 48 channels whose other dimensions are named or fit @p tile_length; then runs it on
 /// up to 4 of @p samples, each as [1, 48, tile_length / 4, tile_length / 4], and requires every
-/// correction finite and, when the model has its inference, within MODEL_AGREEMENT of it. Throws
+/// correction finite and, given the model's own inference of each sample (@p inferred, in order; none
+/// when the model came with no inference), within ONNX_RUNTIME_AGREEMENT of it. Throws
 /// std::runtime_error naming what failed.
-ModelValidation validate_model (const TrainedModel& model, std::span<const ModelSample> samples, std::uint32_t tile_length);
+ModelValidation validate_model (const TrainedModel& model, std::span<const ModelSample> samples,
+                                std::span<const std::vector<float>> inferred, std::uint32_t tile_length);
 
 
 } // namespace IrisSlide
