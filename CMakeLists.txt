@@ -209,6 +209,7 @@ iris_slide_optimise_kernels()
 function(iris_slide_model_without_contraction)
     set_source_files_properties(
         ${PROJECT_SOURCE_DIR}/src/IrisSlideModel.cpp
+        ${PROJECT_SOURCE_DIR}/src/IrisSlideSIMDDense.cpp
         ${PROJECT_SOURCE_DIR}/src/IrisSlideCodebook.cpp
         PROPERTIES COMPILE_OPTIONS
             "$<IF:$<CXX_COMPILER_ID:MSVC>,/fp:precise,$<IF:$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>,/clang:-ffp-contract=off,-ffp-contract=off>>")
@@ -235,6 +236,7 @@ set (
     # (IrisSlideFidelity.cpp); a reader compiles neither and takes the cell edge, cells_of and the
     # contract's outputs from IrisSlideCell.hpp, which brings neither (CodebookFit_32.9).
     ${SLIDE_SOURCE_DIR}/IrisSlideModel.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideSIMDDense.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideCodebook.cpp
 )
 if (IRIS_SLIDE_ONNX_RUNTIME)

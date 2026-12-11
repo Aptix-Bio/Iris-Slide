@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -26,6 +27,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include "IrisSlideModel.hpp"
+#include "IrisSlideSIMDDense.hpp"
 #include "encoder_test_support.hpp"
 
 namespace N = IrisSlide::Model;
@@ -184,7 +186,121 @@ void check_cell_channel(const float* f, std::span<const std::uint8_t> tile, std:
         }
 }
 
+/// Weights drawn uniformly in -0.25..0.25 from @p seed, negative enough that ReLU zeroes some hidden units.
+N::Weights random_weights(std::uint32_t seed)
+{
+    std::mt19937 draws(seed);
+    std::uniform_real_distribution<float> weight(-0.25F, 0.25F);
+    N::Weights w;
+    for (float& value : w.first) value = weight(draws);
+    for (float& value : w.first_bias) value = weight(draws);
+    for (float& value : w.second) value = weight(draws);
+    for (float& value : w.second_bias) value = weight(draws);
+    return w;
+}
+
+/// The corrections of each tile of @p tiles (whole tiles of @p length, one after another) as D40's scalar
+/// pass computes them in fp32: per cell from cell_features, each unit's bias and then each input's product
+/// added in input order, the product and the sum each rounded on its own, so the test's compiler cannot
+/// fuse them, whatever its contraction default.
+std::vector<float> scalar_corrections(const N::Weights& w, std::span<const std::uint8_t> tiles, std::uint32_t length)
+{
+    const std::size_t bytes = N::tile_bytes(length);
+    const std::uint32_t cells = N::cells_of(length), across = N::cells_across(length);
+    std::vector<float> features(std::size_t{cells} * N::INPUTS), out(tiles.size());
+    for (std::size_t tile = 0; tile < tiles.size() / bytes; ++tile) {
+        N::cell_features(tiles.subspan(tile * bytes, bytes), length, features);
+        for (std::uint32_t cell = 0; cell < cells; ++cell) {
+            std::array<float, N::HIDDEN> hidden {};
+            for (std::uint32_t j = 0; j < N::HIDDEN; ++j) {
+                float sum = w.first_bias[j];
+                for (std::uint32_t i = 0; i < N::INPUTS; ++i) {
+                    const float product = features[std::size_t{cell} * N::INPUTS + i] * w.first[std::size_t{i} * N::HIDDEN + j];
+                    sum = sum + product;
+                }
+                hidden[j] = std::max(sum, 0.0F);
+            }
+            const std::uint32_t row = cell / across, column = cell % across;
+            for (std::uint32_t k = 0; k < N::OUTPUTS; ++k) {
+                float sum = w.second_bias[k];
+                for (std::uint32_t j = 0; j < N::HIDDEN; ++j) {
+                    const float product = hidden[j] * w.second[std::size_t{j} * N::OUTPUTS + k];
+                    sum = sum + product;
+                }
+                const std::uint32_t pixel = k / N::CHANNELS, ch = k % N::CHANNELS;
+                const std::uint32_t y = row * N::CELL_SIDE + pixel / N::CELL_SIDE, x = column * N::CELL_SIDE + pixel % N::CELL_SIDE;
+                out[tile * bytes + (std::size_t{y} * length + x) * N::CHANNELS + ch] = sum / N::CELL_FEATURE_SCALE;
+            }
+        }
+    }
+    return out;
+}
+
+/// @p count tiles of @p length, one after another, each from its own seed.
+std::vector<std::uint8_t> batch_of(std::uint32_t count, std::uint32_t length)
+{
+    std::vector<std::uint8_t> tiles;
+    for (std::uint32_t at = 0; at < count; ++at) {
+        const auto tile = decoded_tile(source_tile(at * 5 + 1, length));
+        tiles.insert(tiles.end(), tile.begin(), tile.end());
+    }
+    return tiles;
+}
+
 } // namespace
+
+TEST_CASE("The model's inference over a batch of tiles is D40's scalar pass bit for bit, for each tile of the batch", "[Encode_29]")
+{
+    // InferenceBatched_45.2: the batched pass is vectorised across hidden units, outputs and cells, so each
+    // unit's sum keeps the scalar pass's order on every vector width; a tile length whose cells do not
+    // fill a vector's worth of cells (36) runs the partial block too.
+    const std::uint32_t length = GENERATE(TILE_SIDE, 36U);
+    const std::uint32_t count = GENERATE(1U, 3U);
+    const N::Weights weights = random_weights(11);
+    const auto tiles = batch_of(count, length);
+    std::vector<float> batched(tiles.size());
+    N::tile_corrections(weights, tiles, length, batched);
+    const std::vector<float> expected = scalar_corrections(weights, tiles, length);
+    std::size_t differ = 0, first = expected.size();
+    for (std::size_t at = 0; at < expected.size(); ++at)
+        if (std::bit_cast<std::uint32_t>(batched[at]) != std::bit_cast<std::uint32_t>(expected[at])) {
+            ++differ;
+            first = std::min(first, at);
+        }
+    INFO(count << " tiles of " << length << ": " << differ << " of " << expected.size() << " values differ, the first at " << first);
+    CHECK(differ == 0);
+}
+
+TEST_CASE("A batch that is not whole tiles, or corrections of another size, is refused naming both sizes", "[Encode_29]")
+{
+    const N::Weights weights = random_weights(3);
+    auto tiles = batch_of(2, 36);
+    std::vector<float> corrections(tiles.size());
+    tiles.push_back(0);
+    CHECK_THROWS_WITH(N::tile_corrections(weights, tiles, 36, corrections), Catch::Matchers::ContainsSubstring("7777 bytes"));
+    tiles.pop_back();
+    corrections.pop_back();
+    CHECK_THROWS_WITH(N::tile_corrections(weights, tiles, 36, corrections), Catch::Matchers::ContainsSubstring("7775 corrections"));
+}
+
+TEST_CASE("Iris::SIMD's dense layer refuses sizes it cannot run, naming the value", "[Encode_29]")
+{
+    const std::vector<float> weights(3 * 40), bias(40), in(6);
+    std::vector<float> out(2 * 40);
+    const Iris::SIMD::DenseLayer layer {.weights = weights, .bias = bias, .inputs = 3, .units = 40};
+    const Iris::Result units = Iris::SIMD::dense_forward(layer, in, out);
+    CHECK(units.failed());
+    CHECK(units.domain == Iris::Domain::IRIS_HEADERS);
+    CHECK(units.code == static_cast<std::uint32_t>(Iris::HeadersError::SIMD_INVALID_ARGUMENT));
+    CHECK_THAT(units.message, Catch::Matchers::ContainsSubstring("40 units"));
+    const std::vector<float> weights_32(3 * 32), bias_32(32), part_row(7);
+    std::vector<float> out_32(2 * 32);
+    const Iris::SIMD::DenseLayer layer_32 {.weights = weights_32, .bias = bias_32, .inputs = 3, .units = 32};
+    CHECK_THAT(Iris::SIMD::dense_forward(layer_32, part_row, out_32).message, Catch::Matchers::ContainsSubstring("7 inputs are not whole rows of 3"));
+    std::vector<float> short_out(32);
+    CHECK_THAT(Iris::SIMD::dense_forward(layer_32, in, short_out).message, Catch::Matchers::ContainsSubstring("32 outputs for 2 rows"));
+    CHECK(Iris::SIMD::dense_forward(layer_32, in, out_32).succeeded());
+}
 
 TEST_CASE("A cell's 203 inputs are its 8 x 8 patch less its mean, times 4, zero beyond the tile; then the mean; then 8 zeros", "[Encode_19]")
 {
@@ -546,4 +662,24 @@ TEST_CASE("The C++ trainer on a real slide's training window, against the resear
         std::ofstream(out, std::ios::binary).write(reinterpret_cast<const char*>(model.data()), static_cast<std::streamsize>(model.size()));
     }
     CHECK(result.model_psnr > result.decoded_psnr);
+}
+
+TEST_CASE("Timing: one 256 tile's inference, and a batch of 8, on one thread", "[.][Encode_28][benchmark]")
+{
+    // EncodeRateBaseline_45.1: hidden from the default run; prints milliseconds a tile, the best of
+    // REPEATS runs, for the tables in the plan. Not a pass or fail check.
+    constexpr int REPEATS = 20;
+    const N::Weights weights = random_weights(5);
+    for (const std::uint32_t count : {1U, 8U}) {
+        const auto tiles = batch_of(count, TILE_SIDE);
+        std::vector<float> corrections(tiles.size());
+        double best = 1e30;
+        for (int at = 0; at < REPEATS; ++at) {
+            const auto start = std::chrono::steady_clock::now();
+            N::tile_corrections(weights, tiles, TILE_SIDE, corrections);
+            best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        }
+        std::printf("tile_corrections: %u tiles of 256, %.3f ms a tile (best of %d)\n", count, best / count, REPEATS);
+    }
+    SUCCEED();
 }

@@ -3,7 +3,7 @@
  * @brief The slide's model, trained by the encoder on the slide's own tiles
  * (NetworkDeterministic_32.2).
  *
- * RTM Encode_19, Encode_20
+ * RTM Encode_19, Encode_20, Encode_29
  *
  * Compiled without fused multiply-add (CMakeLists.txt): every product is rounded before it is added,
  * on every compiler and CPU, so the weights are the same bits everywhere. Loops that sum keep their
@@ -13,6 +13,7 @@
  */
 #include "IrisSlideModel.hpp"
 #include "IrisSlideFidelity.hpp"
+#include "IrisSlideSIMDDense.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -63,9 +64,22 @@ double cos_pi (double t) noexcept
 
 // MARK: - The model's arithmetic
 
+/// Each 8-bit value / EIGHT_BIT, the one division features_of takes of a byte, made once: the table's
+/// entries are the quotients themselves, so the inputs are the same bits (InferenceBatched_45.2).
+const std::array<float, 256>& unit_values () noexcept
+{
+    static const std::array<float, 256> values = [] {
+        std::array<float, 256> quotients {};
+        for (std::uint32_t value = 0; value < quotients.size(); ++value) quotients[value] = static_cast<float>(value) / EIGHT_BIT;
+        return quotients;
+    }();
+    return values;
+}
+
 /// The 203 inputs of cell @p cell of @p decoded, of edge @p length, into @p out.
 void features_of (std::span<const std::uint8_t> decoded, std::uint32_t length, std::uint32_t cell, float* out) noexcept
 {
+    const std::array<float, 256>& unit = unit_values();
     const std::uint32_t across = cells_across(length);
     const std::uint32_t row = cell / across, column = cell % across;
     std::array<float, CHANNELS> mean {};
@@ -73,7 +87,7 @@ void features_of (std::span<const std::uint8_t> decoded, std::uint32_t length, s
         float sum = 0.0F;
         for (std::uint32_t r = 0; r < CELL_SIDE; ++r)
             for (std::uint32_t c = 0; c < CELL_SIDE; ++c)
-                sum += static_cast<float>(decoded[(std::size_t{row * CELL_SIDE + r} * length + column * CELL_SIDE + c) * CHANNELS + ch]) / EIGHT_BIT;
+                sum += unit[decoded[(std::size_t{row * CELL_SIDE + r} * length + column * CELL_SIDE + c) * CHANNELS + ch]];
         mean[ch] = sum / static_cast<float>(CELL_PIXELS);
     }
     for (std::uint32_t R = 0; R < PATCH_SIDE; ++R) {
@@ -82,7 +96,7 @@ void features_of (std::span<const std::uint8_t> decoded, std::uint32_t length, s
             const std::int64_t x = std::int64_t{column} * CELL_SIDE - PATCH_MARGIN + C;
             const bool inside = y >= 0 && y < length && x >= 0 && x < length;
             for (std::uint32_t ch = 0; ch < CHANNELS; ++ch) {
-                const float value = inside ? static_cast<float>(decoded[(static_cast<std::size_t>(y) * length + static_cast<std::size_t>(x)) * CHANNELS + ch]) / EIGHT_BIT : 0.0F;
+                const float value = inside ? unit[decoded[(static_cast<std::size_t>(y) * length + static_cast<std::size_t>(x)) * CHANNELS + ch]] : 0.0F;
                 out[(R * PATCH_SIDE + C) * CHANNELS + ch] = (value - mean[ch]) * CELL_FEATURE_SCALE;
             }
         }
@@ -626,26 +640,35 @@ TrainResult scored (const TrainDesc& desc, const Weights& w)
     return result;
 }
 
+// RTM Encode_29 (InferenceBatched_45.2): a batch of tiles, each row of cells through Iris::SIMD's
+// dense layer twice, which gives forward's bits on every target (IrisSlideSIMDDense.hpp).
 void tile_corrections (const Weights& weights, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections)
 {
     check_length(tile_length);
     const std::size_t bytes = tile_bytes(tile_length);
-    if (decoded.size() != bytes || corrections.size() != bytes)
-        throw std::invalid_argument("a tile of " + std::to_string(decoded.size()) + " bytes into " + std::to_string(corrections.size()) +
-                                    " corrections; " + std::to_string(bytes) + " each for a tile of " + std::to_string(tile_length) + " pixels");
-    const std::uint32_t across = cells_across(tile_length), cells = cells_of(tile_length);
-    std::array<float, INPUTS> input {};
-    std::array<float, HIDDEN> hidden {};
-    std::array<float, OUTPUTS> output {};
-    for (std::uint32_t cell = 0; cell < cells; ++cell) {
-        features_of(decoded, tile_length, cell, input.data());
-        forward(weights, input.data(), hidden.data(), output.data());
-        const std::uint32_t row = cell / across, column = cell % across;
-        for (std::uint32_t pixel = 0; pixel < CELL_PIXELS; ++pixel) {
-            const std::uint32_t r = pixel / CELL_SIDE, c = pixel % CELL_SIDE;
-            for (std::uint32_t ch = 0; ch < CHANNELS; ++ch)
-                corrections[(std::size_t{row * CELL_SIDE + r} * tile_length + column * CELL_SIDE + c) * CHANNELS + ch] =
-                    output[pixel * CHANNELS + ch] / CELL_FEATURE_SCALE;
+    if (decoded.empty() || decoded.size() % bytes != 0 || corrections.size() != decoded.size())
+        throw std::invalid_argument("tiles of " + std::to_string(decoded.size()) + " bytes into " + std::to_string(corrections.size()) +
+                                    " corrections; whole tiles of " + std::to_string(bytes) + " bytes each for a tile of " +
+                                    std::to_string(tile_length) + " pixels, and as many corrections");
+    const std::uint32_t across = cells_across(tile_length);
+    const Iris::SIMD::DenseLayer hidden_layer {.weights = weights.first, .bias = weights.first_bias, .inputs = INPUTS, .units = HIDDEN, .relu = true};
+    const Iris::SIMD::DenseLayer output_layer {.weights = weights.second, .bias = weights.second_bias, .inputs = HIDDEN, .units = OUTPUTS};
+    std::vector<float> inputs(std::size_t{across} * INPUTS), hidden(std::size_t{across} * HIDDEN), outputs(std::size_t{across} * OUTPUTS);
+    for (std::size_t first = 0; first < decoded.size(); first += bytes) {
+        const auto tile = decoded.subspan(first, bytes);
+        const auto corrected = corrections.subspan(first, bytes);
+        for (std::uint32_t row = 0; row < across; ++row) {
+            for (std::uint32_t column = 0; column < across; ++column)
+                features_of(tile, tile_length, row * across + column, &inputs[std::size_t{column} * INPUTS]);
+            const Iris::Result first = Iris::SIMD::dense_forward(hidden_layer, inputs, hidden);
+            const Iris::Result second = first.failed() ? first : Iris::SIMD::dense_forward(output_layer, hidden, outputs);
+            if (second.failed()) throw std::logic_error("the model's dense layers refused their own sizes: " + second.message);
+            for (std::uint32_t column = 0; column < across; ++column)
+                for (std::uint32_t k = 0; k < OUTPUTS; ++k) {
+                    const std::uint32_t pixel = k / CHANNELS, ch = k % CHANNELS;
+                    const std::uint32_t y = row * CELL_SIDE + pixel / CELL_SIDE, x = column * CELL_SIDE + pixel % CELL_SIDE;
+                    corrected[(std::size_t{y} * tile_length + x) * CHANNELS + ch] = outputs[std::size_t{column} * OUTPUTS + k] / CELL_FEATURE_SCALE;
+                }
         }
     }
 }

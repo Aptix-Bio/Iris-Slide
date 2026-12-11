@@ -150,9 +150,13 @@ TrainResult scored (const TrainDesc& desc, const Weights& weights);
 /// an fp16 scale (the column's largest magnitude / 127), each bias to fp16.
 void quantize (Weights& weights) noexcept;
 
-/// The corrections @p weights makes to the tile @p decoded, of edge @p tile_length: for each value, the
-/// amount in 0..1 a viewer adds to the value / 255 before it clamps, into @p corrections (tile_bytes
-/// floats, pixels in row order). What a trainer's ModelInference returns.
+/// The corrections @p weights makes to each tile of @p decoded, whole tiles of edge @p tile_length one
+/// after another: for each value, the amount in 0..1 a viewer adds to the value / 255 before it clamps,
+/// into @p corrections (as many floats as @p decoded has bytes, each tile's pixels in row order). What a
+/// trainer's ModelInference returns. The pass is vectorised through Highway and gives the scalar
+/// pass's bits on every target (D40; Iris::SIMD's dense layer, IrisSlideSIMDDense.hpp). Throws std::invalid_argument for a
+/// tile length that is not a positive multiple of CELL_SIDE, no tiles, part of a tile, or corrections
+/// of another size, naming the sizes.
 void tile_corrections (const Weights& weights, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections);
 
 /// The tile @p decoded, of edge @p tile_length, corrected by @p weights: each value decoded / 255 plus
