@@ -32,14 +32,6 @@ namespace IrisSlide {
 /// What the library holds a remote slide's cache by; callers hold the Slide.
 using Phantom = detail::Remote;
 
-// RTM Phantom_11
-/// @p source as every message names it: up to its first `?` or `#`, since a URL's query or fragment may carry
-/// a signed URL's token or a case identifier, and a caller shows these messages (decided 2026-12-10).
-inline std::string shown_source(std::string_view source)
-{
-    return std::string(source.substr(0, source.find_first_of("?#")));
-}
-
 // RTM Phantom_06
 /// What the phantom holds of one tile, for Slide_t's reads: its stream in the arena and its focal
 /// planes once landed; a tile not encoded is resident with no stream and no planes.

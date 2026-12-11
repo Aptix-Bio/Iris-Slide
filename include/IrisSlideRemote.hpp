@@ -54,6 +54,7 @@
 #include <utility>
 #include <vector>
 
+#include "IFE_Primitives.hpp"   // Iris::File::Offset and Iris::File::Size, which ByteRange and the requests name
 #include "IrisFileTypes.hpp"
 #include "IrisSlideTypes.hpp"
 #include "IrisTypes.hpp"

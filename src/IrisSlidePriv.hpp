@@ -36,8 +36,18 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 namespace IrisSlide {
+// RTM Phantom_11
+/// @p source as every message names it: up to its first `?` or `#`, since a URL's query or fragment may carry
+/// a signed URL's token or a case identifier, and a caller shows these messages (decided 2026-12-10). Here, beside the
+/// library's other private helpers, so the Python binding's own refusals name a source the same way.
+inline std::string shown_source(std::string_view source)
+{
+    return std::string(source.substr(0, source.find_first_of("?#")));
+}
+
 // RTM Phantom_10
 /// The global index of @p layer's first tile in @p extent: IFE's global tile indexing numbers every tile of a
 /// layer before the next layer's. @p layer is at most the extent's layer count.
