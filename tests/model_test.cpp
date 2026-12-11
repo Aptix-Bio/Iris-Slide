@@ -481,6 +481,10 @@ TEST_CASE("ONNX Runtime's run of the quantized graph is ONNX's QLinearConv, QLin
     const std::vector<std::uint8_t> onnx = N::onnx_model(g);
     const IrisSlide::OnnxModel session(onnx, length, IrisSlide::OnnxDevice::CPU);
     session.run(tile, corrections);
+    // A batch that is not whole tiles is refused naming the sizes, nothing run.
+    std::vector<float> short_corrections(tile.size() - 1);
+    CHECK_THROWS_WITH(session.run(std::span(tile).first(tile.size() - 1), short_corrections),
+                      Catch::Matchers::ContainsSubstring("whole tiles of " + std::to_string(tile.size()) + " bytes each"));
     const std::vector<double> expected = quantized_graph_outputs(g, tile, length);
     const std::uint32_t across = N::cells_across(length);
     std::size_t differing = 0;

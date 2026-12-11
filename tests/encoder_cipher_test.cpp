@@ -557,6 +557,10 @@ TEST_CASE("An encoder cipher the encoder cannot honour is refused by name before
     refused({.codebook_lambda = -1.F}, "a codebook lambda of -1");
     refused({.samples = 0}, "0 samples");
     refused({.precision = static_cast<IrisSlide::ModelPrecision>(2)}, "precision 2 is not one ModelPrecision names");
+    refused({.model = EncoderModel::MODEL_NONE, .precision = IrisSlide::ModelPrecision::MODEL_UINT8}, "precision uint8 was asked for with a model other than MODEL_REFERENCE");
+    refused({.model = EncoderModel::MODEL_CALLER, .precision = IrisSlide::ModelPrecision::MODEL_FP16,
+             .trainer = [](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained) {}},
+            "precision fp16 was asked for with a model other than MODEL_REFERENCE");
 
 }
 

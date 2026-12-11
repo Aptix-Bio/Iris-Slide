@@ -9,6 +9,7 @@
 #include "IrisSlidePriv.hpp"
 #include "IrisSlideEncoderFit.hpp"
 #include "IrisSlideDeviceHooks.hpp"
+#include "IrisSlideEncoderOptions.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -118,6 +119,11 @@ void check_cipher (const EncoderCipher& cipher)
     }
     if (cipher.precision && static_cast<std::uint8_t>(*cipher.precision) > static_cast<std::uint8_t>(ModelPrecision::MODEL_UINT8))
         throw std::runtime_error("precision " + std::to_string(static_cast<int>(*cipher.precision)) + " is not one ModelPrecision names");
+    // RTM Encode_20: a precision is the reference model's; one set with a caller's model, which brings its own, or
+    // with none would be ignored, so it is refused naming it.
+    if (cipher.precision && cipher.model != EncoderModel::MODEL_REFERENCE)
+        throw std::runtime_error("precision " + std::string(precision_name(*cipher.precision)) + " was asked for with a model other than "
+                                 "MODEL_REFERENCE; a caller's model brings its own precision");
     if (cipher.model == EncoderModel::MODEL_NONE) return;
     if (cipher.codebook_entries == 1 || cipher.codebook_entries > RANS_SYMBOLS_MAX)
         throw std::runtime_error("a codebook of " + std::to_string(cipher.codebook_entries) + " entries; 0 for none, or " +

@@ -61,7 +61,7 @@ def _shown(url: str) -> str:
     query or fragment may carry a signed URL's token or a case identifier and its userinfo a credential, and a
     caller shows these messages."""
     kept = re.split(r"[?#]", url, maxsplit=1)[0]
-    return re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@", r"\1", kept)
+    return re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/]*@", r"\1", kept)   # to the authority's last @, as C++'s shown_source
 
 
 @contextlib.contextmanager

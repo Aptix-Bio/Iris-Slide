@@ -32,6 +32,7 @@
 #include "IrisMemory.hpp"
 #include "IrisSlideCore.hpp"
 #include "IrisSlideGeometry.hpp"
+#include "IrisSlidePriv.hpp"   // shown_source, the redaction every remote message takes
 #include "IrisSlideRemote.hpp"
 #include "IrisSlideTiles.hpp"
 #include "encoder_test_support.hpp"
@@ -1377,6 +1378,8 @@ TEST_CASE("A remote slide's messages name its source only up to its query or fra
     const std::string shown = "https://host/slide.iris";
     // A credential in the URL's userinfo, which no message may show either (VisibleFirstFixes_43.7).
     const std::string source = "https://reader:pass-91c2@host/slide.iris?X-Amz-Signature=secret-7f3a#case-1234";
+    // A password holding an @: the userinfo runs to the authority's last @.
+    CHECK(IrisSlide::shown_source("https://reader:p@ss-91c2@host/slide.iris?x") == shown);
     const auto check_message = [&shown](const Iris::Result& result) {
         INFO(result.message);
         CHECK(result.failed());

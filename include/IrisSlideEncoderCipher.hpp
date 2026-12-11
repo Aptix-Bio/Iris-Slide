@@ -140,8 +140,8 @@ constexpr std::uint32_t MODEL_SAMPLES_DEFAULT  = 64;
 /// The cipher an encode lays down in the slide before the tile table that points at it.
 struct EncoderCipher {
     EncoderModel     model            = EncoderModel::MODEL_REFERENCE;
-    /// The reference model's precision; a caller's model (MODEL_CALLER) brings its own, so this is read for
-    /// MODEL_REFERENCE alone. Unset, it is MODEL_UINT8 for a slide of one focal plane, the same slide on every
+    /// The reference model's precision; a caller's model (MODEL_CALLER) brings its own, so one set with any other
+    /// model is refused naming it. Unset, it is MODEL_UINT8 for a slide of one focal plane, the same slide on every
     /// machine, and MODEL_FP16 for a Z-stack, whose model is quantized on its in-focus plane and corrects the
     /// other planes better in fp16 (decided 2026-12-11).
     std::optional<ModelPrecision> precision {};
