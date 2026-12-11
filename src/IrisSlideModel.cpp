@@ -133,6 +133,18 @@ void each_pair (Weights& a, const Weights& b, Each&& each)
     each(std::span<float>(a.second_bias), std::span<const float>(b.second_bias));
 }
 
+/// A row of cells' outputs, `outputs[column * OUTPUTS + k]`, written into the tile's corrections: each
+/// cell's 16 pixels' RGB in row order, divided by CELL_FEATURE_SCALE.
+void scatter_row (std::span<const float> outputs, std::uint32_t row, std::uint32_t length, std::span<float> corrections) noexcept
+{
+    for (std::uint32_t column = 0; column < cells_across(length); ++column)
+        for (std::uint32_t k = 0; k < OUTPUTS; ++k) {
+            const std::uint32_t pixel = k / CHANNELS, ch = k % CHANNELS;
+            const std::uint32_t y = row * CELL_SIDE + pixel / CELL_SIDE, x = column * CELL_SIDE + pixel % CELL_SIDE;
+            corrections[(std::size_t{y} * length + x) * CHANNELS + ch] = outputs[std::size_t{column} * OUTPUTS + k] / CELL_FEATURE_SCALE;
+        }
+}
+
 void check_length (std::uint32_t length)
 {
     if (length == 0 || length % CELL_SIDE != 0)
@@ -654,21 +666,16 @@ void tile_corrections (const Weights& weights, std::span<const std::uint8_t> dec
     const Iris::SIMD::DenseLayer hidden_layer {.weights = weights.first, .bias = weights.first_bias, .inputs = INPUTS, .units = HIDDEN, .relu = true};
     const Iris::SIMD::DenseLayer output_layer {.weights = weights.second, .bias = weights.second_bias, .inputs = HIDDEN, .units = OUTPUTS};
     std::vector<float> inputs(std::size_t{across} * INPUTS), hidden(std::size_t{across} * HIDDEN), outputs(std::size_t{across} * OUTPUTS);
-    for (std::size_t first = 0; first < decoded.size(); first += bytes) {
-        const auto tile = decoded.subspan(first, bytes);
-        const auto corrected = corrections.subspan(first, bytes);
+    for (std::size_t tile_at = 0; tile_at < decoded.size(); tile_at += bytes) {
+        const auto tile = decoded.subspan(tile_at, bytes);
+        const auto corrected = corrections.subspan(tile_at, bytes);
         for (std::uint32_t row = 0; row < across; ++row) {
             for (std::uint32_t column = 0; column < across; ++column)
                 features_of(tile, tile_length, row * across + column, &inputs[std::size_t{column} * INPUTS]);
-            const Iris::Result first = Iris::SIMD::dense_forward(hidden_layer, inputs, hidden);
-            const Iris::Result second = first.failed() ? first : Iris::SIMD::dense_forward(output_layer, hidden, outputs);
-            if (second.failed()) throw std::logic_error("the model's dense layers refused their own sizes: " + second.message);
-            for (std::uint32_t column = 0; column < across; ++column)
-                for (std::uint32_t k = 0; k < OUTPUTS; ++k) {
-                    const std::uint32_t pixel = k / CHANNELS, ch = k % CHANNELS;
-                    const std::uint32_t y = row * CELL_SIDE + pixel / CELL_SIDE, x = column * CELL_SIDE + pixel % CELL_SIDE;
-                    corrected[(std::size_t{y} * tile_length + x) * CHANNELS + ch] = outputs[std::size_t{column} * OUTPUTS + k] / CELL_FEATURE_SCALE;
-                }
+            const Iris::Result hidden_result = Iris::SIMD::dense_forward(hidden_layer, inputs, hidden);
+            const Iris::Result output_result = hidden_result.failed() ? hidden_result : Iris::SIMD::dense_forward(output_layer, hidden, outputs);
+            if (output_result.failed()) throw std::logic_error("the model's dense layers refused their own sizes: " + output_result.message);
+            scatter_row(outputs, row, tile_length, corrected);
         }
     }
 }

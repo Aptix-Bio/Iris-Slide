@@ -48,7 +48,8 @@ struct ModelTrainingInfo {
 /// A batch of decoded tiles handed to a model's inference: `tiles` whole tiles one after another in
 /// `decoded`, each `tile_length` x `tile_length` RGB8 in row order, and as many floats in `corrections`
 /// for the inference to write: for each value, the amount in 0..1 a viewer adds to the value / 255
-/// before it clamps, in the same order. The spans stay valid until the inference's completion is called.
+/// before it clamps, in the same order. The spans stay valid until the inference's completion is called;
+/// the struct itself is valid only during the call, so an inference that completes later copies it.
 struct InferenceBatch {
     std::uint32_t                 tile_length = 0;
     std::uint32_t                 tiles = 0;

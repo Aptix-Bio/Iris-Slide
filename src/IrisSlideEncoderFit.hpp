@@ -91,7 +91,6 @@ struct CodedTile {
 CodedTile code_tile (const CipherCodebook& codebook, std::span<const float> corrections, std::span<const std::uint8_t> decoded,
                      std::span<const std::uint8_t> source, std::uint32_t tile_length, double lambda, std::uint8_t lanes);
 
-
 // RTM Encode_25
 /// The tile a viewer draws before its slot format: each value of @p decoded plus 255 times its
 /// correction, plus, given @p codebook, the entry @p indices names for its cell at the value's place,

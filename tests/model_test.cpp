@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <random>
 #include <span>
 #include <string>
@@ -28,6 +29,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include "IrisSlideModel.hpp"
 #include "IrisSlideSIMDDense.hpp"
+#include <hwy/targets.h>
 #include "encoder_test_support.hpp"
 
 namespace N = IrisSlide::Model;
@@ -251,24 +253,60 @@ std::vector<std::uint8_t> batch_of(std::uint32_t count, std::uint32_t length)
 
 TEST_CASE("The model's inference over a batch of tiles is D40's scalar pass bit for bit, for each tile of the batch", "[Encode_29]")
 {
-    // InferenceBatched_45.2: the batched pass is vectorised across hidden units, outputs and cells, so each
-    // unit's sum keeps the scalar pass's order on every vector width; a tile length whose cells do not
-    // fill a vector's worth of cells (36) runs the partial block too.
+    // InferenceBatched_45.2: a vector holds consecutive units of one cell and four cells share each weight
+    // vector, so each unit's sum keeps the scalar pass's order on every vector width; a tile length whose
+    // cells do not fill a block of four (36: 9 across) runs the single-cell path too. Every Highway target
+    // the CPU runs is checked (D40: the CPU pass's bits on every machine).
     const std::uint32_t length = GENERATE(TILE_SIDE, 36U);
     const std::uint32_t count = GENERATE(1U, 3U);
     const N::Weights weights = random_weights(11);
     const auto tiles = batch_of(count, length);
-    std::vector<float> batched(tiles.size());
-    N::tile_corrections(weights, tiles, length, batched);
     const std::vector<float> expected = scalar_corrections(weights, tiles, length);
-    std::size_t differ = 0, first = expected.size();
-    for (std::size_t at = 0; at < expected.size(); ++at)
-        if (std::bit_cast<std::uint32_t>(batched[at]) != std::bit_cast<std::uint32_t>(expected[at])) {
-            ++differ;
-            first = std::min(first, at);
-        }
-    INFO(count << " tiles of " << length << ": " << differ << " of " << expected.size() << " values differ, the first at " << first);
-    CHECK(differ == 0);
+    const auto targets = Iris::SIMD::dense_forward_targets();
+    REQUIRE_FALSE(targets.empty());
+    for (const auto target : targets) {
+        hwy::SetSupportedTargetsForTest(target);
+        INFO("target " << hwy::TargetName(target));
+        CHECK(std::string(Iris::SIMD::dense_forward_target()) == hwy::TargetName(target));
+        std::vector<float> batched(tiles.size());
+        N::tile_corrections(weights, tiles, length, batched);
+        std::size_t differ = 0, first = expected.size();
+        for (std::size_t at = 0; at < expected.size(); ++at)
+            if (std::bit_cast<std::uint32_t>(batched[at]) != std::bit_cast<std::uint32_t>(expected[at])) {
+                ++differ;
+                first = std::min(first, at);
+            }
+        INFO(count << " tiles of " << length << ": " << differ << " of " << expected.size() << " values differ, the first at " << first);
+        CHECK(differ == 0);
+    }
+    hwy::SetSupportedTargetsForTest(0);
+}
+
+TEST_CASE("Iris::SIMD's dense layer keeps a -0 sum and a NaN through its ReLU as std::max keeps them, on every target", "[Encode_29]")
+{
+    // D40: ReLU is std::max(sum, 0.0F), which returns the sum unless it is below 0: a -0 sum stays -0, a
+    // NaN stays NaN, a negative sum becomes +0. One input of 1, 16 units: unit 0 sums to -0 (bias -0 plus
+    // the product 1 x -0, and -0 + -0 is -0; -0 + +0 would round to +0), unit 1 is NaN (a NaN weight),
+    // unit 2 negative, the rest positive.
+    constexpr std::uint32_t UNITS = Iris::SIMD::DENSE_UNITS_STEP;
+    std::vector<float> weights(UNITS, 1.F), bias(UNITS, 0.5F);
+    weights[0] = -0.F;
+    bias[0] = -0.F;
+    weights[1] = std::numeric_limits<float>::quiet_NaN();
+    weights[2] = -2.F;
+    const std::vector<float> in {1.F};
+    const Iris::SIMD::DenseLayer layer {.weights = weights, .bias = bias, .inputs = 1, .units = UNITS, .relu = true};
+    for (const auto target : Iris::SIMD::dense_forward_targets()) {
+        hwy::SetSupportedTargetsForTest(target);
+        INFO("target " << hwy::TargetName(target));
+        std::vector<float> out(UNITS);
+        REQUIRE(Iris::SIMD::dense_forward(layer, in, out).succeeded());
+        CHECK(std::bit_cast<std::uint32_t>(out[0]) == std::bit_cast<std::uint32_t>(-0.F));
+        CHECK(std::isnan(out[1]));
+        CHECK(std::bit_cast<std::uint32_t>(out[2]) == std::bit_cast<std::uint32_t>(0.F));
+        CHECK(out[3] == 1.5F);
+    }
+    hwy::SetSupportedTargetsForTest(0);
 }
 
 TEST_CASE("A batch that is not whole tiles, or corrections of another size, is refused naming both sizes", "[Encode_29]")

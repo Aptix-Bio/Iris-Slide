@@ -369,14 +369,17 @@ private:
     struct InferenceRun;
     void infer_samples () noexcept;
     void issue_run (const std::shared_ptr<InferenceRun>& run) noexcept;
-    void run_inferred (const std::shared_ptr<InferenceRun>& run, Result result) noexcept;
+    [[nodiscard]] ModelInference run_inferred (const std::shared_ptr<InferenceRun>& run, Result result) noexcept;
     void run_finished (const std::shared_ptr<InferenceRun>& run, const Result& result) noexcept;
     void finish_tile (const std::shared_ptr<InferenceRun>& run, std::uint32_t tile) noexcept;
     void let_go_of_run (InferenceRun& run) noexcept;
+    [[nodiscard]] ModelInference run_let_go (InferenceRun& run) noexcept;
     // RTM Encode_22, Encode_29: a run's claim on the caller's inference (_model.correct) from its call until
     // its completion, so the encoder lets the inference go once the encode has stopped and no run holds it.
     bool claim_inference () noexcept;
     void return_inference () noexcept;
+    [[nodiscard]] ModelInference returned_inference () noexcept;   // as return_inference, handing back what it lets go of
+    [[nodiscard]] ModelInference taken_inference () noexcept;
     void release_inference () noexcept;
     // RTM Encode_22: the caller's trainer (_cipher.trainer) taken once, by the training task to call
     // it or by a stopped encode to let it go, so a trainer that is never called is not held either.
@@ -430,8 +433,8 @@ private:
     TrainedModel                 _model;
     // RTM Encode_29: a batch handed to the model's inference (_model.correct): its tiles, whose spans the
     // inference reads and writes until it completes; the claim on the inference it holds, returned once
-    // both the call has returned and its completion has run (`holders`), so a completion called inside
-    // the call never lets go of the inference that is running; the bytes it holds against the budget.
+    // both the call has returned and its completion has been called (`holders`), so a completion called
+    // inside the call never lets go of the inference that is running; the bytes it holds against the budget.
     struct InferenceRun {
         bool                       samples = false;   // the training samples, or the finest layer's tiles
         std::size_t                first = 0;         // the first sample's or finest tile's index
@@ -452,7 +455,8 @@ private:
     std::vector<std::vector<std::uint8_t>> _tile_decoded, _tile_source;
     std::unique_ptr<std::atomic<std::uint32_t>[]> _group_remaining;
     std::atomic<std::uint64_t>   _scoring {0};       // finest tiles handed on to the inference and not yet scored
-    std::vector<std::vector<float>> _sample_corrections;   // the training samples' then the held-out samples'
+    std::vector<std::vector<float>> _sample_corrections;   // the training samples' then the held-out samples', charged while held
+    std::int64_t                 _sample_charge = 0;
     std::atomic<std::uint32_t>   _sample_runs {0};   // the samples' runs not yet finished
     // RTM Encode_22: the tasks holding a claim on _model.correct, and whether it was let go
     // (claim_inference, release_inference).
@@ -560,7 +564,13 @@ Encoder_t::~Encoder_t ()
     // for it to end; a SEALING one completes, since the pool runs its last task.
     auto active = Phase::ACTIVE;
     const bool is_interrupted = _phase.compare_exchange_strong(active, Phase::INTERRUPTED);
+    // Every task ends while _pool still names the pool: a task may issue another (infer_samples' runs,
+    // a run's tiles), and unique_ptr::reset clears the pointer before the pool's own destructor runs the
+    // tasks still pending, so a task issuing then would reach no pool. terminate() joins the workers;
+    // wait_until_complete() runs every pending task, each of which finds the encode stopped and issues
+    // nothing more.
     if (is_interrupted) _pool->terminate();
+    else _pool->wait_until_complete();
     _pool.reset();
     _builder = Iris::File::Builder();                // releases the scratch file's mapping
     if (_phase.load() != Phase::DONE) {
@@ -591,19 +601,48 @@ bool Encoder_t::claim_inference () noexcept
     return false;
 }
 
+namespace {
+/// Whether an encode in @p phase calls the inference no more: sealing or sealed, failed or interrupted.
+bool is_done_inferring (Phase phase) noexcept
+{
+    switch (phase) {
+        case Phase::READY:
+        case Phase::ACTIVE: return false;
+        case Phase::SEALING:
+        case Phase::DONE:
+        case Phase::FAILED:
+        case Phase::INTERRUPTED: return true;
+    }
+    return true;   // unreachable: every Phase is listed
+}
+} // namespace
+
 void Encoder_t::return_inference () noexcept
+{
+    const ModelInference let_go = returned_inference();
+}   // let_go ends here, and with it whatever the caller's inference held
+
+ModelInference Encoder_t::returned_inference () noexcept
 {
     const std::uint32_t were_users = _inference_users.fetch_sub(1);
     const Phase phase = _phase.load();
-    if (were_users == 1 && (phase == Phase::FAILED || phase == Phase::INTERRUPTED)) release_inference();
+    if (were_users != 1 || !is_done_inferring(phase)) return nullptr;
+    return taken_inference();
+}
+
+// RTM Encode_22: the inference moved out once; whoever holds what this returns lets it go.
+ModelInference Encoder_t::taken_inference () noexcept
+{
+    const bool was_released = _inference_released.test_and_set();
+    if (was_released) return nullptr;   // once
+    ModelInference taken = std::move(_model.correct);
+    _model.correct = nullptr;
+    return taken;
 }
 
 void Encoder_t::release_inference () noexcept
 {
-    const bool was_released = _inference_released.test_and_set();
-    if (was_released) return;   // once
-    const ModelInference let_go = std::move(_model.correct);
-    _model.correct = nullptr;
+    const ModelInference let_go = taken_inference();
 }   // let_go ends here, and with it whatever the caller's inference held
 
 bool Encoder_t::take_trainer () noexcept
@@ -802,9 +841,14 @@ void Encoder_t::model_trained (const Result& result, TrainedModel&& model) noexc
     _batch_tiles = _model.batch_tiles;
     if (!_infers) { issue([this] { fit_codebook(); }); return; }   // a caller's model with no inference: nothing to infer
     const std::size_t finest = _scores.size(), groups = (finest + _batch_tiles - 1) / _batch_tiles;
-    _tile_decoded.resize(finest);
-    _tile_source.resize(finest);
-    _group_remaining = std::make_unique<std::atomic<std::uint32_t>[]>(groups);
+    try {
+        _tile_decoded.resize(finest);
+        _tile_source.resize(finest);
+        _group_remaining = std::make_unique<std::atomic<std::uint32_t>[]>(groups);
+    } catch (const std::exception& error) {
+        fail(std::string("the finest tiles' batches were not made: ") + error.what());
+        return;
+    }
     for (std::size_t group = 0; group < groups; ++group)
         _group_remaining[group].store(static_cast<std::uint32_t>(std::min<std::size_t>(_batch_tiles, finest - group * _batch_tiles)));
     issue([this] { infer_samples(); });
@@ -815,23 +859,34 @@ void Encoder_t::model_trained (const Result& result, TrainedModel&& model) noexc
 void Encoder_t::infer_samples () noexcept
 {
     const std::size_t trained = _train_samples.size(), samples = trained + _held_samples.size();
-    _sample_corrections.resize(samples);
     const std::size_t runs = (samples + _batch_tiles - 1) / _batch_tiles;
     if (runs == 0) { fit_codebook(); return; }
-    _sample_runs.store(static_cast<std::uint32_t>(runs));
     const std::size_t bytes = Model::tile_bytes(RECUT_TILE);
-    for (std::size_t first = 0; first < samples; first += _batch_tiles) {
-        auto run = std::make_shared<InferenceRun>();
-        run->samples = true;
-        run->first = first;
-        run->tiles = static_cast<std::uint32_t>(std::min<std::size_t>(_batch_tiles, samples - first));
-        run->decoded.reserve(std::size_t{run->tiles} * bytes);
-        for (std::size_t at = first; at < first + run->tiles; ++at) {
-            const ModelSample& sample = at < trained ? _train_samples[at] : _held_samples[at - trained];
-            run->decoded.insert(run->decoded.end(), sample.decoded.begin(), sample.decoded.end());
+    // The task issuing the runs holds a claim of its own while it issues, so a run that fails meanwhile
+    // cannot let the inference go, and with it the encoder's last handle, before the last run is issued.
+    const bool is_claimed = claim_inference();
+    if (!is_claimed) return;   // the encode stopped
+    try {
+        _sample_corrections.resize(samples);
+        _sample_charge = std::int64_t(samples * bytes * sizeof(float));   // the corrections as they arrive (D26)
+        charge(_sample_charge);
+        _sample_runs.store(static_cast<std::uint32_t>(runs));
+        for (std::size_t first = 0; first < samples; first += _batch_tiles) {
+            auto run = std::make_shared<InferenceRun>();
+            run->samples = true;
+            run->first = first;
+            run->tiles = static_cast<std::uint32_t>(std::min<std::size_t>(_batch_tiles, samples - first));
+            run->decoded.reserve(std::size_t{run->tiles} * bytes);
+            for (std::size_t at = first; at < first + run->tiles; ++at) {
+                const ModelSample& sample = at < trained ? _train_samples[at] : _held_samples[at - trained];
+                run->decoded.insert(run->decoded.end(), sample.decoded.begin(), sample.decoded.end());
+            }
+            issue([this, run] { issue_run(run); });
         }
-        issue([this, run] { issue_run(run); });
+    } catch (const std::exception& error) {
+        fail(std::string("the samples were not handed to the slide's model: ") + error.what());
     }
+    return_inference();
 }
 
 // RTM Encode_29: a run handed to the inference under a claim, none once the encode has stopped. The
@@ -850,11 +905,17 @@ void Encoder_t::issue_run (const std::shared_ptr<InferenceRun>& run) noexcept
     const bool is_claimed = claim_inference();
     if (!is_claimed) { charge(-run->charged); return; }   // the encode stopped
     const InferenceBatch batch {.tile_length = RECUT_TILE, .tiles = run->tiles, .decoded = run->decoded, .corrections = run->corrections};
+    // The completion returns its share of the run's claim itself, under the guard's lock, so a task the
+    // pool discards or refuses after an interrupt loses no share; what that lets go of, the inference
+    // and anything it holds, the encoder's last handle among them, ends after the lock is released.
     InferenceDone done = [guard = _guard, run](Result result) {
         const bool was_completed = run->completed.test_and_set();
         if (was_completed) return;   // the completion is called once; a second call does nothing
-        const std::lock_guard lock(guard->mutex);
-        if (guard->encoder) guard->encoder->run_inferred(run, std::move(result));
+        ModelInference let_go;
+        {
+            const std::lock_guard lock(guard->mutex);
+            if (guard->encoder) let_go = guard->encoder->run_inferred(run, std::move(result));
+        }
     };
     try {
         _model.correct(batch, std::move(done));
@@ -866,19 +927,28 @@ void Encoder_t::issue_run (const std::shared_ptr<InferenceRun>& run) noexcept
     let_go_of_run(*run);   // the call's share
 }
 
-void Encoder_t::run_inferred (const std::shared_ptr<InferenceRun>& run, Result result) noexcept
+// Under the guard's lock: the run goes on in the pool, and the completion's share of its claim is
+// returned, what that lets go of handed back to be let go of after the lock.
+ModelInference Encoder_t::run_inferred (const std::shared_ptr<InferenceRun>& run, Result result) noexcept
 {
     issue([this, run, result = std::move(result)] { run_finished(run, result); });
+    return run_let_go(*run);
 }
 
 void Encoder_t::let_go_of_run (InferenceRun& run) noexcept
 {
+    const ModelInference let_go = run_let_go(run);
+}
+
+ModelInference Encoder_t::run_let_go (InferenceRun& run) noexcept
+{
     const std::uint32_t were_holders = run.holders.fetch_sub(1);
-    if (were_holders == 1) return_inference();
+    if (were_holders != 1) return nullptr;
+    return returned_inference();
 }
 
 // RTM Encode_29: a completed run in the pool: the samples' corrections kept for the codebook, or each
-// finest tile scored on a task of its own; then the completion's share of the claim returned.
+// finest tile scored on a task of its own. It holds no share of the claim: the completion returned it.
 void Encoder_t::run_finished (const std::shared_ptr<InferenceRun>& run, const Result& result) noexcept
 {
     const bool is_ok = result.succeeded() && _phase.load() == Phase::ACTIVE;
@@ -886,9 +956,14 @@ void Encoder_t::run_finished (const std::shared_ptr<InferenceRun>& run, const Re
     bool is_last_sample_run = false;
     if (is_ok && run->samples) {
         const std::size_t bytes = Model::tile_bytes(RECUT_TILE);
-        for (std::uint32_t tile = 0; tile < run->tiles; ++tile) {
-            const auto from = run->corrections.begin() + static_cast<std::ptrdiff_t>(tile * bytes);
-            _sample_corrections[run->first + tile].assign(from, from + static_cast<std::ptrdiff_t>(bytes));
+        try {
+            for (std::uint32_t tile = 0; tile < run->tiles; ++tile) {
+                const auto from = run->corrections.begin() + static_cast<std::ptrdiff_t>(tile * bytes);
+                _sample_corrections[run->first + tile].assign(from, from + static_cast<std::ptrdiff_t>(bytes));
+            }
+        } catch (const std::exception& error) {
+            fail(std::string("the samples' corrections were not kept: ") + error.what());
+            return;
         }
         charge(-run->charged);
         is_last_sample_run = _sample_runs.fetch_sub(1) == 1;
@@ -896,7 +971,6 @@ void Encoder_t::run_finished (const std::shared_ptr<InferenceRun>& run, const Re
         run->unfinished.store(run->tiles);
         for (std::uint32_t tile = 0; tile < run->tiles; ++tile) issue([this, run, tile] { finish_tile(run, tile); });
     }
-    let_go_of_run(*run);
     if (is_last_sample_run) fit_codebook();
 }
 
@@ -941,6 +1015,7 @@ void Encoder_t::fit_codebook () noexcept
     _train_samples.clear();
     _held_samples.clear();
     std::vector<std::vector<float>>().swap(_sample_corrections);
+    charge(-_sample_charge);
     advance();
 }
 
@@ -1250,9 +1325,10 @@ void Encoder_t::finish ()
     const bool is_sealing = _phase.compare_exchange_strong(active, Phase::SEALING);
     if (!is_sealing) return;                         // interrupted or failed meanwhile
     // RTM Encode_22: every tile is drawn, so the model's inference, which a caller's trainer may have
-    // built over its own state, goes now; the cipher is laid down from the model's ONNX bytes alone.
-    // A failed or interrupted encode lets it go once its last task calling it returns (return_inference).
-    release_inference();
+    // built over its own state, goes once no run holds a claim on it: now, or when the last claim is
+    // returned (return_inference), since a run whose completion came first may still be returning from
+    // its call. The cipher is laid down from the model's ONNX bytes alone.
+    if (_inference_users.load() == 0) release_inference();
     release_trainer();   // a trainer never called (no model, no tissue) goes too
     using namespace Iris::File::Serialization;
     // The structure after the tiles, as IFE lays it out: the source's measurements (D2) and the

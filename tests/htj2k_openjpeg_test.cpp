@@ -1,6 +1,6 @@
 // RTM Decode_15
-// AgainstOpenJpeg_46.1. Decided 2026-12-11: Iris-Slide decodes HTJ2K on the CPU through Iris-Headers'
-// Iris::SIMD kernels, never a serial codec, and checks them against OpenJPEG, a second implementation
+// AgainstOpenJpeg_46.1. Decided 2026-12-11: Iris-Slide decodes HTJ2K on the CPU through vectorised
+// Iris::SIMD kernels, which keep every decode on Highway's targets, and checks them against OpenJPEG, a second implementation
 // of ITU-T T.800, since it links OpenJPEG; the kernels' own tests against T.800's equations stay
 // beside them in Iris-Headers. OpenJPEG exports no wavelet, so the comparison goes through what it
 // does export: it encodes an RGB image losslessly (reversible 5/3 and colour transform) with L
@@ -35,6 +35,8 @@
 
 namespace {
 constexpr std::uint32_t RGB = 3;
+/// The first image's noise seed; each later case takes the next, so every case's image differs.
+constexpr std::uint32_t NOISE_SEED = 20261211;
 using Bytes = std::vector<std::uint8_t>;
 using Samples = std::vector<std::int32_t>;
 
@@ -205,7 +207,7 @@ Decoded kernels_reduced (const Bytes& rgb, const Case& c, std::uint32_t reduce)
 
 TEST_CASE("Iris::SIMD's reversible transforms give OpenJPEG's decode at every resolution and origin parity", "[Decode_15]")
 {
-    std::uint32_t seed = 20261211;
+    std::uint32_t seed = NOISE_SEED;
     for (const Case& c : CASES) {
         const Bytes rgb = noise(std::size_t{c.width} * c.height * RGB, seed++);
         const Bytes codestream = encode_lossless(rgb, c);

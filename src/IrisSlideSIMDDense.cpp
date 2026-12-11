@@ -88,6 +88,16 @@ HWY_INLINE void row_one (const DenseLayer& layer, const float* HWY_RESTRICT in, 
 }
 } // namespace
 
+std::size_t dense_lanes ()
+{
+    return hn::Lanes(Lanes());
+}
+
+const char* dense_target_name ()
+{
+    return hwy::TargetName(HWY_TARGET);
+}
+
 void dense_rows (const DenseLayer& layer, const float* in, std::size_t rows, float* out)
 {
     std::size_t row = 0;
@@ -102,6 +112,8 @@ HWY_AFTER_NAMESPACE();
 #if HWY_ONCE
 namespace Iris::SIMD {
 HWY_EXPORT(dense_rows);
+HWY_EXPORT(dense_lanes);
+HWY_EXPORT(dense_target_name);
 
 namespace {
 Result refused (const std::string& message) noexcept
@@ -121,6 +133,10 @@ Result dense_forward (const DenseLayer& layer, std::span<const float> in, std::s
         return refused(std::to_string(layer.weights.size()) + " weights and " + std::to_string(layer.bias.size()) + " biases for " +
                        std::to_string(layer.inputs) + " inputs to " + std::to_string(layer.units) + " units; " + std::to_string(weights) +
                        " and " + std::to_string(layer.units));
+    const std::size_t lanes = HWY_DYNAMIC_DISPATCH(dense_lanes)();
+    if (layer.units % lanes != 0)
+        return refused("a dense layer of " + std::to_string(layer.units) + " units on " + HWY_DYNAMIC_DISPATCH(dense_target_name)() +
+                       ", whose vectors hold " + std::to_string(lanes) + " lanes");
     if (in.size() % layer.inputs != 0)
         return refused(std::to_string(in.size()) + " inputs are not whole rows of " + std::to_string(layer.inputs));
     const std::size_t rows = in.size() / layer.inputs;
@@ -128,6 +144,16 @@ Result dense_forward (const DenseLayer& layer, std::span<const float> in, std::s
         return refused(std::to_string(out.size()) + " outputs for " + std::to_string(rows) + " rows of " + std::to_string(layer.units) + " units");
     HWY_DYNAMIC_DISPATCH(dense_rows)(layer, in.data(), rows, out.data());
     return Result::success();
+}
+
+const char* dense_forward_target () noexcept
+{
+    return HWY_DYNAMIC_DISPATCH(dense_target_name)();
+}
+
+std::vector<std::int64_t> dense_forward_targets ()
+{
+    return hwy::SupportedAndGeneratedTargets();   // this file's targets: every attainable one
 }
 } // namespace Iris::SIMD
 #endif

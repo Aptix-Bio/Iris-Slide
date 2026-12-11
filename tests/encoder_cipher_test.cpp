@@ -13,12 +13,11 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -706,10 +705,16 @@ IrisSlide::ModelTrainer batched_trainer(std::uint32_t batch_tiles, std::shared_p
 /// How long the test waits for every tile to be written: the reference model trains first, to its whole recipe.
 constexpr std::chrono::seconds WRITTEN_WAIT {300};
 
-std::vector<char> file_bytes(const std::filesystem::path& path)
+/// The bytes of the file at @p path, mapped through Iris::create_memory (ARCHITECTURE: every file read
+/// through Iris::Memory) and copied out.
+std::vector<std::uint8_t> file_bytes(const std::filesystem::path& path)
 {
-    std::ifstream in(path, std::ios::binary);
-    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    INFO(path.string());
+    const std::uint64_t size = std::filesystem::file_size(path);
+    Iris::Memory memory;
+    REQUIRE(Iris::create_memory({.capacity = size, .filepath = path, .read_only = true}, memory).succeeded());
+    const auto* base = static_cast<const std::uint8_t*>(memory.base());
+    return {base, base + size};
 }
 
 TEST_CASE("An inference handed batches of tiles that completes after its call returns writes the slide the inline one writes", "[Encode_29]")
@@ -741,6 +746,8 @@ TEST_CASE("An inference handed batches of tiles that completes after its call re
             std::this_thread::sleep_for(encoder_test::POLL);
             REQUIRE(IrisSlide::encoder_progress(encoder, progress).succeeded());
         } while (progress.fraction < 1.F && progress.state == IrisSlide::EncoderState::ACTIVE && std::chrono::steady_clock::now() < written_by);
+        // A negative check: a seal that did not wait would have had 200 ms to reach DONE, and a correct
+        // encode stays ACTIVE however long the hold lasts, so the pause cannot make this check fail wrongly.
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         REQUIRE(IrisSlide::encoder_progress(encoder, progress).succeeded());
         INFO(progress.error);
@@ -773,6 +780,132 @@ TEST_CASE("A trainer's inference of 0 tiles a batch, or more than INFERENCE_BATC
     const IrisSlide::EncoderProgress progress = wait_for(encoder);
     REQUIRE(progress.state == IrisSlide::EncoderState::FAILED);
     CHECK_THAT(progress.error, ContainsSubstring("an inference of " + std::to_string(batch_tiles) + " tiles a batch"));
+}
+
+TEST_CASE("A caller's inference that throws fails the encode naming the throw, and is let go", "[Encode_22][Encode_29]")
+{
+    ScratchFolder folder;
+    auto token = std::make_shared<int>(0);
+    const std::weak_ptr<int> held = token;
+    IrisSlide::Encoder encoder;
+    {
+        const IrisSlide::EncoderCipher cipher {
+            .model = EncoderModel::MODEL_CALLER,
+            .samples = 8,
+            .trainer = [token](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
+                IrisSlide::TrainedModel model = stub_model();
+                model.correct = [token](const IrisSlide::InferenceBatch&, const IrisSlide::InferenceDone&) {
+                    throw std::runtime_error("the device was lost");
+                };
+                trained(Iris::Result::success(), std::move(model));
+            }};
+        token.reset();
+        encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
+    }
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    REQUIRE(progress.state == IrisSlide::EncoderState::FAILED);
+    CHECK_THAT(progress.error, ContainsSubstring("the slide's model inference threw: the device was lost"));
+    CHECK(expires_within(held));
+}
+
+/// What an inference's calls see of its own release: the calls in progress, and whether its last copy went
+/// while one was.
+struct CallWatch {
+    std::atomic<int>  in_calls {0};
+    std::atomic<int>  calls {0};
+    std::atomic<bool> released_in_call {false};
+    std::atomic<bool> hold_first {true};   // the first call, the samples', stays inside its call while set
+};
+/// Held by an inference's closure alone, so it goes with the closure's last copy.
+struct CallSentinel {
+    std::shared_ptr<CallWatch> watch;
+    ~CallSentinel()
+    {
+        if (watch->in_calls.load() > 0) watch->released_in_call.store(true);
+    }
+};
+
+TEST_CASE("The seal lets go of an inference only once every call into it has returned, a call that completed first included", "[Encode_22][Encode_29]")
+{
+    // The samples go to the inference in one batch of 8, which it completes from a thread of its own and
+    // then stays inside its call until the test lets it go: the completion starts the tiles, so the slide is
+    // written and sealed while that call has not returned, and the inference must outlive the call. A finest
+    // tile's call returns before its tile is done, so only the samples' call can still be running at the seal.
+    ScratchFolder folder;
+    const auto watch = std::make_shared<CallWatch>();
+    {
+        const IrisSlide::EncoderCipher cipher {
+            .model = EncoderModel::MODEL_CALLER,
+            .samples = 8,
+            .trainer = [watch](const IrisSlide::ModelTrainingInfo& info, IrisSlide::ModelTrained trained) {
+                IrisSlide::reference_trainer(IrisSlide::ModelPrecision::MODEL_FP16)(
+                    info, [watch, trained](Iris::Result result, IrisSlide::TrainedModel model) {
+                        const auto sentinel = std::make_shared<CallSentinel>(CallSentinel {.watch = watch});
+                        model.batch_tiles = 8;
+                        model.correct = [sentinel, inference = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
+                                                                                         IrisSlide::InferenceDone done) {
+                            // The call's own handle: what follows the completion reads nothing of the closure.
+                            const std::shared_ptr<CallWatch> own = sentinel->watch;
+                            own->in_calls.fetch_add(1);
+                            const bool is_first = own->calls.fetch_add(1) == 0;
+                            std::thread([&inference, &batch, &done] { inference(batch, done); }).join();
+                            while (is_first && own->hold_first.load()) std::this_thread::sleep_for(encoder_test::POLL);
+                            own->in_calls.fetch_sub(1);
+                        };
+                        trained(std::move(result), std::move(model));
+                    });
+            }};
+        IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
+        const IrisSlide::EncoderProgress progress = wait_for(encoder);
+        INFO(progress.error);
+        CHECK(progress.state == IrisSlide::EncoderState::DONE);
+        watch->hold_first.store(false);
+        const auto returned_by = std::chrono::steady_clock::now() + RELEASE_WAIT;
+        while (watch->in_calls.load() > 0 && std::chrono::steady_clock::now() < returned_by) std::this_thread::sleep_for(encoder_test::POLL);
+    }
+    CHECK_FALSE(watch->released_in_call.load());
+}
+
+TEST_CASE("An interrupted encode lets go of an inference that holds its encoder once the batches it was handed complete", "[Encode_22][Encode_29]")
+{
+    // The device holds every batch, so the encode is interrupted with the samples' batches in flight; the
+    // inference holds the encoder's last handle once the test drops its own. The batches complete after
+    // the interrupt, whose pool runs no task any more: the encoder still lets the inference go, and is
+    // freed with it.
+    ScratchFolder folder;
+    const auto device = std::make_shared<PlayedDevice>();
+    device->held.store(true);
+    std::weak_ptr<IrisSlide::Encoder::element_type> encoder_held;
+    {   // the slot and the test's handle go with this scope: only the inference holds the encoder after it
+        const auto slot = std::make_shared<IrisSlide::Encoder>();
+        const IrisSlide::ModelTrainer batched = batched_trainer(4, device);
+        const IrisSlide::EncoderCipher cipher {
+            .model = EncoderModel::MODEL_CALLER,
+            .samples = 8,
+            .trainer = [batched, slot](const IrisSlide::ModelTrainingInfo& info, IrisSlide::ModelTrained trained) {
+                batched(info, [slot, trained](Iris::Result result, IrisSlide::TrainedModel model) {
+                    model.correct = [slot, inference = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
+                                                                                IrisSlide::InferenceDone done) {
+                        inference(batch, std::move(done));
+                    };
+                    trained(std::move(result), std::move(model));
+                });
+            }};
+        IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
+        encoder_held = encoder;
+        *slot = encoder;
+        const auto handed_by = std::chrono::steady_clock::now() + WRITTEN_WAIT;
+        bool is_handed = false;
+        while (!is_handed && std::chrono::steady_clock::now() < handed_by) {
+            std::this_thread::sleep_for(encoder_test::POLL);
+            const std::lock_guard lock(device->mutex);
+            is_handed = !device->calls.empty();
+        }
+        REQUIRE(is_handed);
+        REQUIRE(IrisSlide::interrupt_encoder(encoder).succeeded());
+    }
+    device->held.store(false);
+    CHECK(expires_within(encoder_held));
 }
 
 #if IRIS_SLIDE_ONNX_RUNTIME
