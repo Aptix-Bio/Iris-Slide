@@ -92,9 +92,9 @@ struct TrainedModel {
     std::vector<std::uint8_t> onnx;
     ModelInference            correct = nullptr;
     /// RTM Encode_29: the tiles the encoder hands `correct` a call, 1 to INFERENCE_BATCH_MAX: the finest layer's tiles in
-    /// groups of this many in row-major order, the last group of a layer and of the samples fewer. 1, the
-    /// CPU's choice, keeps the encode's workers inferring in parallel; a device's inference names the
-    /// batch its dispatch runs fastest at, [N, 48, H, W] in the contract's terms.
+    /// groups of this many in row-major order, the last group of a layer and of the samples fewer: the
+    /// batch the inference runs fastest at, [N, 48, H, W] in the contract's terms (8 for ONNX Runtime's CPU
+    /// run, measured; a device's inference names its own).
     std::uint32_t             batch_tiles = 1;
 };
 

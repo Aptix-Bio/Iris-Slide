@@ -23,6 +23,8 @@
 #include <vector>
 
 #include "IrisSlideEncoderCipher.hpp"
+#include "IrisSlideDeviceHooks.hpp"
+#include "IrisSlideFidelity.hpp"
 #include "IrisSlideCodebook.hpp"
 #include "IrisSlideRans.hpp"
 #include "IrisSlideModel.hpp"
@@ -55,13 +57,21 @@ std::vector<std::uint8_t> rgb_of (std::span<const std::uint8_t> rgba);
 ModelTrainer reference_trainer (ModelPrecision precision);
 
 /// Trained reference-model weights as the model a slide carries: the folded graph as ONNX, and its
-/// inference for tiles of @p tile_length, ONNX Runtime's run of that graph on its CPU provider (none in a
-/// build without ONNX Runtime). What any trainer of the reference model hands back, the reference
-/// trainer's and a caller's (MODEL_CALLER) alike. Throws std::runtime_error naming what ONNX Runtime refused.
+/// inference for tiles of @p tile_length: the parent build's device's run of that graph where the device hook is
+/// built, else ONNX Runtime's on its CPU provider (none in a build with neither). What any trainer of the reference
+/// model hands back, the reference trainer's and a caller's (MODEL_CALLER) alike. Throws naming what the device or
+/// ONNX Runtime refused.
 TrainedModel model_of (const Model::Weights& weights, std::uint32_t tile_length);
-/// The quantized graph as the slide carries it, with ONNX Runtime's run of it as its inference: ONNX's
-/// integer arithmetic, exact (D41).
+/// The quantized graph as the slide carries it, with its run as model_of's above: in ONNX Runtime, ONNX's integer
+/// arithmetic, exact (D41).
 TrainedModel model_of (const Model::QuantizedGraph& graph, std::uint32_t tile_length);
+
+// RTM Encode_29 (DeviceInference_45.27)
+/// @p run, the model's run on the contract's tensors (ONNX Runtime's or a device's), as a ModelInference for tiles
+/// @p tile_length a side: each batch packed into the contract's input by Iris::SIMD's kernels, run, and its corrections
+/// unpacked, the completion called once. A batch of another tile length or size, a run that throws or fails, or a
+/// correction not finite completes the batch with ENCODER_FAILED naming it.
+ModelInference tensor_inference (TensorInference run, std::uint32_t tile_length);
 
 
 /// What the encoder keeps of a fitted codebook: the codebook and its rANS table.
@@ -101,6 +111,13 @@ CodedTile code_tile (const CipherCodebook& codebook, std::span<const float> corr
 std::vector<std::uint8_t> drawn_tile (std::span<const std::uint8_t> decoded, std::span<const float> corrections,
                                       const Codebook::Fitted* codebook, std::span<const std::uint16_t> indices,
                                       std::uint32_t tile_length);
+
+// RTM Encode_25
+/// The squared error of the tile drawn_tile draws against @p source, summed in the integers as Fidelity::score sums
+/// it, without the tile itself being made (DrawnOnce_45.24): the drawn values walked a row at a time and scored as they
+/// are drawn. The same Score as Fidelity::score(drawn_tile(...), source, tile_length).
+Fidelity::Score drawn_score (std::span<const std::uint8_t> decoded, std::span<const float> corrections, const Codebook::Fitted* codebook,
+                             std::span<const std::uint16_t> indices, std::span<const std::uint8_t> source, std::uint32_t tile_length);
 
 } // namespace IrisSlide
 #endif /* IrisSlideEncoderFit_hpp */

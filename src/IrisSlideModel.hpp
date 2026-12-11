@@ -168,7 +168,7 @@ struct ConvGraph {
 /// weights, the divisor into the 1 x 1's. Exact up to rounding.
 ConvGraph fold (const Weights& weights) noexcept;
 
-/// The graph as an ONNX model (IR 10, opset 21): input `tiles` and output `corrections`, each
+/// The graph as an ONNX model (IR 10, opset 21, ONNX's own ModelProto; OnnxThroughOnnx_45.20): input `tiles` and output `corrections`, each
 /// [N, 48, H, W] fp16, H and W the tile's edge in cells, so one model serves any tile length; its
 /// weights fp16; the model contract RGB_CORRECTIONS.
 std::vector<std::uint8_t> onnx_model (const ConvGraph& graph);
@@ -241,9 +241,10 @@ constexpr std::int32_t output_shift (const QuantizedGraph& g, std::uint32_t k) n
 /// @p graph quantized to D41's profile, its hidden and output scales the smallest powers of two that
 /// hold the largest hidden value and correction @p graph gives on @p calibration (each tile_bytes(@p
 /// tile_length) of decoded RGB8), each weight's the smallest that holds its output's largest weight
-/// on int8's levels -127 to 127. Throws std::invalid_argument naming the output whose sum could reach
-/// SUM_BOUND, or for no calibration tile.
-QuantizedGraph quantize (const ConvGraph& graph, std::span<const std::span<const std::uint8_t>> calibration, std::uint32_t tile_length);
+/// on int8's levels -127 to 127, the calibration's tiles shared by @p threads workers, the same scales for any count.
+/// Throws std::invalid_argument naming the output whose sum could reach SUM_BOUND, or for no calibration tile.
+QuantizedGraph quantize (const ConvGraph& graph, std::span<const std::span<const std::uint8_t>> calibration, std::uint32_t tile_length,
+                         std::uint32_t threads = 1);
 
 /// @p graph as an ONNX model (IR 10, opset 21) under MODEL_CONTRACT_RGB_CORRECTIONS as IFE 1.1 states
 /// it: input `tiles` [N, 48, H, W] binary16, QuantizeLinear at 1/255 to uint8, QLinearConv,

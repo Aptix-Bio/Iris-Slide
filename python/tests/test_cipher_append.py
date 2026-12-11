@@ -23,7 +23,7 @@ CELLS = (256 // 4) ** 2
 ENTRIES = 2
 VALUES = 48
 INDEXED = 5
-MODEL = bytes([0x08, 0x09, 0x12, 0x00])
+MODEL = b"an opaque model ONNX Runtime refuses"   # the slide carries a model's bytes as given; these are no ONNX
 
 
 def golden_copy(folder: str) -> Path:

@@ -394,6 +394,7 @@ private:
     // RTM Encode_25: the encode's log beside the slide (EncoderQualityLog_32.15).
     void write_log () const;
     std::string trainer_name () const;
+    std::string inference_name () const;
     std::uint32_t finest_ife_layer () const noexcept;
 
     EncoderDesc                  _desc;
@@ -515,7 +516,7 @@ _pool       (std::make_unique<Iris::Async::Pool>(desc.concurrency))
 #if IRIS_SLIDE_ONNX_RUNTIME
     // RTM Encode_25 (ScoreOnce_45.5): SSIM's graph loaded once, when the encode asks for SSIM; check_cipher refused
     // the option in a build without ONNX Runtime.
-    if (_cipher.log_ssim) _ssim = std::make_unique<const OnnxSsim>(Fidelity::ssim_graph(RECUT_TILE), RECUT_TILE);
+    if (_cipher.log_ssim) _ssim = std::make_unique<const OnnxSsim>(RECUT_TILE);
 #endif
     // The layers, the source's first, each the 2x reduction of the one before, every
     // log2(step)-th written, until a written one fits one tile.
@@ -784,25 +785,14 @@ void Encoder_t::prepare_sample (std::size_t at) noexcept
 }
 
 namespace {
-/// The reference model's trainer: the parent build's device trainer where it defines the hook
-/// (IrisSlideDeviceHooks.hpp), the CPU trainer otherwise.
-// RTM Encode_29 (DeviceHooks_45.4)
-ModelTrainer reference_model_trainer (ModelPrecision precision)
-{
-#if IRIS_SLIDE_DEVICE_HOOKS
-    return device_hooks::reference_trainer(precision);
-#else
-    return reference_trainer(precision);
-#endif
-}
-
-/// The trainer @p cipher asks for: the caller's, or the reference model on the parent build's device or the CPU.
+/// The trainer @p cipher asks for: the caller's, or the reference model's on the CPU, whose model runs on the parent build's
+/// device where the device hook is built (DeviceInference_45.27).
 ModelTrainer trainer_of (const EncoderCipher& cipher)
 {
     switch (cipher.model) {
         case EncoderModel::MODEL_CALLER: return cipher.trainer;
         case EncoderModel::MODEL_NONE:
-        case EncoderModel::MODEL_REFERENCE: return reference_model_trainer(*cipher.precision);
+        case EncoderModel::MODEL_REFERENCE: return reference_trainer(*cipher.precision);
     }
     return reference_trainer(*cipher.precision);   // unreachable: check_cipher refuses a value the enumeration does not hold
 }
@@ -853,6 +843,17 @@ void Encoder_t::model_trained (const Result& result, TrainedModel&& model) noexc
              std::to_string(INFERENCE_BATCH_MAX) + " (INFERENCE_BATCH_MAX)");
         return;
     }
+#if IRIS_SLIDE_ONNX_RUNTIME
+    // RTM Encode_24 (ModelChecked_45.22): every model the slide will carry, any trainer's, loaded by ONNX Runtime and held to
+    // the contract's form (one input `tiles` and one output `corrections`, binary16, rank 4, 48 channels, the tile's cells
+    // or named axes) before it is embedded, so no slide carries a model a reader cannot load.
+    try {
+        const OnnxModel checked(model.onnx, RECUT_TILE, OnnxDevice::CPU);
+    } catch (const std::exception& refused) {
+        fail(std::string("the slide's model trainer handed back a model ONNX Runtime refuses: ") + refused.what());
+        return;
+    }
+#endif
     _training_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - _training_started).count();
     _model = std::move(model);
     _infers = static_cast<bool>(_model.correct);
@@ -1010,8 +1011,7 @@ void Encoder_t::fit_codebook () noexcept
             for (std::size_t at = 0; at < _held_samples.size(); ++at) {
                 const ModelSample& sample = _held_samples[at];
                 Fidelity::add(_held_decoded, Fidelity::score(sample.decoded, sample.source, RECUT_TILE));
-                const auto drawn = drawn_tile(sample.decoded, held[at], nullptr, {}, RECUT_TILE);
-                Fidelity::add(_held_model, Fidelity::score(drawn, sample.source, RECUT_TILE));
+                Fidelity::add(_held_model, drawn_score(sample.decoded, held[at], nullptr, {}, sample.source, RECUT_TILE));
             }
         }
         if (_cipher.codebook_entries >= 2 && _planes == 1 && _infers) {
@@ -1117,22 +1117,27 @@ void Encoder_t::finish_tile (const std::shared_ptr<InferenceRun>& run, std::uint
             const auto corrections = std::span<const float>(run->corrections).subspan(tile * bytes, bytes);
             const std::vector<std::uint8_t>& source = _tile_source[at];
             TileScores& scores = _scores[at];
-            // The tile with the model, then as drawn with the codebook, one after another, so their SSIM is one run.
-            std::vector<std::uint8_t> drawn = drawn_tile(decoded, corrections, nullptr, {}, RECUT_TILE);
-            scores.model = Fidelity::score(drawn, source, RECUT_TILE);
-            std::vector<Fidelity::Score*> ssim_of {&scores.model};
+            // RTM Encode_25 (DrawnOnce_45.24): each stage's PSNR scored as its values are drawn; the drawn tiles themselves
+            // made only for SSIM, the stages one after another so their SSIM is one run.
+            scores.model = drawn_score(decoded, corrections, nullptr, {}, source, RECUT_TILE);
+            std::vector<std::uint16_t> indices;
             if (_codebook) {
                 CodedTile coded = code_tile(*_codebook, corrections, decoded, source, RECUT_TILE, _cipher.codebook_lambda, CIPHER_LANES_DEFAULT);
-                const std::vector<std::uint8_t> with_codebook = drawn_tile(decoded, corrections, &_codebook->fitted, coded.indices, RECUT_TILE);
-                scores.drawn = Fidelity::score(with_codebook, source, RECUT_TILE);
-                if (_cipher.log_ssim) drawn.insert(drawn.end(), with_codebook.begin(), with_codebook.end());
-                ssim_of.push_back(&scores.drawn);
-                std::vector<std::uint16_t>().swap(coded.indices);   // scored; the lanes alone are kept
+                scores.drawn = drawn_score(decoded, corrections, &_codebook->fitted, coded.indices, source, RECUT_TILE);
+                indices = std::move(coded.indices);   // scored; the lanes alone are kept
                 _coded[at] = std::move(coded);
             }
-            std::vector<std::uint8_t> sources;
-            for (std::size_t copy = 0; copy < ssim_of.size() && _cipher.log_ssim; ++copy) sources.insert(sources.end(), source.begin(), source.end());
-            add_ssim(drawn, sources, ssim_of);
+            if (_cipher.log_ssim) {
+                std::vector<std::uint8_t> drawn = drawn_tile(decoded, corrections, nullptr, {}, RECUT_TILE), sources(source);
+                std::vector<Fidelity::Score*> ssim_of {&scores.model};
+                if (_codebook) {
+                    const std::vector<std::uint8_t> with_codebook = drawn_tile(decoded, corrections, &_codebook->fitted, indices, RECUT_TILE);
+                    drawn.insert(drawn.end(), with_codebook.begin(), with_codebook.end());
+                    sources.insert(sources.end(), source.begin(), source.end());
+                    ssim_of.push_back(&scores.drawn);
+                }
+                add_ssim(drawn, sources, ssim_of);
+            }
         }
     } catch (const std::exception& error) {
         fail(std::string("finest-layer tile ") + std::to_string(at) + " was not scored: " + error.what());
@@ -1456,10 +1461,20 @@ std::string Encoder_t::trainer_name () const
     if (_model.onnx.empty()) return "none";
     switch (_cipher.model) {
         case EncoderModel::MODEL_NONE:      return "none";
-        case EncoderModel::MODEL_REFERENCE: return is_device_hooks_built() ? "device" : "cpu";
+        case EncoderModel::MODEL_REFERENCE: return "cpu";
         case EncoderModel::MODEL_CALLER:    return "caller";
     }
     return "none";   // unreachable: check_cipher refuses a value the enumeration does not hold
+}
+
+// RTM Encode_29 (DeviceInference_45.27)
+/// The log's name for what ran the slide's model: the parent build's device or ONNX Runtime for the reference model, the
+/// caller's own inference, or none when the model came without one.
+std::string Encoder_t::inference_name () const
+{
+    if (!_infers) return "none";
+    if (_cipher.model == EncoderModel::MODEL_CALLER) return "caller";
+    return is_device_hooks_built() ? "device" : "onnx_runtime";
 }
 
 // RTM Encode_25: `key = value` lines beside the slide, `<source stem>.<encoding>.log`, written to a
@@ -1490,6 +1505,7 @@ void Encoder_t::write_log () const
     };
     if (!_model.onnx.empty()) {
         lines.emplace_back("training_seconds", decimals(_training_seconds, SECONDS_DIGITS));
+        lines.emplace_back("inference", inference_name());
         // The reference model's precision (D41); a caller's model brings its own, which the log does not know.
         if (_cipher.model == EncoderModel::MODEL_REFERENCE)
             lines.emplace_back("model_precision", std::string(precision_name(*_cipher.precision)));

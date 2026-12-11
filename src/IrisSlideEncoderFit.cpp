@@ -8,11 +8,14 @@
  */
 #include "IrisSlidePriv.hpp"
 #include "IrisSlideEncoderFit.hpp"
+#include "IrisSIMDTensor.hpp"
 #include "IrisSlideDeviceHooks.hpp"
 #include "IrisSlideEncoderOptions.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -46,34 +49,36 @@ void cell_residuals (std::span<const std::uint8_t> decoded, std::span<const std:
 } // namespace
 
 namespace {
-/// The finest tiles a CPU run of the model takes, [N, 48, cells, cells] (OrtBatched_45.18, decided 2026-12-11: the
-/// inference batched as the trainer is, on the tensor layout they share). *(Set from the sweep of 2026-12-11.)*
+/// The finest tiles a CPU run of the model takes, [N, 48, cells, cells] (OrtBatched_45.18): eight, from whole-slide encodes on
+/// an M5 Pro (2026-12-11): 1, 4, 8 and 16 took the same time before the Iris::SIMD kernels; after them a batch of one took
+/// slides of 11,817 and 17,628 finest tiles from 14.0 to 18.7 s and from 24.9 to 31.4 s, the encode's workers then handing
+/// ONNX Runtime eight times the runs. A device's inference names its own batch through the hook (DeviceHooks_45.4).
 constexpr std::uint32_t ONNX_BATCH_TILES = 8;
 
-// RTM Encode_29 (OrtInference_45.14): the model's inference is ONNX Runtime's run of the slide's own graph on
-// its CPU provider, one thread a run, so the encoder's workers run batches side by side, the corrections the
-// codebook is fitted to those a reader's ONNX Runtime computes (D39, D46). The uint8 graph's run is ONNX's
-// integer arithmetic, exact, so its corrections are the same bits on every machine (D40, D41). A build
-// without ONNX Runtime has no inference here, and check_cipher refuses the reference model in it.
+// RTM Encode_29 (OrtInference_45.14, DeviceInference_45.27): the model's inference is its run on the contract's tensors,
+// through the parent build's device hook where it is built, else ONNX Runtime's run of the slide's own graph on its CPU
+// provider, one thread a run, so the encoder's workers run batches side by side, the corrections the codebook is fitted
+// to those a reader's ONNX Runtime computes (D39, D46). The uint8 graph's run in ONNX Runtime is ONNX's integer
+// arithmetic, exact, so its corrections are the same bits on every machine (D40, D41); a device's are held to
+// MODEL_AGREEMENT. A build with neither has no inference here, and check_cipher refuses the reference model in it.
 TrainedModel onnx_model_of (std::span<const std::uint8_t> onnx, std::uint32_t tile_length)
 {
     TrainedModel model;
     model.onnx.assign(onnx.begin(), onnx.end());
-    model.batch_tiles = ONNX_BATCH_TILES;   // RTM Encode_29 (OrtBatched_45.18): [N, 48, cells, cells] a run
-#if IRIS_SLIDE_ONNX_RUNTIME
+#if IRIS_SLIDE_DEVICE_HOOKS
+    device_hooks::DeviceModel device = device_hooks::model_inference(std::span(model.onnx), tile_length);
+    if (!device.run) throw std::runtime_error("the device hook made the slide's model with no run");
+    model.batch_tiles = device.batch_tiles;
+    model.correct = tensor_inference(std::move(device.run), tile_length);
+#elif IRIS_SLIDE_ONNX_RUNTIME
     const auto session = std::make_shared<const OnnxModel>(std::span(model.onnx), tile_length, OnnxDevice::CPU);
-    model.correct = [session, tile_length](const InferenceBatch& batch, const InferenceDone& done) noexcept {
-        Result result = Result::success();
-        try {
-            if (batch.tile_length != tile_length)
-                throw std::invalid_argument("a batch of tiles of " + std::to_string(batch.tile_length) + " pixels for a model loaded for " +
-                                            std::to_string(tile_length));
-            session->run(batch.decoded, batch.corrections);
-        } catch (const std::exception& e) {
-            result = codec_failure(SlideError::ENCODER_FAILED, e.what());
-        }
-        done(std::move(result));
-    };
+    model.batch_tiles = ONNX_BATCH_TILES;   // RTM Encode_29 (OrtBatched_45.18): [N, 48, cells, cells] a run
+    model.correct = tensor_inference(
+        [session](const TensorBatch& batch, const InferenceDone& done) {
+            session->run_tensor(batch.tiles, batch.input, batch.corrections);
+            done(Result::success());
+        },
+        tile_length);
 #else
     (void)tile_length;
 #endif
@@ -81,32 +86,106 @@ TrainedModel onnx_model_of (std::span<const std::uint8_t> onnx, std::uint32_t ti
 }
 } // namespace
 
+// RTM Encode_29 (DeviceInference_45.27): a batch's tiles packed into the contract's input once, here, by Iris::SIMD's
+// kernels, whatever runs the model, and its corrections unpacked from the contract's output the same way.
+ModelInference tensor_inference (TensorInference run, std::uint32_t tile_length)
+{
+    // A call's tensors, kept until its run completes, which may be after the call returns; the flag lets the first of the
+    // run's completion and its throw through, so the encoder's completion is called once.
+    struct Pending {
+        std::vector<std::uint16_t> input, output;
+        std::span<float>           corrections;
+        InferenceDone              done;
+        std::atomic_flag           completed = ATOMIC_FLAG_INIT;
+    };
+    const auto complete = [](Pending& pending, Result result) {
+        if (pending.completed.test_and_set()) return;
+        pending.done(std::move(result));
+    };
+    return [run = std::move(run), tile_length, complete](const InferenceBatch& batch, const InferenceDone& done) {
+        std::shared_ptr<Pending> pending;
+        try {
+            const std::size_t values = std::size_t{batch.tiles} * Model::tile_bytes(tile_length);
+            if (batch.tile_length != tile_length || batch.tiles == 0 || batch.decoded.size() != values || batch.corrections.size() != values)
+                throw std::invalid_argument("a batch of " + std::to_string(batch.tiles) + " tiles of " + std::to_string(batch.tile_length) +
+                                            " pixels, " + std::to_string(batch.decoded.size()) + " values into " +
+                                            std::to_string(batch.corrections.size()) + ", for a model run on tiles of " +
+                                            std::to_string(tile_length));
+            pending = std::make_shared<Pending>();
+            pending->input.resize(values);
+            pending->output.resize(values);
+            pending->corrections = batch.corrections;
+            pending->done = done;
+            Model::to_contract(batch.decoded, tile_length, pending->input);
+        } catch (const std::exception& refused) {
+            done(codec_failure(SlideError::ENCODER_FAILED, refused.what()));
+            return;
+        }
+        const InferenceDone finished = [pending, tile_length, complete](Result result) {
+            if (result.succeeded() && !Model::from_contract(pending->output, tile_length, pending->corrections))
+                result = codec_failure(SlideError::ENCODER_FAILED, "the slide's model gave a correction that is not finite");
+            complete(*pending, std::move(result));
+        };
+        try {
+            run({.tiles = batch.tiles, .tile_length = tile_length, .input = pending->input, .corrections = pending->output}, finished);
+        } catch (const std::exception& failed) {
+            complete(*pending, codec_failure(SlideError::ENCODER_FAILED, failed.what()));
+        }
+    };
+}
+
 TrainedModel model_of (const Model::Weights& weights, std::uint32_t tile_length)
 {
     const auto model_bytes = Model::onnx_model(Model::fold(weights));
     return onnx_model_of(model_bytes, tile_length);
 }
 
-std::vector<std::uint8_t> drawn_tile (std::span<const std::uint8_t> decoded, std::span<const float> corrections,
-                                      const Codebook::Fitted* codebook, std::span<const std::uint16_t> indices,
-                                      std::uint32_t tile_length)
+namespace {
+/// The tile drawn_tile draws, a row at a time through Iris::SIMD's kernel (TensorSimd_45.21): into @p drawn when it is not
+/// null, scored against @p source when it is not null; the squared error. A row's codebook entries are gathered once,
+/// each cell's 12 values of the row's place in it, so the kernel reads them as it reads the values.
+std::uint64_t draw_rows (std::span<const std::uint8_t> decoded, std::span<const float> corrections, const Codebook::Fitted* codebook,
+                         std::span<const std::uint16_t> indices, std::uint32_t tile_length, const std::uint8_t* source, std::uint8_t* drawn)
 {
     const std::size_t across = Model::cells_across(tile_length), bytes = Model::tile_bytes(tile_length);
     if (decoded.size() != bytes || corrections.size() != bytes || (codebook && indices.size() != Model::cells_of(tile_length)))
         throw std::invalid_argument("a drawn tile of length " + std::to_string(tile_length) + " from " + std::to_string(decoded.size()) +
                                     " values, " + std::to_string(corrections.size()) + " corrections and " +
                                     std::to_string(indices.size()) + " indices");
-    std::vector<std::uint8_t> drawn(bytes);
-    for (std::size_t at = 0; at < bytes; ++at) {
-        const std::size_t pixel = at / Model::CHANNELS, x = pixel % tile_length, y = pixel / tile_length;
-        double entry = 0.0;
-        if (codebook) {
-            const std::size_t cell = (y / CELL_SIDE) * across + x / CELL_SIDE, place = ((y % CELL_SIDE) * CELL_SIDE + x % CELL_SIDE) * Model::CHANNELS + at % Model::CHANNELS;
-            entry = codebook->applied[std::size_t{indices[cell]} * Codebook::VALUES + place];
-        }
-        drawn[at] = Model::drawn_value(decoded[at], static_cast<double>(corrections[at]), entry);
+    const std::size_t row_values = std::size_t{tile_length} * Model::CHANNELS, cell_row = CELL_SIDE * Model::CHANNELS;
+    std::vector<double> entries(codebook ? row_values : 0);
+    std::uint64_t squared = 0;
+    for (std::size_t y = 0; y < tile_length; ++y) {
+        if (codebook)
+            for (std::size_t cell = 0; cell < across; ++cell) {
+                const double* place = &codebook->applied[std::size_t{indices[(y / CELL_SIDE) * across + cell]} * Codebook::VALUES + (y % CELL_SIDE) * cell_row];
+                std::copy(place, place + cell_row, entries.begin() + static_cast<std::ptrdiff_t>(cell * cell_row));
+            }
+        const std::size_t at = y * row_values;
+        squared += Iris::SIMD::drawn_values(decoded.data() + at, corrections.data() + at, codebook ? entries.data() : nullptr,
+                                            source ? source + at : nullptr, drawn ? drawn + at : nullptr, row_values);
     }
+    return squared;
+}
+} // namespace
+
+std::vector<std::uint8_t> drawn_tile (std::span<const std::uint8_t> decoded, std::span<const float> corrections,
+                                      const Codebook::Fitted* codebook, std::span<const std::uint16_t> indices,
+                                      std::uint32_t tile_length)
+{
+    std::vector<std::uint8_t> drawn(Model::tile_bytes(tile_length));
+    draw_rows(decoded, corrections, codebook, indices, tile_length, nullptr, drawn.data());
     return drawn;
+}
+
+Fidelity::Score drawn_score (std::span<const std::uint8_t> decoded, std::span<const float> corrections, const Codebook::Fitted* codebook,
+                             std::span<const std::uint16_t> indices, std::span<const std::uint8_t> source, std::uint32_t tile_length)
+{
+    if (source.size() != Model::tile_bytes(tile_length))
+        throw std::invalid_argument("a drawn tile scored against a source of " + std::to_string(source.size()) + " bytes; " +
+                                    std::to_string(Model::tile_bytes(tile_length)) + " for a tile of " + std::to_string(tile_length) + " pixels");
+    const std::uint64_t squared = draw_rows(decoded, corrections, codebook, indices, tile_length, source.data(), nullptr);
+    return {.squared_error = static_cast<double>(squared), .values = source.size()};
 }
 
 void check_cipher (const EncoderCipher& cipher)
@@ -213,7 +292,8 @@ ModelTrainer reference_trainer (ModelPrecision precision)
                 // D41: the folded graph quantized, its scales set on the training samples as a viewer decodes them.
                 std::vector<std::span<const std::uint8_t>> calibration;
                 for (const ModelSample& s : info.train) calibration.push_back(s.decoded);
-                model = model_of(Model::quantize(Model::fold(result.weights), calibration, info.tile_length), info.tile_length);
+                model = model_of(Model::quantize(Model::fold(result.weights), calibration, info.tile_length, std::max(1U, info.concurrency)),
+                                 info.tile_length);
             } else {
                 model = model_of(result.weights, info.tile_length);
             }

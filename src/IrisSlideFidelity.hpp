@@ -20,6 +20,7 @@
 #ifndef IrisSlideFidelity_hpp
 #define IrisSlideFidelity_hpp
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -57,17 +58,27 @@ double psnr (const Score& total) noexcept;
 /// The mean SSIM of @p total's windows; 0 with none.
 double ssim (const Score& total) noexcept;
 
-/// SSIM's window: a Gaussian of SSIM_SIGMA sampled at its SSIM_WINDOW pixels and normalised to sum 1.
-std::array<double, SSIM_WINDOW> ssim_window () noexcept;
+/// SSIM's window: a Gaussian of SSIM_SIGMA sampled at its SSIM_WINDOW pixels and normalised to sum 1. Inline, since the
+/// library's SSIM graph (IrisSlideOnnx.cpp) reads it and the encoder's scoring is not linked there.
+inline std::array<double, SSIM_WINDOW> ssim_window () noexcept
+{
+    std::array<double, SSIM_WINDOW> weights {};
+    double sum = 0.0;
+    constexpr double centre = (SSIM_WINDOW - 1) / 2.0;
+    for (std::uint32_t at = 0; at < SSIM_WINDOW; ++at) {
+        const double offset = at - centre;
+        weights[at] = std::exp(-(offset * offset) / (2.0 * SSIM_SIGMA * SSIM_SIGMA));
+        sum += weights[at];
+    }
+    for (double& weight : weights) weight /= sum;
+    return weights;
+}
+
 
 /// What the SSIM graph's values are less as they enter it, so its float32 moments keep their precision: a variance is a
 /// difference of two moments, and values about 0 make them small. The graph adds it back to the means.
 constexpr float SSIM_SHIFT = 128.0F;
 
-/// The SSIM graph for tiles @p length a side, ONNX's ModelProto serialized (ScoreOnce_45.5): `x` and `y`, [N, 3, length,
-/// length] float32, each value less SSIM_SHIFT, in; `rows`, [N, 3, windows a side], each row of windows' SSIM summed,
-/// out. Run by OnnxSsim (IrisSlideOnnx.hpp). Throws std::runtime_error naming what ONNX's checker refused.
-std::vector<std::uint8_t> ssim_graph (std::uint32_t length);
 
 } // namespace IrisSlide::Fidelity
 #endif /* IrisSlideFidelity_hpp */

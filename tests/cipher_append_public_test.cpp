@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <system_error>
+#include <string_view>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -34,7 +35,11 @@ constexpr std::uint32_t ENTRIES   = 2;
 constexpr std::uint16_t VALUES    = 48;
 constexpr std::uint32_t INDEXED   = 5;                   // the one tile given indices; the rest are omitted
 constexpr std::int8_t   ENTRY_1   = -3;
-const std::vector<std::uint8_t> MODEL {0x08, 0x09, 0x12, 0x00};
+/// A model's bytes as a slide stores them, opaque to the cipher's reader: not ONNX, so ONNX Runtime refuses them.
+const std::vector<std::uint8_t> MODEL = [] {
+    constexpr std::string_view TEXT = "an opaque model ONNX Runtime refuses";
+    return std::vector<std::uint8_t>(TEXT.begin(), TEXT.end());
+}();
 
 /// The test's model, MODEL's bytes under MODEL_CONTRACT_RGB_CORRECTIONS, viewed in place.
 IrisSlide::Cipher::OnnxModel model_desc ()

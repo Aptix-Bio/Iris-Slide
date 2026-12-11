@@ -172,8 +172,9 @@ if (IRIS_BUILD_ENCODER)
     find_package(AOM CONFIG REQUIRED)
     find_package(libyuv CONFIG REQUIRED)
     list(APPEND IrisSlideEncoderDependencies AOM::aom yuv)
-    # RTM Encode_19, Encode_25 (OnnxThroughOnnx_45.20): ONNX's library writes the slide's model and the log's SSIM graph as
-    # its own ModelProto, generated from onnx.proto, and checks each with its checker (src/IrisSlideOnnxGraph.hpp).
+    # RTM Encode_19, Encode_20 (OnnxThroughOnnx_45.20): ONNX's library writes the slide's model as its own ModelProto,
+    # generated from onnx.proto, at IR 10 and the same bytes every run (src/IrisSlideModelGraph.cpp); ONNX Runtime reads,
+    # checks and runs every model.
     find_package(ONNX CONFIG REQUIRED)
     find_package(protobuf CONFIG REQUIRED)
     list(APPEND IrisSlideEncoderDependencies ONNX::onnx ONNX::onnx_proto protobuf::libprotobuf)
@@ -196,6 +197,9 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideCipherAppend.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideByteOrderIndex.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlidePhantom.cpp
+    # RTM Encode_19, Encode_25, Encode_29 (TensorSimd_45.21): the model's tensor packed and unpacked, and drawn values
+    # scored, as Highway kernels; read_tile's cipher and the encoder both use them.
+    ${SLIDE_SOURCE_DIR}/IrisSIMDTensor.cpp
 )
 # The Highway kernels and the reduction are optimised in every build type: at -O0 each vector
 # intrinsic is an out-of-line call, which makes a debug encode tens of times slower without making
@@ -222,6 +226,12 @@ function(iris_slide_model_without_contraction)
         ${PROJECT_SOURCE_DIR}/src/IrisSlideCodebook.cpp
         PROPERTIES COMPILE_OPTIONS
             "$<IF:$<CXX_COMPILER_ID:MSVC>,/fp:precise,$<IF:$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>,/clang:-ffp-contract=off,-ffp-contract=off>>")
+    # TensorSimd_45.21: the drawn values' kernel multiplies then adds in double, as Model::drawn_value does, so it is
+    # compiled without contraction too, and optimised in every build type as the other kernels are.
+    set_source_files_properties(
+        ${PROJECT_SOURCE_DIR}/src/IrisSIMDTensor.cpp
+        PROPERTIES COMPILE_OPTIONS
+            "$<IF:$<CXX_COMPILER_ID:MSVC>,/fp:precise,$<IF:$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>,/clang:-ffp-contract=off,-ffp-contract=off>>;$<$<AND:$<CONFIG:Debug>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-O2>")
 endfunction()
 iris_slide_model_without_contraction()
 set (
@@ -245,11 +255,12 @@ set (
     # (IrisSlideFidelity.cpp); a reader compiles neither and takes the cell edge, cells_of and the
     # contract's outputs from IrisSlideCell.hpp, which brings neither (CodebookFit_32.9).
     ${SLIDE_SOURCE_DIR}/IrisSlideModel.cpp
+    ${SLIDE_SOURCE_DIR}/IrisSlideModelGraph.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideCodebook.cpp
 )
 if (IRIS_SLIDE_ONNX_RUNTIME)
     list(APPEND IrisSlideEncoderSources ${SLIDE_SOURCE_DIR}/IrisSlideModelValidation.cpp)
-    list(APPEND IrisSlideSources ${SLIDE_SOURCE_DIR}/IrisSlideOnnx.cpp)
+    list(APPEND IrisSlideSources ${SLIDE_SOURCE_DIR}/IrisSlideOnnx.cpp ${SLIDE_SOURCE_DIR}/IrisSlideOnnxGraph.cpp)
 endif()
 set (
     IrisSlideInclude

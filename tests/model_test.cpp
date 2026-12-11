@@ -32,6 +32,7 @@
 #include "IrisSlideModelValidation.hpp"
 #endif
 #include "encoder_test_support.hpp"
+#include "onnx_test_support.hpp"
 
 namespace N = IrisSlide::Model;
 
@@ -328,17 +329,23 @@ TEST_CASE("fp16 rounding is to nearest, ties to even, and the same on every plat
         CHECK(float_to_half(half_to_float(static_cast<std::uint16_t>(bits))) == bits);
 }
 
-TEST_CASE("The model is written as ONNX: IR 10, opset 21, Conv, Relu, Conv, fp16 tiles in and corrections out", "[Encode_20]")
+TEST_CASE("The model is written as ONNX: Conv, Relu, Conv, fp16 tiles in and corrections out, as ONNX Runtime loads it", "[Encode_20]")
 {
     const Tiles tiles(2, 0);
     const N::TrainResult result = N::train({.train = tiles.train, .recipe = {.steps = 20, .tiles = 1}, .threads = 2});
     const std::vector<std::uint8_t> model = N::onnx_model(N::fold(result.weights));
-    REQUIRE(model.size() > 2);
-    CHECK(model[0] == 0x08);   // field 1, ir_version
-    CHECK(model[1] == 10);
-    const std::string text(model.begin(), model.end());
-    for (const std::string_view name : {"Conv", "Relu", "tiles", "corrections", "first.weight", "second.bias", "kernel_shape", "pads", "N", "H", "W"})
-        CHECK(text.find(name) != std::string::npos);
+    // As ONNX Runtime loads it (OrtReads_45.25): its operators, and the contract's tensors, binary16 [N, 48, H, W].
+    const encoder_test::LoadedModel loaded = encoder_test::loaded_model(model);
+    CHECK(loaded.ops == std::vector<std::string> {"Conv", "Relu", "Conv"});
+    REQUIRE(loaded.inputs.size() == 1);
+    REQUIRE(loaded.outputs.size() == 1);
+    for (const encoder_test::LoadedTensor& tensor : {loaded.inputs.front(), loaded.outputs.front()}) {
+        CHECK(tensor.type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16);
+        CHECK(tensor.sizes == std::vector<std::int64_t> {-1, N::OUTPUTS, -1, -1});
+        CHECK(tensor.names == std::vector<std::string> {"N", "", "H", "W"});
+    }
+    CHECK(loaded.inputs.front().name == "tiles");
+    CHECK(loaded.outputs.front().name == "corrections");
     // The four initialisers' fp16 values and little more.
     const std::size_t values = std::size_t{N::HIDDEN} * N::OUTPUTS * 9 + N::HIDDEN + std::size_t{N::OUTPUTS} * N::HIDDEN + N::OUTPUTS;
     CHECK(model.size() > values * 2);
@@ -546,14 +553,15 @@ TEST_CASE("The quantized model is written as ONNX inside the contract's binary16
 {
     const Tiles tiles(2, 0);
     const std::vector<std::uint8_t> model = N::onnx_model(quantized_on(tiles).graph);
-    REQUIRE(model.size() > 2);
-    CHECK(model[0] == 0x08);   // field 1, ir_version
-    CHECK(model[1] == 10);
-    const std::string text(model.begin(), model.end());
-    for (const std::string_view name : {"QuantizeLinear", "QLinearConv", "DequantizeLinear", "tiles", "levels.scale", "corrections", "first.weight.scale",
-                                        "hidden.zero", "quantized.scale", "corrections.scale", "second.bias", "kernel_shape", "pads"})
-        CHECK(text.find(name) != std::string::npos);
-    CHECK(text.find("Relu") == std::string::npos);   // the hidden layer's uint8 clamp is its ReLU
+    // As ONNX Runtime loads it (OrtReads_45.25): no Relu, since the hidden layer's uint8 clamp is its ReLU.
+    const encoder_test::LoadedModel loaded = encoder_test::loaded_model(model);
+    CHECK(loaded.ops == std::vector<std::string> {"QuantizeLinear", "QLinearConv", "QLinearConv", "DequantizeLinear"});
+    REQUIRE(loaded.inputs.size() == 1);
+    REQUIRE(loaded.outputs.size() == 1);
+    CHECK(loaded.inputs.front().name == "tiles");
+    CHECK(loaded.outputs.front().name == "corrections");
+    CHECK(loaded.inputs.front().type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16);
+    CHECK(loaded.outputs.front().type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16);
     // The int8 weights, each output's int32 bias and float32 scale, and the graph's nodes, names and
     // scalar initializers around them, which take under GRAPH_FRAMING bytes.
     constexpr std::size_t WEIGHT_TAPS = std::size_t{N::CONV_SIDE} * N::CONV_SIDE, OUTPUT_WORDS = 2 * sizeof(std::int32_t), GRAPH_FRAMING = 1536;

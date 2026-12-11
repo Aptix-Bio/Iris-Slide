@@ -1,5 +1,4 @@
-// The cipher encoder's test fixtures, shared by IrisSlideTests and IrisSlideDeviceHookTests: a source of tissue
-// and glass, and a stub model's bytes.
+// The cipher encoder's test fixture, shared by IrisSlideTests and IrisSlideDeviceHookTests: a source of tissue and glass.
 #ifndef IrisSlideTestTissueSource_hpp
 #define IrisSlideTestTissueSource_hpp
 #include <cstdint>
@@ -10,9 +9,6 @@
 #include "IrisSlideSource.hpp"
 
 namespace encoder_test {
-/// A stub model's bytes: a slide carries them, and the tests read them back only to compare.
-inline const std::vector<std::uint8_t> STUB_ONNX {0x08, 0x0A, 0x12, 0x04, 'm', 'o', 'c', 'k'};
-
 /// A slide of tissue-like texture on its left half and white glass on its right.
 class TissueSource final : public IrisSlide::Source {
 public:

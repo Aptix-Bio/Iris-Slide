@@ -32,17 +32,20 @@
 #include "IrisSlideGeometry.hpp"
 #include "IrisSlideTiles.hpp"
 #include "IrisSlideEncoderFit.hpp"
+#include "IrisSlideCell.hpp"
+#include "IFE_Bytes.hpp"
 #include "IFE_Parser.hpp"
 #include "IFE_Primitives.hpp"
 #include "encoder_log.hpp"
 #include "encoder_test_support.hpp"
 #include "tissue_source.hpp"
+#include "onnx_test_support.hpp"
 
 using Catch::Matchers::ContainsSubstring;
 using encoder_test::ScratchFolder;
 using encoder_test::wait_for;
 using IrisSlide::EncoderModel;
-using encoder_test::STUB_ONNX;
+using encoder_test::stub_onnx;
 using encoder_test::TissueSource;
 
 namespace {
@@ -104,7 +107,7 @@ struct Seen {
 };
 IrisSlide::TrainedModel stub_model()
 {
-    return {.onnx = STUB_ONNX,
+    return {.onnx = stub_onnx(),
             .correct = [](const IrisSlide::InferenceBatch& batch, const IrisSlide::InferenceDone& done) {
                 std::fill(batch.corrections.begin(), batch.corrections.end(), 0.0F);
                 done(Iris::Result::success());
@@ -165,7 +168,7 @@ TEST_CASE("A caller's trainer is handed the tissue samples and completes later f
     REQUIRE(read.succeeded());
     CHECK(got.layers == IrisSlide::Cipher::Layers{.start = finest, .number = 1});
     REQUIRE(got.model.serialized);
-    CHECK(std::ranges::equal(std::span(static_cast<const std::uint8_t*>(got.model.serialized->data()), got.model.serialized->size()), STUB_ONNX));
+    CHECK(std::ranges::equal(std::span(static_cast<const std::uint8_t*>(got.model.serialized->data()), got.model.serialized->size()), stub_onnx()));
     CHECK(got.codebook.entries == IrisSlide::CODEBOOK_ENTRIES_DEFAULT);
     CHECK(got.codebook.dtype == Iris::File::constants::CodebookDtypes::CODEBOOK_FP16);
     CHECK(got.tile_streams == Iris::File::constants::CipherStreams::CIPHER_STREAM_VQ_INDICES);
@@ -224,7 +227,7 @@ bool expires_within(const std::weak_ptr<const void>& held)
 /// A model whose inference holds @p token and fails the encode, once @p go is set.
 IrisSlide::TrainedModel failing_model(std::shared_ptr<int> token, std::shared_ptr<std::atomic<bool>> go)
 {
-    return {.onnx = STUB_ONNX,
+    return {.onnx = stub_onnx(),
             .correct = [token = std::move(token), go = std::move(go)](const IrisSlide::InferenceBatch&, const IrisSlide::InferenceDone& done) {
                 while (!go->load()) std::this_thread::sleep_for(encoder_test::POLL);
                 done(Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "the inference failed"));
@@ -255,6 +258,106 @@ TEST_CASE("A failed encode lets go of the caller's inference once its last task 
     CHECK_THAT(progress.error, ContainsSubstring("the inference failed"));
     CHECK(expires_within(held));
 }
+
+TEST_CASE("A model's run takes each batch as the contract's binary16 tensors, B x 48 x cells x cells, and gives its corrections back, completing once",
+          "[Encode_29]")
+{
+    // DeviceInference_45.27: ONNX Runtime's run and a device's take the same tensors, packed and unpacked here. The
+    // expected layout is computed from the contract's definition, value (r * 4 + c) * 3 + ch of the cell holding pixel
+    // (r, c) at channel (r * 4 + c) * 3 + ch, then the cell's row and column.
+    constexpr std::uint32_t LENGTH = 8, TILES = 3, CELLS = LENGTH / 4;
+    constexpr std::size_t BYTES = std::size_t{LENGTH} * LENGTH * 3, VALUES = TILES * BYTES;
+    const auto at_in_tensor = [](std::size_t tile, std::size_t y, std::size_t x, std::size_t ch) {
+        return tile * BYTES + (((y % 4) * 4 + x % 4) * 3 + ch) * CELLS * CELLS + (y / 4) * CELLS + x / 4;
+    };
+    std::vector<std::uint8_t> decoded(VALUES);
+    for (std::size_t at = 0; at < VALUES; ++at) decoded[at] = static_cast<std::uint8_t>((at * 37 + 11) % 256);
+    std::vector<std::uint16_t> seen;
+    std::vector<std::thread> threads;
+    const IrisSlide::ModelInference inference = IrisSlide::tensor_inference(
+        [&seen, &threads](const IrisSlide::TensorBatch& batch, IrisSlide::InferenceDone done) {
+            seen.assign(batch.input.begin(), batch.input.end());
+            CHECK(batch.tiles == TILES);
+            // Completed from a thread of its own after the call returns, as a device's run is.
+            threads.emplace_back([batch, done = std::move(done)] {
+                for (std::size_t at = 0; at < batch.corrections.size(); ++at)
+                    batch.corrections[at] = Iris::File::float_to_half(static_cast<float>(at % 97) / 1024.F);
+                done(Iris::Result::success());
+            });
+        },
+        LENGTH);
+    std::vector<float> corrections(VALUES, -1.F);
+    std::atomic<int> completions = 0;
+    std::string message;
+    inference({.tile_length = LENGTH, .tiles = TILES, .decoded = decoded, .corrections = corrections}, [&](const Iris::Result& result) {
+        message = result.message;
+        CHECK(result.succeeded());
+        ++completions;
+    });
+    for (std::thread& thread : threads) thread.join();
+    INFO(message);
+    REQUIRE(completions == 1);
+    REQUIRE(seen.size() == VALUES);
+    std::size_t wrong_in = 0, wrong_out = 0;
+    for (std::size_t tile = 0; tile < TILES; ++tile)
+        for (std::size_t y = 0; y < LENGTH; ++y)
+            for (std::size_t x = 0; x < LENGTH; ++x)
+                for (std::size_t ch = 0; ch < 3; ++ch) {
+                    const std::size_t pixel = tile * BYTES + (y * LENGTH + x) * 3 + ch, place = at_in_tensor(tile, y, x, ch);
+                    wrong_in += seen[place] != Iris::File::float_to_half(static_cast<float>(decoded[pixel]) / 255.F);
+                    wrong_out += corrections[pixel] != static_cast<float>(place % 97) / 1024.F;
+                }
+    CHECK(wrong_in == 0);
+    CHECK(wrong_out == 0);
+
+    // A run's failures, each completing the batch once with ENCODER_FAILED naming it.
+    const auto fails = [&decoded](const IrisSlide::TensorInference& run, std::uint32_t tile_length, std::uint32_t tiles, const std::string& names) {
+        std::vector<float> out(std::size_t{tiles} * IrisSlide::Model::tile_bytes(tile_length));
+        int calls = 0;
+        Iris::Result last = Iris::Result::success();
+        IrisSlide::tensor_inference(run, LENGTH)({.tile_length = tile_length, .tiles = tiles,
+                                                  .decoded = std::span(decoded).first(out.size()), .corrections = out},
+                                                 [&](Iris::Result result) { ++calls; last = std::move(result); });
+        INFO(names);
+        CHECK(calls == 1);
+        CHECK(last.failed());
+        CHECK_THAT(last.message, ContainsSubstring(names));
+    };
+    const auto writes_nan = [](const IrisSlide::TensorBatch& batch, const IrisSlide::InferenceDone& done) {
+        std::fill(batch.corrections.begin(), batch.corrections.end(), std::uint16_t {0x7E00});   // binary16's quiet NaN
+        done(Iris::Result::success());
+    };
+    fails(writes_nan, LENGTH, 1, "not finite");
+    fails([](const IrisSlide::TensorBatch&, const IrisSlide::InferenceDone&) { throw std::runtime_error("the device was lost"); }, LENGTH, 1,
+          "the device was lost");
+    fails([](const IrisSlide::TensorBatch&, const IrisSlide::InferenceDone& done) {
+              done(Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "the run failed"));
+              throw std::runtime_error("thrown after its completion");
+          },
+          LENGTH, 1, "the run failed");
+    fails(writes_nan, 2 * LENGTH, 1, "tiles of 8");
+}
+
+#if IRIS_SLIDE_ONNX_RUNTIME
+TEST_CASE("A trainer's model ONNX Runtime cannot load fails the encode by name, so no slide carries it", "[Encode_24]")
+{
+    // ModelChecked_45.22: the encoder loads every model it would embed, any trainer's, before the slide carries it.
+    ScratchFolder folder;
+    constexpr std::string_view NOT_ONNX = "bytes no reader can load as a model";
+    const IrisSlide::EncoderCipher cipher {
+        .model = EncoderModel::MODEL_CALLER,
+        .samples = 8,
+        .trainer = [NOT_ONNX](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
+            IrisSlide::TrainedModel model = stub_model();
+            model.onnx.assign(NOT_ONNX.begin(), NOT_ONNX.end());
+            trained(Iris::Result::success(), std::move(model));
+        }};
+    const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    REQUIRE(progress.state == IrisSlide::EncoderState::FAILED);
+    CHECK_THAT(progress.error, ContainsSubstring("a model ONNX Runtime refuses"));
+}
+#endif
 
 TEST_CASE("An inference that holds its own encoder is let go after a failed encode, and the encoder freed with it", "[Encode_22]")
 {
@@ -301,11 +404,10 @@ TEST_CASE("The reference model trains on the slide's tissue and is written with 
     CHECK(got.model.contract == Iris::File::constants::ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS);
     REQUIRE(got.model.serialized);
     const auto* model = static_cast<const std::uint8_t*>(got.model.serialized->data());
-    CHECK(model[0] == 0x08);   // an ONNX ModelProto: ir_version first
-    CHECK(model[1] == 10);
     CHECK(got.codebook.entries == IrisSlide::CODEBOOK_ENTRIES_DEFAULT);
-    // uint8 by default for a slide of one focal plane (OrtInference_45.14): the graph is QLinearConv's.
-    CHECK(std::string(reinterpret_cast<const char*>(model), got.model.serialized->size()).find("QLinearConv") != std::string::npos);
+    // uint8 by default for a slide of one focal plane (OrtInference_45.14): ONNX Runtime loads a QLinearConv graph.
+    const encoder_test::LoadedModel loaded = encoder_test::loaded_model(std::span(model, got.model.serialized->size()));
+    CHECK(std::ranges::count(loaded.ops, "QLinearConv") == 2);
 }
 
 TEST_CASE("A slide encoded with its cipher is written once: FILE_REVISION 0, the cipher laid down before the slide is sealed",
@@ -452,7 +554,7 @@ TEST_CASE("An encode asked for the uint8 reference model writes its quantized gr
         CHECK(got.model.contract == Iris::File::constants::ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS);
         CHECK(got.codebook.entries == IrisSlide::CODEBOOK_ENTRIES_DEFAULT);
         REQUIRE(got.model.serialized);
-        const auto* bytes = static_cast<const char*>(got.model.serialized->data());
+        const auto* bytes = static_cast<const std::uint8_t*>(got.model.serialized->data());
         for (const auto& entry : std::filesystem::directory_iterator(folder.path)) {
             if (entry.path().extension() != ".log") continue;
             const LogLines lines = read_log(entry.path());
@@ -461,15 +563,16 @@ TEST_CASE("An encode asked for the uint8 reference model writes its quantized gr
             INFO("against the lossless source: decoded " << decoded << " dB, the quantized model " << model << " dB");
             CHECK(model > decoded + MIN_MODEL_GAIN_DB);   // the quantized model corrects the tiles toward their source too
         }
-        return std::string(bytes, got.model.serialized->size());
+        // The graph's operators as ONNX Runtime loads it (OrtReads_45.25).
+        return encoder_test::loaded_model(std::span(bytes, got.model.serialized->size())).ops;
     };
     std::string log;
-    const std::string quantized = encoded_model(IrisSlide::ModelPrecision::MODEL_UINT8, log);
+    const std::vector<std::string> quantized = encoded_model(IrisSlide::ModelPrecision::MODEL_UINT8, log);
     CHECK(log == "uint8");
-    for (const std::string_view op : {"QuantizeLinear", "QLinearConv", "DequantizeLinear"}) CHECK(quantized.find(op) != std::string::npos);
-    const std::string unquantized = encoded_model(IrisSlide::ModelPrecision::MODEL_FP16, log);
+    CHECK(quantized == std::vector<std::string> {"QuantizeLinear", "QLinearConv", "QLinearConv", "DequantizeLinear"});
+    const std::vector<std::string> unquantized = encoded_model(IrisSlide::ModelPrecision::MODEL_FP16, log);
     CHECK(log == "fp16");
-    CHECK(unquantized.find("QLinearConv") == std::string::npos);   // fp16 asked for: Convs
+    CHECK(unquantized == std::vector<std::string> {"Conv", "Relu", "Conv"});   // fp16 asked for: Convs
     // The default, uint8 for one focal plane and fp16 for a Z-stack, is checked where those encodes and their
     // logs already are.
 }
@@ -995,29 +1098,25 @@ TEST_CASE("Validation runs the encoder's own inference, ONNX Runtime's run of th
     }
 }
 
-TEST_CASE("A model ONNX Runtime cannot load, or whose graph disagrees with its inference, fails the encode by name", "[Encode_24]")
+TEST_CASE("A model whose graph disagrees with its inference fails validation by name", "[Encode_24]")
 {
-    const auto failed = [](IrisSlide::TrainedModel model, const std::string& names) {
-        ScratchFolder folder;
-        auto kept = std::make_shared<IrisSlide::TrainedModel>(std::move(model));
-        const IrisSlide::EncoderCipher cipher {
-            .model = EncoderModel::MODEL_CALLER, .samples = 4,
-            .trainer = [kept](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) { trained(Iris::Result::success(), *kept); },
-            .validate = true};
-        const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
-        const IrisSlide::EncoderProgress progress = wait_for(encoder);
-        CHECK(progress.state == IrisSlide::EncoderState::FAILED);
-        CHECK_THAT(progress.error, ContainsSubstring(names));
-    };
-    failed(stub_model(), "does not load");
-    // A real graph whose inference claims no correction at all: the two disagree.
+    // A model ONNX Runtime cannot load is refused before validation (ModelChecked_45.22's own test). Here a real
+    // graph adds 0.0625 to every value while its inference claims no correction at all: the two disagree.
     namespace N = IrisSlide::Model;
     N::Weights weights {};
-    for (std::size_t at = 0; at < weights.second_bias.size(); ++at) weights.second_bias[at] = 0.25F;   // every value + 0.0625
+    for (std::size_t at = 0; at < weights.second_bias.size(); ++at) weights.second_bias[at] = 0.25F;
     const auto onnx = N::onnx_model(N::fold(weights));
-    IrisSlide::TrainedModel disagreeing = stub_model();
-    disagreeing.onnx.assign(onnx.begin(), onnx.end());
-    failed(disagreeing, "differ from its own inference");
+    auto disagreeing = std::make_shared<IrisSlide::TrainedModel>(stub_model());
+    disagreeing->onnx.assign(onnx.begin(), onnx.end());
+    ScratchFolder folder;
+    const IrisSlide::EncoderCipher cipher {
+        .model = EncoderModel::MODEL_CALLER, .samples = 4,
+        .trainer = [disagreeing](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) { trained(Iris::Result::success(), *disagreeing); },
+        .validate = true};
+    const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    CHECK(progress.state == IrisSlide::EncoderState::FAILED);
+    CHECK_THAT(progress.error, ContainsSubstring("differ from its own inference"));
 }
 #else
 TEST_CASE("Validation asked for in a build without ONNX Runtime is refused, naming the build option", "[Encode_24]")

@@ -94,7 +94,7 @@ std::vector<std::uint8_t> textured(std::uint32_t seed)
 TEST_CASE("The SSIM graph gives SSIM's definition: flat tiles (2ab + C1) / (a^2 + b^2 + C1), a tile equal to its source 1",
           "[Encode_25]")
 {
-    const IrisSlide::OnnxSsim ssim(Fidelity::ssim_graph(LENGTH), LENGTH);
+    const IrisSlide::OnnxSsim ssim(LENGTH);
     constexpr std::uint64_t windows_a_side = LENGTH - Fidelity::SSIM_WINDOW + 1;
     CHECK(ssim.windows() == windows_a_side * windows_a_side * 3);
     // A flat window has no variance and no covariance, so the contrast-structure term is C2 / C2.
@@ -110,7 +110,7 @@ TEST_CASE("The SSIM graph gives SSIM's definition: flat tiles (2ab + C1) / (a^2 
 TEST_CASE("The SSIM graph agrees with SSIM's definition in double precision within SSIM_AGREEMENT, each tile of a batch as alone",
           "[Encode_25]")
 {
-    const IrisSlide::OnnxSsim ssim(Fidelity::ssim_graph(LENGTH), LENGTH);
+    const IrisSlide::OnnxSsim ssim(LENGTH);
     std::vector<std::uint8_t> images, sources;
     std::vector<double> oracle;
     for (std::uint32_t tile = 0; tile < 3; ++tile) {
@@ -133,11 +133,11 @@ TEST_CASE("The SSIM graph agrees with SSIM's definition in double precision with
 
 TEST_CASE("The SSIM graph refuses spans that are not whole tiles, as many sources, one sum a tile, by name", "[Encode_25]")
 {
-    const IrisSlide::OnnxSsim ssim(Fidelity::ssim_graph(LENGTH), LENGTH);
+    const IrisSlide::OnnxSsim ssim(LENGTH);
     std::array<double, 1> sum {};
     CHECK_THROWS_AS(ssim.sums(filled(1), std::vector<std::uint8_t>(5), sum), std::runtime_error);
     std::array<double, 2> two {};
     CHECK_THROWS_AS(ssim.sums(filled(1), filled(1), two), std::runtime_error);
-    CHECK_THROWS_AS(Fidelity::ssim_graph(Fidelity::SSIM_WINDOW - 1), std::runtime_error);
+    CHECK_THROWS_AS(IrisSlide::OnnxSsim(Fidelity::SSIM_WINDOW - 1), std::runtime_error);
 }
 #endif

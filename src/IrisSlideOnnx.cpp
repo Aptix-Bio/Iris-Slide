@@ -20,9 +20,9 @@
 #include <onnxruntime_cxx_api.h>
 #include <onnxruntime_session_options_config_keys.h>
 
-#include "IFE_Bytes.hpp"
 #include "IrisSlideCell.hpp"
 #include "IrisSlideFidelity.hpp"
+#include "IrisSlideOnnxGraph.hpp"
 
 namespace IrisSlide {
 namespace {
@@ -37,8 +37,7 @@ constexpr std::int64_t CONTRACT_CHANNELS = Model::OUTPUTS;   ///< a 4 x 4 cell's
 
 Ort::Env& environment ()
 {
-    static Ort::Env made(ORT_LOGGING_LEVEL_WARNING, "iris-slide");
-    return made;
+    return OnnxGraph::environment();   // one environment for every session and graph
 }
 
 /// The contract's check of one of the model's tensors: its name, fp16, rank 4, 48 channels, and its
@@ -106,59 +105,134 @@ OnnxModel::~OnnxModel () = default;
 // RTM Encode_29: a batch of whole tiles in one run, [N, 48, cells, cells], as the contract names N.
 void OnnxModel::run (std::span<const std::uint8_t> decoded, std::span<float> corrections) const
 {
-    const std::uint32_t length = _session->length;
-    const std::int64_t cells = _session->cells;
-    const std::size_t bytes = Model::tile_bytes(length);
+    const std::size_t bytes = Model::tile_bytes(_session->length);
     if (decoded.empty() || decoded.size() % bytes != 0 || corrections.size() != decoded.size())
         refuse("tiles of " + std::to_string(decoded.size()) + " bytes into " + std::to_string(corrections.size()) +
                " corrections; whole tiles of " + std::to_string(bytes) + " bytes each, and as many corrections");
-    const auto tiles = static_cast<std::int64_t>(decoded.size() / bytes);
-    // The contract's input: [N, 48, cells, cells] fp16, each value / 255, the tiles one after another, in the layout the
-    // trainer trains on (Model::to_tensor).
-    std::vector<float> laid_out(decoded.size());
-    for (std::size_t tile = 0; tile < decoded.size() / bytes; ++tile)
-        Model::to_tensor(decoded.subspan(tile * bytes, bytes), length, std::span(laid_out).subspan(tile * bytes, bytes));
-    std::vector<Ort::Float16_t> input(laid_out.size());
-    for (std::size_t at = 0; at < laid_out.size(); ++at) input[at] = Ort::Float16_t::FromBits(Iris::File::float_to_half(laid_out[at]));
+    // The contract's tensors, packed and unpacked by Iris::SIMD's kernels, as a device's inference takes them (DeviceInference_45.27).
+    std::vector<std::uint16_t> input(decoded.size()), output(decoded.size());
+    Model::to_contract(decoded, _session->length, input);
+    run_tensor(static_cast<std::uint32_t>(decoded.size() / bytes), input, output);
+    if (!Model::from_contract(output, _session->length, corrections)) refuse("a correction it gives is not finite");
+}
+
+void OnnxModel::run_tensor (std::uint32_t tiles, std::span<const std::uint16_t> input, std::span<std::uint16_t> corrections) const
+{
+    const std::int64_t cells = _session->cells;
+    const std::size_t values = std::size_t{tiles} * Model::tile_bytes(_session->length);
+    if (tiles == 0 || input.size() != values || corrections.size() != values)
+        refuse("a run of " + std::to_string(tiles) + " tiles over " + std::to_string(input.size()) + " values into " +
+               std::to_string(corrections.size()) + "; [" + std::to_string(tiles) + ", 48, " + std::to_string(cells) + ", " +
+               std::to_string(cells) + "] each, " + std::to_string(values) + " values");
+    // The output is written by ONNX Runtime straight into @p corrections, a tensor of the contract's shape over it, so a
+    // run of another shape fails the run.
+    static_assert(sizeof(Ort::Float16_t) == sizeof(std::uint16_t), "ONNX Runtime's binary16 is its 16 bits");
     const Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-    const std::array<std::int64_t, 4> shape {tiles, CONTRACT_CHANNELS, cells, cells};
+    const std::array<std::int64_t, 4> shape {std::int64_t{tiles}, CONTRACT_CHANNELS, cells, cells};
     const char* inputs[] = {_session->input.c_str()};
     const char* outputs[] = {_session->output.c_str()};
-    Ort::Value tensor = Ort::Value::CreateTensor<Ort::Float16_t>(memory, input.data(), input.size(), shape.data(), shape.size());
-    std::vector<Ort::Value> ran;
+    // ONNX Runtime takes a mutable pointer to an input it only reads.
+    auto* in = const_cast<Ort::Float16_t*>(reinterpret_cast<const Ort::Float16_t*>(input.data()));
+    Ort::Value in_tensor = Ort::Value::CreateTensor<Ort::Float16_t>(memory, in, input.size(), shape.data(), shape.size());
+    Ort::Value out_tensor = Ort::Value::CreateTensor<Ort::Float16_t>(memory, reinterpret_cast<Ort::Float16_t*>(corrections.data()),
+                                                                     corrections.size(), shape.data(), shape.size());
     try {
-        ran = _session->session->Run(Ort::RunOptions {nullptr}, inputs, &tensor, 1, outputs, 1);
+        _session->session->Run(Ort::RunOptions {nullptr}, inputs, &in_tensor, 1, outputs, &out_tensor, 1);
     } catch (const Ort::Exception& e) {
-        refuse(std::string("it does not run on ") + std::to_string(tiles) + " tiles of " + std::to_string(length) + " pixels: " + e.what());
-    }
-    if (ran.front().GetTensorTypeAndShapeInfo().GetShape() != std::vector<std::int64_t>(shape.begin(), shape.end()))
-        refuse("its corrections for " + std::to_string(tiles) + " tiles of " + std::to_string(cells) + " x " + std::to_string(cells) +
-               " cells are not [" + std::to_string(tiles) + ", 48, " + std::to_string(cells) + ", " + std::to_string(cells) + "]");
-    const Ort::Float16_t* values = ran.front().GetTensorData<Ort::Float16_t>();
-    for (std::size_t at = 0; at < decoded.size(); ++at) {
-        corrections[at] = Iris::File::half_to_float(values[at / bytes * bytes + Model::tensor_index(at % bytes, length)].val);
-        if (!std::isfinite(corrections[at])) refuse("a correction it gives is not finite");
+        refuse(std::string("it does not run on ") + std::to_string(tiles) + " tiles of " + std::to_string(_session->length) + " pixels: " + e.what());
     }
 }
 // MARK: - SSIM through ONNX Runtime (ScoreOnce_45.5)
+
+namespace {
+constexpr std::int64_t SSIM_CHANNELS = CHANNELS;
+/// SSIM's five moments of each RGB channel, stacked as the graph's channels: x, y, x^2, y^2 and xy.
+constexpr std::int64_t SSIM_MOMENTS = 5;
+constexpr std::int64_t SSIM_STACK = SSIM_MOMENTS * SSIM_CHANNELS;
+
+// RTM Encode_25 (ScoreOnce_45.5): SSIM's graph, built and loaded through ONNX Runtime alone (OrtReads_45.25): the window's weights filter each moment along a row, then down a column, a depthwise
+// Conv each, over the windows wholly inside the tile.
+Ort::Session ssim_session (std::uint32_t length)
+{
+    const std::array<double, Fidelity::SSIM_WINDOW> weights = Fidelity::ssim_window();
+    std::vector<float> across(SSIM_STACK * Fidelity::SSIM_WINDOW);
+    for (std::int64_t channel = 0; channel < SSIM_STACK; ++channel)
+        for (std::uint32_t tap = 0; tap < Fidelity::SSIM_WINDOW; ++tap)
+            across[static_cast<std::size_t>(channel) * Fidelity::SSIM_WINDOW + tap] = static_cast<float>(weights[tap]);
+    constexpr double c1 = (Fidelity::SSIM_K1 * Fidelity::PEAK) * (Fidelity::SSIM_K1 * Fidelity::PEAK);
+    constexpr double c2 = (Fidelity::SSIM_K2 * Fidelity::PEAK) * (Fidelity::SSIM_K2 * Fidelity::PEAK);
+    if (length < Fidelity::SSIM_WINDOW)
+        throw std::runtime_error("an SSIM graph for tiles " + std::to_string(length) + " pixels a side, smaller than its window of " +
+                                 std::to_string(Fidelity::SSIM_WINDOW));
+    OnnxGraph::Builder body;
+    body.node("Mul", {"x", "x"}, {"xx"});
+    body.node("Mul", {"y", "y"}, {"yy"});
+    body.node("Mul", {"x", "y"}, {"xy"});
+    body.node("Concat", {"x", "y", "xx", "yy", "xy"}, {"stack"}, {{.name = "axis", .values = {1}, .list = false}});
+    for (const auto& [input, kernel, output] : {std::tuple {"stack", "along_row", "filtered_rows"}, std::tuple {"filtered_rows", "down_column", "moments"}}) {
+        body.node("Conv", {input, kernel}, {output}, {{.name = "group", .values = {SSIM_STACK}, .list = false}});
+    }
+    body.node("Split", {"moments", "split"}, {"mx0", "my0", "sxx", "syy", "sxy"}, {{.name = "axis", .values = {1}, .list = false}});
+    body.node("Mul", {"mx0", "mx0"}, {"mx0_mx0"});
+    body.node("Mul", {"my0", "my0"}, {"my0_my0"});
+    body.node("Mul", {"mx0", "my0"}, {"mx0_my0"});
+    body.node("Sub", {"sxx", "mx0_mx0"}, {"vx"});
+    body.node("Sub", {"syy", "my0_my0"}, {"vy"});
+    body.node("Sub", {"sxy", "mx0_my0"}, {"cov"});
+    body.node("Add", {"mx0", "shift"}, {"mx"});
+    body.node("Add", {"my0", "shift"}, {"my"});
+    body.node("Mul", {"mx", "my"}, {"mx_my"});
+    body.node("Mul", {"mx", "mx"}, {"mx_mx"});
+    body.node("Mul", {"my", "my"}, {"my_my"});
+    body.node("Mul", {"mx_my", "two"}, {"luminance0"});
+    body.node("Add", {"luminance0", "c1"}, {"luminance"});
+    body.node("Mul", {"cov", "two"}, {"structure0"});
+    body.node("Add", {"structure0", "c2"}, {"structure"});
+    body.node("Mul", {"luminance", "structure"}, {"numerator"});
+    body.node("Add", {"mx_mx", "my_my"}, {"means0"});
+    body.node("Add", {"means0", "c1"}, {"means"});
+    body.node("Add", {"vx", "vy"}, {"variances0"});
+    body.node("Add", {"variances0", "c2"}, {"variances"});
+    body.node("Mul", {"means", "variances"}, {"denominator"});
+    body.node("Div", {"numerator", "denominator"}, {"ssim"});
+    body.node("ReduceSum", {"ssim", "last_axis"}, {"rows"}, {{.name = "keepdims", .values = {0}, .list = false}});
+    const std::array<std::int64_t, 4> row_kernel {SSIM_STACK, 1, 1, Fidelity::SSIM_WINDOW}, column_kernel {SSIM_STACK, 1, Fidelity::SSIM_WINDOW, 1};
+    const std::array<std::int64_t, 1> moments {SSIM_MOMENTS}, one {1};
+    const std::array<std::int64_t, SSIM_MOMENTS> parts {SSIM_CHANNELS, SSIM_CHANNELS, SSIM_CHANNELS, SSIM_CHANNELS, SSIM_CHANNELS};
+    const std::array<std::int64_t, 1> last {3};
+    const std::array<float, 1> shift {Fidelity::SSIM_SHIFT}, two {2.0F}, first {static_cast<float>(c1)}, second {static_cast<float>(c2)};
+    const std::span<const std::int64_t> scalar;
+    body.initializer<float>("along_row", row_kernel, across);
+    body.initializer<float>("down_column", column_kernel, across);
+    body.initializer<std::int64_t>("split", moments, parts);
+    body.initializer<std::int64_t>("last_axis", one, last);
+    body.initializer<float>("shift", scalar, shift);
+    body.initializer<float>("two", scalar, two);
+    body.initializer<float>("c1", scalar, first);
+    body.initializer<float>("c2", scalar, second);
+    const std::int64_t windows = std::int64_t{length} - Fidelity::SSIM_WINDOW + 1;
+    constexpr auto FLOAT = ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT;
+    body.input("x", FLOAT, {{.name = "N"}, {.size = SSIM_CHANNELS}, {.size = length}, {.size = length}});
+    body.input("y", FLOAT, {{.name = "N"}, {.size = SSIM_CHANNELS}, {.size = length}, {.size = length}});
+    body.output("rows", FLOAT, {{.name = "N"}, {.size = SSIM_CHANNELS}, {.size = windows}});
+    Ort::SessionOptions options;
+    options.SetIntraOpNumThreads(1);   // the encoder's workers run it at once, each its own run
+    return body.session(options);
+}
+
+} // namespace
 
 struct OnnxSsim::Session {
     std::uint32_t                length;
     std::optional<Ort::Session>  session;
 };
 
-OnnxSsim::OnnxSsim (std::span<const std::uint8_t> graph, std::uint32_t tile_length) : _session(std::make_unique<Session>(Session {.length = tile_length}))
+OnnxSsim::OnnxSsim (std::uint32_t tile_length) : _session(std::make_unique<Session>(Session {.length = tile_length}))
 {
     if (tile_length < Fidelity::SSIM_WINDOW)
         throw std::runtime_error("SSIM of tiles " + std::to_string(tile_length) + " pixels a side, smaller than its window of " +
                                  std::to_string(Fidelity::SSIM_WINDOW));
-    try {
-        Ort::SessionOptions options;
-        options.SetIntraOpNumThreads(1);   // the encoder's workers run it at once, each its own run
-        _session->session.emplace(environment(), graph.data(), graph.size(), options);
-    } catch (const Ort::Exception& e) {
-        throw std::runtime_error(std::string("the SSIM graph does not load in ONNX Runtime: ") + e.what());
-    }
+    _session->session.emplace(ssim_session(tile_length));
 }
 
 OnnxSsim::~OnnxSsim () = default;

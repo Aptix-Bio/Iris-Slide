@@ -17,6 +17,7 @@
 #include <span>
 #include <string>
 #include <type_traits>
+#include <string_view>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -80,7 +81,11 @@ std::uint16_t index_of(std::uint32_t cell) { return std::uint16_t(cell % ENTRIES
 /// Entry @p entry's value @p value; entry 0 is all zero.
 std::int8_t value_of(std::uint32_t entry, std::uint32_t value) { return entry == 0 ? 0 : std::int8_t(int(entry * 10 + value % 5) - 12); }
 
-const std::vector<std::uint8_t> MODEL{0x08, 0x09, 0x12, 0x00};
+/// A model's bytes as a slide stores them, opaque to the cipher's reader: not ONNX, so ONNX Runtime refuses them.
+const std::vector<std::uint8_t> MODEL = [] {
+    constexpr std::string_view TEXT = "an opaque model ONNX Runtime refuses";
+    return std::vector<std::uint8_t>(TEXT.begin(), TEXT.end());
+}();
 
 std::vector<std::uint8_t> codebook_bytes()
 {
@@ -314,7 +319,8 @@ TEST_CASE("The appended run is the same bytes on every platform", "[Encode_18]")
     // again for IFE's file summary after the header (Aptix-Bio/Iris-File-Extension#23), which moves
     // every block and so the offsets the run records, its length unchanged, from the Linux x64 (GCC
     // and Clang) and arm64 runs at b8df69f, which agree (2026-12-07); every other cell has to reproduce
-    // them.
+    // them. Both were taken again on macOS arm64 (2026-12-11) when the test's model became opaque text
+    // bytes ONNX Runtime refuses, 32 bytes longer than the four it replaced.
     const encoder_test::ScratchFolder folder("cipher");
     const auto path = write_slide(folder.path);
     const Cipher cipher;
@@ -322,8 +328,8 @@ TEST_CASE("The appended run is the same bytes on every platform", "[Encode_18]")
     const auto after = file_bytes(path);
     const std::uint64_t hash = fnv1a(std::span(after).subspan(static_cast<std::size_t>(appended.at)));
     INFO("FNV-1a of the run and its streams: 0x" << std::hex << hash);
-    CHECK(appended.total == 536U);
-    CHECK(hash == 0xCBE0593E1669F082ULL);
+    CHECK(appended.total == 568U);
+    CHECK(hash == 0x27D9B65F5FD47F84ULL);
 }
 
 TEST_CASE("A slide with no cipher is a value: every field empty, and every tile's indices zero", "[Api_08]")
@@ -349,7 +355,7 @@ TEST_CASE("A slide with no cipher is a value: every field empty, and every tile'
 
 TEST_CASE("A model ONNX Runtime refuses leaves its tiles read as decoded, and get_cipher says why", "[Api_04][Api_08]")
 {
-    // MODEL is four bytes of a ModelProto, no graph: the slide carries it, ONNX Runtime cannot load it.
+    // MODEL is no ONNX model: the slide carries it, ONNX Runtime cannot load it.
     const encoder_test::ScratchFolder folder("cipher");
     const auto path = write_slide(folder.path);
     const Cipher cipher;
