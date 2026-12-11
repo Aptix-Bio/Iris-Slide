@@ -182,9 +182,9 @@ Decoded kernels_reduced (const Bytes& rgb, const Case& c, std::uint32_t reduce)
 {
     const std::size_t pixels = std::size_t{c.width} * c.height;
     std::array<Samples, RGB> planes {Samples(pixels), Samples(pixels), Samples(pixels)};
-    REQUIRE(Iris::SIMD::Forward_reversible_colour(rgb, RGB, planes[0], planes[1], planes[2]).succeeded());
+    REQUIRE(Iris::SIMD::forward_reversible_colour(rgb, RGB, planes[0], planes[1], planes[2]).succeeded());
     for (Samples& plane : planes)
-        REQUIRE(Iris::SIMD::Forward_reversible_53({plane, c.width, c.height, c.x0, c.y0}, c.levels).succeeded());
+        REQUIRE(Iris::SIMD::forward_reversible_53({plane, c.width, c.height, c.x0, c.y0}, c.levels).succeeded());
     // Level `reduce`'s LL band: the top-left region spanning [ceil(x0 / 2^r), ceil((x0 + w) / 2^r)).
     const std::int64_t ax = ceil_shift(c.x0, reduce), ay = ceil_shift(c.y0, reduce);
     const auto width = static_cast<std::uint32_t>(ceil_shift(c.x0 + c.width, reduce) - ax);
@@ -194,11 +194,11 @@ Decoded kernels_reduced (const Bytes& rgb, const Case& c, std::uint32_t reduce)
         bands[ch].resize(std::size_t{width} * height);
         for (std::uint32_t y = 0; y < height; ++y)
             std::memcpy(&bands[ch][std::size_t{y} * width], &planes[ch][std::size_t{y} * c.width], width * sizeof(std::int32_t));
-        REQUIRE(Iris::SIMD::Inverse_reversible_53({bands[ch], width, height, static_cast<std::uint32_t>(ax), static_cast<std::uint32_t>(ay)},
+        REQUIRE(Iris::SIMD::inverse_reversible_53({bands[ch], width, height, static_cast<std::uint32_t>(ax), static_cast<std::uint32_t>(ay)},
                                                   c.levels - reduce).succeeded());
     }
     Decoded decoded {.rgb = Bytes(std::size_t{width} * height * RGB), .width = width, .height = height, .stride = width};
-    REQUIRE(Iris::SIMD::Inverse_reversible_colour(bands[0], bands[1], bands[2], decoded.rgb, RGB).succeeded());
+    REQUIRE(Iris::SIMD::inverse_reversible_colour(bands[0], bands[1], bands[2], decoded.rgb, RGB).succeeded());
     return decoded;
 }
 } // namespace
