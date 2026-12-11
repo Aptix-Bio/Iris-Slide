@@ -186,7 +186,12 @@ flowchart LR
     one. A cell whose build and CPU path has no encode pins fails `encode_goldens` and the sampled
     tile tests naming the hashes its encode gave, which are pinned from that run. A regenerated
     set replaces the hosted files under `decode-goldens/`, and its pins change in the same commit,
-    so the cache key moves with them.
+    so the cache key moves with them. *Amended 2026-12-11:* hosted goldens change as the format, the
+    models and the features improve, and each change is proven: the commit that moves a pin adds a row
+    to `tests/decode_goldens_log.md` for each changed golden, its size and SHA-256 before and after, the
+    reason, and the evidence that the new file is equivalent to the old (the same decoded pixels, the
+    same scores, or scores within a tolerance the test names), or the measured difference where the
+    change is meant; a pin moved with no row fails review.
 12. **The goldens' recipe is a developer's tool, pinned apart.** `tools/decode_goldens/` makes the
     decode goldens again from their lossless source (ARCHITECTURE D27). Its convert, window and
     sources steps import pydicom, imagecodecs, numpy and Pillow, pinned in
