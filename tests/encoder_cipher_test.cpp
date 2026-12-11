@@ -13,13 +13,17 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <thread>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include "IrisCore.hpp"
 #include "IrisBuffer.hpp"
@@ -28,6 +32,7 @@
 #include "IrisSlideEncoderCipher.hpp"
 #include "IrisSlideGeometry.hpp"
 #include "IrisSlideTiles.hpp"
+#include "IrisSlideEncoderFit.hpp"
 #include "IFE_Parser.hpp"
 #include "IFE_Primitives.hpp"
 #include "encoder_log.hpp"
@@ -129,9 +134,9 @@ const std::vector<std::uint8_t> STUB_ONNX {0x08, 0x0A, 0x12, 0x04, 'm', 'o', 'c'
 IrisSlide::TrainedModel stub_model()
 {
     return {.onnx = STUB_ONNX,
-            .correct = [](std::span<const std::uint8_t>, std::uint32_t, std::span<float> corrections) {
-                std::fill(corrections.begin(), corrections.end(), 0.0F);
-                return Iris::Result::success();
+            .correct = [](const IrisSlide::InferenceBatch& batch, const IrisSlide::InferenceDone& done) {
+                std::fill(batch.corrections.begin(), batch.corrections.end(), 0.0F);
+                done(Iris::Result::success());
             }};
 }
 
@@ -219,9 +224,9 @@ TEST_CASE("The encoder lets go of a caller's trainer once it has called it and o
             .samples = 8,
             .trainer = [trainer_token, inference_token](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
                 IrisSlide::TrainedModel model = stub_model();
-                model.correct = [inference_token, stub = std::move(model.correct)](std::span<const std::uint8_t> decoded,
-                                                                                std::uint32_t length, std::span<float> corrections) {
-                    return stub(decoded, length, corrections);
+                model.correct = [inference_token, stub = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
+                                                                                IrisSlide::InferenceDone done) {
+                    stub(batch, std::move(done));
                 };
                 trained(Iris::Result::success(), std::move(model));
             }};
@@ -249,9 +254,9 @@ bool expires_within(const std::weak_ptr<const void>& held)
 IrisSlide::TrainedModel failing_model(std::shared_ptr<int> token, std::shared_ptr<std::atomic<bool>> go)
 {
     return {.onnx = STUB_ONNX,
-            .correct = [token = std::move(token), go = std::move(go)](std::span<const std::uint8_t>, std::uint32_t, std::span<float>) {
+            .correct = [token = std::move(token), go = std::move(go)](const IrisSlide::InferenceBatch&, const IrisSlide::InferenceDone& done) {
                 while (!go->load()) std::this_thread::sleep_for(encoder_test::POLL);
-                return Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "the inference failed");
+                done(Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "the inference failed"));
             }};
 }
 
@@ -296,9 +301,9 @@ TEST_CASE("An inference that holds its own encoder is let go after a failed enco
             .samples = 8,
             .trainer = [token, go, slot](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
                 IrisSlide::TrainedModel model = failing_model(token, go);
-                model.correct = [slot, failing = std::move(model.correct)](std::span<const std::uint8_t> decoded, std::uint32_t length,
-                                                                          std::span<float> corrections) {
-                    return failing(decoded, length, corrections);
+                model.correct = [slot, failing = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
+                                                                          IrisSlide::InferenceDone done) {
+                    failing(batch, std::move(done));
                 };
                 trained(Iris::Result::success(), std::move(model));
             }};
@@ -640,9 +645,9 @@ TEST_CASE("A late completion whose model's inference holds the encoder's last ha
     REQUIRE(IrisSlide::interrupt_encoder(encoder).succeeded());
     const std::weak_ptr<const void> held = encoder;
     IrisSlide::TrainedModel model = stub_model();
-    model.correct = [encoder = std::move(encoder), stub = std::move(model.correct)](std::span<const std::uint8_t> decoded,
-                                                                                  std::uint32_t length, std::span<float> corrections) {
-        return stub(decoded, length, corrections);
+    model.correct = [encoder = std::move(encoder), stub = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
+                                                                                  IrisSlide::InferenceDone done) {
+        stub(batch, std::move(done));
     };   // the test holds no handle: the model's inference holds the last
     const auto returned = std::make_shared<std::atomic<bool>>(false);
     std::thread([kept, model = std::move(model), returned]() mutable noexcept {
@@ -653,6 +658,121 @@ TEST_CASE("A late completion whose model's inference holds the encoder's last ha
     while (!returned->load() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(encoder_test::POLL);
     CHECK(returned->load());
     CHECK(held.expired());
+}
+
+/// A device as the test plays one: each batch its inference is handed runs on a thread of its own after a
+/// pause, after the call has returned, through the reference model's own inference; the tiles of each call
+/// are recorded. Every call after the first `free_calls` (the samples' runs, which come first) completes
+/// only once `held` is cleared, so the test can see what the encoder does while finest tiles are still
+/// being inferred. The threads are joined when the device goes.
+struct PlayedDevice {
+    std::mutex                 mutex;
+    std::vector<std::uint32_t> calls;
+    std::vector<std::thread>   threads;
+    std::size_t                free_calls = 0;
+    std::atomic<bool>          held {false};
+    ~PlayedDevice()
+    {
+        held.store(false);
+        for (std::thread& thread : threads) thread.join();
+    }
+};
+
+/// The reference trainer's model, its inference handed @p batch_tiles tiles a call: completed inline when
+/// @p device is null, else on @p device's threads.
+IrisSlide::ModelTrainer batched_trainer(std::uint32_t batch_tiles, std::shared_ptr<PlayedDevice> device)
+{
+    return [batch_tiles, device](const IrisSlide::ModelTrainingInfo& info, IrisSlide::ModelTrained trained) {
+        IrisSlide::reference_trainer(IrisSlide::ModelPrecision::MODEL_FP16)(
+            info, [batch_tiles, device, trained](Iris::Result result, IrisSlide::TrainedModel model) {
+                model.batch_tiles = batch_tiles;
+                if (device)
+                    model.correct = [device, inference = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
+                                                                                    IrisSlide::InferenceDone done) {
+                        const std::lock_guard lock(device->mutex);
+                        const bool is_held = device->calls.size() >= device->free_calls;
+                        device->calls.push_back(batch.tiles);
+                        device->threads.emplace_back([device, is_held, inference, batch, done = std::move(done)] {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                            while (is_held && device->held.load()) std::this_thread::sleep_for(encoder_test::POLL);
+                            inference(batch, done);
+                        });
+                    };
+                trained(std::move(result), std::move(model));
+            });
+    };
+}
+
+/// How long the test waits for every tile to be written: the reference model trains first, to its whole recipe.
+constexpr std::chrono::seconds WRITTEN_WAIT {300};
+
+std::vector<char> file_bytes(const std::filesystem::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+TEST_CASE("An inference handed batches of tiles that completes after its call returns writes the slide the inline one writes", "[Encode_29]")
+{
+    // InferenceHookBatched_45.3: a device's inference takes N tiles a call (TrainedModel::batch_tiles) and
+    // completes from its own thread; the encoder hands it the samples and the finest tiles in groups of N
+    // in row-major order, the last of each fewer, and seals the slide once every tile is scored. 8 samples
+    // in batches of 5 are 5 and 3; 24 finest tiles are 5, 5, 5, 5 and 4.
+    constexpr std::uint32_t BATCH = 5;
+    ScratchFolder inline_folder, device_folder;
+    {
+        IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), inline_folder.path,
+                                           {.model = EncoderModel::MODEL_CALLER, .samples = 8, .trainer = batched_trainer(1, nullptr)});
+        const IrisSlide::EncoderProgress progress = wait_for(encoder);
+        INFO(progress.error);
+        REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    }
+    const auto device = std::make_shared<PlayedDevice>();
+    device->free_calls = 2;   // the samples' two runs; the finest tiles' runs are held
+    device->held.store(true);
+    {
+        IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), device_folder.path,
+                                           {.model = EncoderModel::MODEL_CALLER, .samples = 8, .trainer = batched_trainer(BATCH, device)});
+        // Every tile written, and the finest tiles' runs still held: the slide is not sealed until they
+        // complete, since their indices are laid down with the cipher.
+        IrisSlide::EncoderProgress progress;
+        const auto written_by = std::chrono::steady_clock::now() + WRITTEN_WAIT;
+        do {
+            std::this_thread::sleep_for(encoder_test::POLL);
+            REQUIRE(IrisSlide::encoder_progress(encoder, progress).succeeded());
+        } while (progress.fraction < 1.F && progress.state == IrisSlide::EncoderState::ACTIVE && std::chrono::steady_clock::now() < written_by);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        REQUIRE(IrisSlide::encoder_progress(encoder, progress).succeeded());
+        INFO(progress.error);
+        CHECK(progress.fraction == 1.F);
+        CHECK(progress.state == IrisSlide::EncoderState::ACTIVE);
+        device->held.store(false);
+        progress = wait_for(encoder);
+        INFO(progress.error);
+        REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    }
+    std::vector<std::uint32_t> calls;
+    {
+        const std::lock_guard lock(device->mutex);
+        calls = device->calls;
+    }
+    std::sort(calls.begin(), calls.end());
+    CHECK(calls == std::vector<std::uint32_t>{3, 4, 5, 5, 5, 5, 5});
+    const auto inline_slide = file_bytes(inline_folder.path / "tissue.av1.iris");
+    const auto device_slide = file_bytes(device_folder.path / "tissue.av1.iris");
+    REQUIRE(!inline_slide.empty());
+    CHECK(inline_slide == device_slide);
+}
+
+TEST_CASE("A trainer's inference of 0 tiles a batch, or more than INFERENCE_BATCH_MAX, fails the encode naming it", "[Encode_29]")
+{
+    const std::uint32_t batch_tiles = GENERATE(0U, IrisSlide::INFERENCE_BATCH_MAX + 1);
+    ScratchFolder folder;
+    IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path,
+                                       {.model = EncoderModel::MODEL_CALLER, .samples = 8, .trainer = batched_trainer(batch_tiles, nullptr)});
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    REQUIRE(progress.state == IrisSlide::EncoderState::FAILED);
+    CHECK_THAT(progress.error, ContainsSubstring("an inference of " + std::to_string(batch_tiles) + " tiles a batch"));
 }
 
 #if IRIS_SLIDE_ONNX_RUNTIME
@@ -709,12 +829,14 @@ TEST_CASE("The reference model's graph in ONNX Runtime agrees with its C++ infer
     const auto onnx = N::onnx_model(N::fold(result.weights));
     const IrisSlide::TrainedModel model {
         .onnx = {onnx.begin(), onnx.end()},
-        .correct = [weights = result.weights](std::span<const std::uint8_t> tile, std::uint32_t length, std::span<float> corrections) {
-            N::tile_corrections(weights, tile, length, corrections);
-            return Iris::Result::success();
-        }};
+        .correct = nullptr};
     const std::vector<IrisSlide::ModelSample> samples {{.decoded = decoded[1], .source = original[1]}, {.decoded = decoded[0], .source = original[0]}};
-    const IrisSlide::ModelValidation found = IrisSlide::validate_model(model, samples, TILE);
+    std::vector<std::vector<float>> inferred;
+    for (const auto& sample : samples) {
+        inferred.emplace_back(sample.decoded.size());
+        N::tile_corrections(result.weights, sample.decoded, TILE, inferred.back());
+    }
+    const IrisSlide::ModelValidation found = IrisSlide::validate_model(model, samples, inferred, TILE);
     std::printf("ONNX Runtime against the C++ inference: largest difference %.6f (%.3f 8-bit levels) over %u tiles\n",
                 double(found.largest_difference), double(found.largest_difference) * 255.0, found.samples);
     CHECK(found.samples == 2);
@@ -737,12 +859,14 @@ TEST_CASE("The quantized model's graph in ONNX Runtime agrees with the encoder's
     const auto onnx = N::onnx_model(graph);
     const IrisSlide::TrainedModel model {
         .onnx = {onnx.begin(), onnx.end()},
-        .correct = [graph](std::span<const std::uint8_t> tile, std::uint32_t length, std::span<float> corrections) {
-            N::tile_corrections(graph, tile, length, corrections);
-            return Iris::Result::success();
-        }};
+        .correct = nullptr};
     const std::vector<IrisSlide::ModelSample> samples {{.decoded = decoded[1], .source = original[1]}, {.decoded = decoded[0], .source = original[0]}};
-    const IrisSlide::ModelValidation found = IrisSlide::validate_model(model, samples, TILE);
+    std::vector<std::vector<float>> inferred;
+    for (const auto& sample : samples) {
+        inferred.emplace_back(sample.decoded.size());
+        N::tile_corrections(graph, sample.decoded, TILE, inferred.back());
+    }
+    const IrisSlide::ModelValidation found = IrisSlide::validate_model(model, samples, inferred, TILE);
     std::printf("ONNX Runtime against the integer inference: largest difference %.6f (%.3f 8-bit levels) over %u tiles\n",
                 double(found.largest_difference), double(found.largest_difference) * 255.0, found.samples);
     CHECK(found.samples == 2);

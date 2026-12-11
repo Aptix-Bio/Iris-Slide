@@ -364,8 +364,17 @@ private:
     void model_trained (const Result& result, TrainedModel&& model) noexcept;   // takes `model` when the encode is active
     void fit_codebook () noexcept;
     void score_tile (std::uint32_t x, std::uint32_t r, std::span<const std::uint8_t> pixels, const Buffer& stream);
-    // RTM Encode_22: a task's claim on the caller's inference (_model.correct) for as long as it calls
-    // it, so the encoder lets the inference go once the encode has stopped and no task is calling it.
+    // RTM Encode_29 (InferenceHookBatched_45.3): the model's inference handed batches of tiles, the
+    // training samples' and then the finest layer's, each run on from its completion: nothing waits.
+    struct InferenceRun;
+    void infer_samples () noexcept;
+    void issue_run (const std::shared_ptr<InferenceRun>& run) noexcept;
+    void run_inferred (const std::shared_ptr<InferenceRun>& run, Result result) noexcept;
+    void run_finished (const std::shared_ptr<InferenceRun>& run, const Result& result) noexcept;
+    void finish_tile (const std::shared_ptr<InferenceRun>& run, std::uint32_t tile) noexcept;
+    void let_go_of_run (InferenceRun& run) noexcept;
+    // RTM Encode_22, Encode_29: a run's claim on the caller's inference (_model.correct) from its call until
+    // its completion, so the encoder lets the inference go once the encode has stopped and no run holds it.
     bool claim_inference () noexcept;
     void return_inference () noexcept;
     void release_inference () noexcept;
@@ -373,19 +382,6 @@ private:
     // it or by a stopped encode to let it go, so a trainer that is never called is not held either.
     [[nodiscard]] bool take_trainer () noexcept;
     void release_trainer () noexcept;
-    class InferenceClaim {
-    public:
-        explicit InferenceClaim (Encoder_t& encoder) noexcept : _encoder(encoder), _held(encoder.claim_inference()) {}
-        ~InferenceClaim () { if (_held) _encoder.return_inference(); }
-        InferenceClaim (const InferenceClaim&) = delete;
-        InferenceClaim& operator= (const InferenceClaim&) = delete;
-        /// Whether the task may call the inference: false once the encode has stopped.
-        [[nodiscard]] bool held () const noexcept { return _held; }
-
-    private:
-        Encoder_t& _encoder;
-        bool       _held;
-    };
     Iris::File::Offset lay_down_cipher ();
     // RTM Encode_25: the encode's log beside the slide (EncoderQualityLog_32.15).
     void write_log () const;
@@ -432,6 +428,32 @@ private:
     std::vector<std::vector<std::uint8_t>> _sample_decoded, _sample_source;   // RGB8, one a chosen tile
     std::vector<ModelSample>   _train_samples, _held_samples;
     TrainedModel                 _model;
+    // RTM Encode_29: a batch handed to the model's inference (_model.correct): its tiles, whose spans the
+    // inference reads and writes until it completes; the claim on the inference it holds, returned once
+    // both the call has returned and its completion has run (`holders`), so a completion called inside
+    // the call never lets go of the inference that is running; the bytes it holds against the budget.
+    struct InferenceRun {
+        bool                       samples = false;   // the training samples, or the finest layer's tiles
+        std::size_t                first = 0;         // the first sample's or finest tile's index
+        std::uint32_t              tiles = 0;
+        std::vector<std::uint8_t>  decoded;           // tiles x RGB8, one after another
+        std::vector<float>         corrections;       // one a value of `decoded`
+        std::int64_t               charged = 0;
+        std::atomic_flag           completed = ATOMIC_FLAG_INIT;   // the completion called, or the call threw first
+        std::atomic<std::uint32_t> holders {2};       // the call and the completion
+        std::atomic<std::uint32_t> unfinished {0};    // the run's finest tiles not yet scored
+    };
+    bool                         _infers = false;    // the model came with its inference: set before any tile is read
+    std::uint32_t                _batch_tiles = 1;   // _model.batch_tiles, checked
+    // Each finest tile's decoded and source RGB8 from its score until its run is made and it is scored, each
+    // written by the tile's own worker alone; and each group of _batch_tiles tiles' count of tiles to come,
+    // the tile that ends it making the group's run (claim and move on, so the batches are the same for any
+    // worker count).
+    std::vector<std::vector<std::uint8_t>> _tile_decoded, _tile_source;
+    std::unique_ptr<std::atomic<std::uint32_t>[]> _group_remaining;
+    std::atomic<std::uint64_t>   _scoring {0};       // finest tiles handed on to the inference and not yet scored
+    std::vector<std::vector<float>> _sample_corrections;   // the training samples' then the held-out samples'
+    std::atomic<std::uint32_t>   _sample_runs {0};   // the samples' runs not yet finished
     // RTM Encode_22: the tasks holding a claim on _model.correct, and whether it was let go
     // (claim_inference, release_inference).
     std::atomic<std::uint32_t>   _inference_users {0};
@@ -769,9 +791,113 @@ void Encoder_t::model_trained (const Result& result, TrainedModel&& model) noexc
     if (_phase.load() != Phase::ACTIVE) return;
     if (result.failed()) { fail("the slide's model trainer failed: " + result.message); return; }
     if (model.onnx.empty()) { fail("the slide's model trainer handed back no model"); return; }
+    if (model.batch_tiles == 0 || model.batch_tiles > INFERENCE_BATCH_MAX) {
+        fail("the slide's model trainer handed back an inference of " + std::to_string(model.batch_tiles) + " tiles a batch; 1 to " +
+             std::to_string(INFERENCE_BATCH_MAX) + " (INFERENCE_BATCH_MAX)");
+        return;
+    }
     _training_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - _training_started).count();
     _model = std::move(model);
-    issue([this] { fit_codebook(); });
+    _infers = static_cast<bool>(_model.correct);
+    _batch_tiles = _model.batch_tiles;
+    if (!_infers) { issue([this] { fit_codebook(); }); return; }   // a caller's model with no inference: nothing to infer
+    const std::size_t finest = _scores.size(), groups = (finest + _batch_tiles - 1) / _batch_tiles;
+    _tile_decoded.resize(finest);
+    _tile_source.resize(finest);
+    _group_remaining = std::make_unique<std::atomic<std::uint32_t>[]>(groups);
+    for (std::size_t group = 0; group < groups; ++group)
+        _group_remaining[group].store(static_cast<std::uint32_t>(std::min<std::size_t>(_batch_tiles, finest - group * _batch_tiles)));
+    issue([this] { infer_samples(); });
+}
+
+// RTM Encode_29: the training samples, then the held-out ones, handed to the inference in batches of
+// _batch_tiles; the last run to finish fits the codebook.
+void Encoder_t::infer_samples () noexcept
+{
+    const std::size_t trained = _train_samples.size(), samples = trained + _held_samples.size();
+    _sample_corrections.resize(samples);
+    const std::size_t runs = (samples + _batch_tiles - 1) / _batch_tiles;
+    if (runs == 0) { fit_codebook(); return; }
+    _sample_runs.store(static_cast<std::uint32_t>(runs));
+    const std::size_t bytes = Model::tile_bytes(RECUT_TILE);
+    for (std::size_t first = 0; first < samples; first += _batch_tiles) {
+        auto run = std::make_shared<InferenceRun>();
+        run->samples = true;
+        run->first = first;
+        run->tiles = static_cast<std::uint32_t>(std::min<std::size_t>(_batch_tiles, samples - first));
+        run->decoded.reserve(std::size_t{run->tiles} * bytes);
+        for (std::size_t at = first; at < first + run->tiles; ++at) {
+            const ModelSample& sample = at < trained ? _train_samples[at] : _held_samples[at - trained];
+            run->decoded.insert(run->decoded.end(), sample.decoded.begin(), sample.decoded.end());
+        }
+        issue([this, run] { issue_run(run); });
+    }
+}
+
+// RTM Encode_29: a run handed to the inference under a claim, none once the encode has stopped. The
+// completion takes the guard's lock only to issue a task (run_inferred): the run goes on in the pool,
+// where the encoder lives, and nothing that may hold the encoder's last handle is let go under the lock.
+void Encoder_t::issue_run (const std::shared_ptr<InferenceRun>& run) noexcept
+{
+    try {
+        run->corrections.resize(run->decoded.size());
+        run->charged = std::int64_t(run->decoded.size() + run->corrections.size() * sizeof(float));
+        charge(run->charged);
+    } catch (const std::exception& error) {
+        fail(std::string("a batch for the slide's model was not made: ") + error.what());
+        return;
+    }
+    const bool is_claimed = claim_inference();
+    if (!is_claimed) { charge(-run->charged); return; }   // the encode stopped
+    const InferenceBatch batch {.tile_length = RECUT_TILE, .tiles = run->tiles, .decoded = run->decoded, .corrections = run->corrections};
+    InferenceDone done = [guard = _guard, run](Result result) {
+        const bool was_completed = run->completed.test_and_set();
+        if (was_completed) return;   // the completion is called once; a second call does nothing
+        const std::lock_guard lock(guard->mutex);
+        if (guard->encoder) guard->encoder->run_inferred(run, std::move(result));
+    };
+    try {
+        _model.correct(batch, std::move(done));
+    } catch (const std::exception& error) {
+        const bool was_completed = run->completed.test_and_set();
+        fail(std::string("the slide's model inference threw: ") + error.what());
+        if (!was_completed) let_go_of_run(*run);   // no completion will come: its share of the claim goes here
+    }
+    let_go_of_run(*run);   // the call's share
+}
+
+void Encoder_t::run_inferred (const std::shared_ptr<InferenceRun>& run, Result result) noexcept
+{
+    issue([this, run, result = std::move(result)] { run_finished(run, result); });
+}
+
+void Encoder_t::let_go_of_run (InferenceRun& run) noexcept
+{
+    const std::uint32_t were_holders = run.holders.fetch_sub(1);
+    if (were_holders == 1) return_inference();
+}
+
+// RTM Encode_29: a completed run in the pool: the samples' corrections kept for the codebook, or each
+// finest tile scored on a task of its own; then the completion's share of the claim returned.
+void Encoder_t::run_finished (const std::shared_ptr<InferenceRun>& run, const Result& result) noexcept
+{
+    const bool is_ok = result.succeeded() && _phase.load() == Phase::ACTIVE;
+    if (result.failed()) fail("the slide's model inference failed: " + result.message);
+    bool is_last_sample_run = false;
+    if (is_ok && run->samples) {
+        const std::size_t bytes = Model::tile_bytes(RECUT_TILE);
+        for (std::uint32_t tile = 0; tile < run->tiles; ++tile) {
+            const auto from = run->corrections.begin() + static_cast<std::ptrdiff_t>(tile * bytes);
+            _sample_corrections[run->first + tile].assign(from, from + static_cast<std::ptrdiff_t>(bytes));
+        }
+        charge(-run->charged);
+        is_last_sample_run = _sample_runs.fetch_sub(1) == 1;
+    } else if (is_ok) {
+        run->unfinished.store(run->tiles);
+        for (std::uint32_t tile = 0; tile < run->tiles; ++tile) issue([this, run, tile] { finish_tile(run, tile); });
+    }
+    let_go_of_run(*run);
+    if (is_last_sample_run) fit_codebook();
 }
 
 // RTM Encode_23: the codebook fitted to the model's residual on the training samples, when the
@@ -779,23 +905,29 @@ void Encoder_t::model_trained (const Result& result, TrainedModel&& model) noexc
 void Encoder_t::fit_codebook () noexcept
 {
     try {
-        // RTM Encode_22: the caller's inference is called under a claim, none once the encode has stopped.
-        const InferenceClaim claim(*this);
-        if (!claim.held()) return;
+        if (_phase.load() != Phase::ACTIVE) return;   // the encode stopped
+        // RTM Encode_29: the model's inference of the samples, made by infer_samples' runs: the training
+        // samples' first, then the held-out samples'; none for a caller's model with no inference.
+        const std::span<const std::vector<float>> inferred(_sample_corrections);
+        const std::span<const std::vector<float>> trained = _infers ? inferred.first(_train_samples.size()) : inferred;
+        const std::span<const std::vector<float>> held = _infers ? inferred.subspan(_train_samples.size()) : inferred;
 #if IRIS_SLIDE_ONNX_RUNTIME
         // RTM Encode_24: the model run through ONNX Runtime before anything is fitted to it or embedded.
-        if (_cipher.validate) (void)validate_model(_model, _held_samples.empty() ? _train_samples : _held_samples, RECUT_TILE);
+        if (_cipher.validate)
+            (void)validate_model(_model, _held_samples.empty() ? _train_samples : _held_samples, _held_samples.empty() ? trained : held,
+                                 RECUT_TILE);
 #endif
         // RTM Encode_25: the held-out samples scored before and after the model, for the log.
-        if (_model.correct) {   // a caller's model with no inference is not scored
-            for (const ModelSample& held : _held_samples) {
-                Fidelity::add(_held_decoded, Fidelity::score(held.decoded, held.source, RECUT_TILE));
-                const auto drawn = drawn_tile(held.decoded, corrections_of(_model, held.decoded, RECUT_TILE), nullptr, {}, RECUT_TILE);
-                Fidelity::add(_held_model, Fidelity::score(drawn, held.source, RECUT_TILE));
+        if (_infers) {   // a caller's model with no inference is not scored
+            for (std::size_t at = 0; at < _held_samples.size(); ++at) {
+                const ModelSample& sample = _held_samples[at];
+                Fidelity::add(_held_decoded, Fidelity::score(sample.decoded, sample.source, RECUT_TILE));
+                const auto drawn = drawn_tile(sample.decoded, held[at], nullptr, {}, RECUT_TILE);
+                Fidelity::add(_held_model, Fidelity::score(drawn, sample.source, RECUT_TILE));
             }
         }
-        if (_cipher.codebook_entries >= 2 && _planes == 1 && _model.correct) {
-            _codebook = fit_cipher_codebook(_model, _train_samples, RECUT_TILE, _cipher.codebook_entries, _cipher.codebook_lambda,
+        if (_cipher.codebook_entries >= 2 && _planes == 1 && _infers) {
+            _codebook = fit_cipher_codebook(_train_samples, trained, RECUT_TILE, _cipher.codebook_entries, _cipher.codebook_lambda,
                                             _desc.concurrency);
             _coded.resize(std::size_t{_layers.front().across} * _layers.front().down);
         }
@@ -808,6 +940,7 @@ void Encoder_t::fit_codebook () noexcept
     std::vector<std::vector<std::uint8_t>>().swap(_sample_source);
     _train_samples.clear();
     _held_samples.clear();
+    std::vector<std::vector<float>>().swap(_sample_corrections);
     advance();
 }
 
@@ -829,24 +962,68 @@ std::vector<std::uint8_t> Encoder_t::decoded_focus (const Buffer& stream, const 
 // Iris-Slide shows (shown_plane), as a viewer opens it (decided 2026-12-03).
 void Encoder_t::score_tile (std::uint32_t x, std::uint32_t r, std::span<const std::uint8_t> pixels, const Buffer& stream)
 {
-    const auto decoded_rgb = decoded_focus(stream, "finest-layer tile (" + std::to_string(x) + ", " + std::to_string(r) + ")");
-    const auto source_rgb = rgb_of(focus_pixels(pixels));
+    auto decoded_rgb = decoded_focus(stream, "finest-layer tile (" + std::to_string(x) + ", " + std::to_string(r) + ")");
+    auto source_rgb = rgb_of(focus_pixels(pixels));
     const std::size_t at = std::size_t{r} * _layers.front().across + x;
     TileScores& scores = _scores[at];
     scores.decoded = Fidelity::score(decoded_rgb, source_rgb, RECUT_TILE);
-    if (_model.onnx.empty()) return;   // no model
-    std::vector<float> corrections;
-    {   // RTM Encode_22: the caller's inference is called under a claim, none once the encode has stopped
-        const InferenceClaim claim(*this);
-        if (!claim.held() || !_model.correct) return;   // the encode stopped, or a caller's model with no inference
-        corrections = corrections_of(_model, decoded_rgb, RECUT_TILE);
+    if (_model.onnx.empty() || !_infers) return;   // no model, or a caller's model with no inference
+    // RTM Encode_29: the tile kept in its own slot until its group's run is made; the tile that ends
+    // its group makes the run and hands it to the inference, and the tile is scored from the run's
+    // completion (finish_tile).
+    const std::int64_t held = std::int64_t(decoded_rgb.size() + source_rgb.size());
+    charge(held);
+    _tile_decoded[at] = std::move(decoded_rgb);
+    _tile_source[at] = std::move(source_rgb);
+    _scoring.fetch_add(1);
+    const std::size_t group = at / _batch_tiles;
+    const std::uint32_t were_remaining = _group_remaining[group].fetch_sub(1);
+    if (were_remaining != 1) return;   // another tile of the group is still to come
+    auto run = std::make_shared<InferenceRun>();
+    run->first = group * _batch_tiles;
+    run->tiles = static_cast<std::uint32_t>(std::min<std::size_t>(_batch_tiles, _scores.size() - run->first));
+    if (run->tiles == 1) {
+        run->decoded = std::move(_tile_decoded[at]);
+    } else {
+        run->decoded.reserve(std::size_t{run->tiles} * Model::tile_bytes(RECUT_TILE));
+        for (std::size_t tile = run->first; tile < run->first + run->tiles; ++tile) {
+            run->decoded.insert(run->decoded.end(), _tile_decoded[tile].begin(), _tile_decoded[tile].end());
+            std::vector<std::uint8_t>().swap(_tile_decoded[tile]);
+        }
     }
-    scores.model = Fidelity::score(drawn_tile(decoded_rgb, corrections, nullptr, {}, RECUT_TILE), source_rgb, RECUT_TILE);
-    if (!_codebook) return;
-    CodedTile coded = code_tile(*_codebook, corrections, decoded_rgb, source_rgb, RECUT_TILE, _cipher.codebook_lambda, CIPHER_LANES_DEFAULT);
-    scores.drawn = Fidelity::score(drawn_tile(decoded_rgb, corrections, &_codebook->fitted, coded.indices, RECUT_TILE), source_rgb, RECUT_TILE);
-    std::vector<std::uint16_t>().swap(coded.indices);   // scored; the lanes alone are kept
-    _coded[at] = std::move(coded);
+    charge(-std::int64_t(run->decoded.size()));   // the slots' decoded tiles, now the run's, which charges them again
+    issue_run(run);
+}
+
+// RTM Encode_23, Encode_25, Encode_29: a finest tile scored with the model and as drawn with the
+// codebook, its indices picked and coded, from its run's corrections; the last tile scored lets the
+// encode seal.
+void Encoder_t::finish_tile (const std::shared_ptr<InferenceRun>& run, std::uint32_t tile) noexcept
+{
+    const std::size_t at = run->first + tile, bytes = Model::tile_bytes(RECUT_TILE);
+    try {
+        if (_phase.load() == Phase::ACTIVE) {
+            const auto decoded = std::span<const std::uint8_t>(run->decoded).subspan(tile * bytes, bytes);
+            const auto corrections = std::span<const float>(run->corrections).subspan(tile * bytes, bytes);
+            const std::vector<std::uint8_t>& source = _tile_source[at];
+            TileScores& scores = _scores[at];
+            scores.model = Fidelity::score(drawn_tile(decoded, corrections, nullptr, {}, RECUT_TILE), source, RECUT_TILE);
+            if (_codebook) {
+                CodedTile coded = code_tile(*_codebook, corrections, decoded, source, RECUT_TILE, _cipher.codebook_lambda, CIPHER_LANES_DEFAULT);
+                scores.drawn = Fidelity::score(drawn_tile(decoded, corrections, &_codebook->fitted, coded.indices, RECUT_TILE), source, RECUT_TILE);
+                std::vector<std::uint16_t>().swap(coded.indices);   // scored; the lanes alone are kept
+                _coded[at] = std::move(coded);
+            }
+        }
+    } catch (const std::exception& error) {
+        fail(std::string("finest-layer tile ") + std::to_string(at) + " was not scored: " + error.what());
+    }
+    charge(-std::int64_t(_tile_source[at].size()));
+    std::vector<std::uint8_t>().swap(_tile_source[at]);
+    const std::uint32_t were_unfinished = run->unfinished.fetch_sub(1);
+    if (were_unfinished == 1) charge(-run->charged);
+    const std::uint64_t were_scoring = _scoring.fetch_sub(1);
+    if (were_scoring == 1) advance();
 }
 
 // RTM Encode_22: the slide's cipher laid down by the encode's own Builder after the tiles and before
@@ -959,7 +1136,8 @@ void Encoder_t::step ()
     while (_next_write < _schedule.size() &&
            _layers[_schedule[_next_write].depth].rows[_schedule[_next_write].row].stage.load() == Row::Stage::DONE)
         write(_schedule[_next_write++]);
-    if (_next_write == _schedule.size()) finish();
+    // RTM Encode_29: the slide is sealed once every finest tile handed to the inference is scored too.
+    if (_next_write == _schedule.size() && _scoring.load() == 0) finish();
 }
 
 /// A row's tiles go to the pool as tasks, one per tile; the pool's lock-free queue hands each to

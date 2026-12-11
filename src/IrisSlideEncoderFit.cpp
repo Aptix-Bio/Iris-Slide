@@ -45,23 +45,17 @@ TrainedModel model_of (const Model::Weights& weights)
     TrainedModel model;
     const auto model_bytes = Model::onnx_model(Model::fold(weights));
     model.onnx.assign(model_bytes.begin(), model_bytes.end());
-    model.correct = [weights](std::span<const std::uint8_t> decoded, std::uint32_t length, std::span<float> corrections) -> Result {
+    // RTM Encode_29: the batch through Model::tile_corrections, completed before the call returns.
+    model.correct = [weights](const InferenceBatch& batch, const InferenceDone& done) {
+        Result result = Result::success();
         try {
-            Model::tile_corrections(weights, decoded, length, corrections);
-            return Result::success();
+            Model::tile_corrections(weights, batch.decoded, batch.tile_length, batch.corrections);
         } catch (const std::exception& e) {
-            return codec_failure(SlideError::ENCODER_FAILED, e.what());
+            result = codec_failure(SlideError::ENCODER_FAILED, e.what());
         }
+        done(std::move(result));
     };
     return model;
-}
-
-std::vector<float> corrections_of (const TrainedModel& model, std::span<const std::uint8_t> decoded, std::uint32_t tile_length)
-{
-    std::vector<float> corrections(decoded.size());
-    const Result inferred = model.correct(decoded, tile_length, corrections);
-    if (inferred.failed()) throw std::runtime_error("the slide's model inference failed: " + inferred.message);
-    return corrections;
 }
 
 std::vector<std::uint8_t> drawn_tile (std::span<const std::uint8_t> decoded, std::span<const float> corrections,
@@ -161,13 +155,22 @@ TrainedModel model_of (const Model::QuantizedGraph& graph)
     TrainedModel model;
     const auto model_bytes = Model::onnx_model(graph);
     model.onnx.assign(model_bytes.begin(), model_bytes.end());
-    model.correct = [graph](std::span<const std::uint8_t> decoded, std::uint32_t length, std::span<float> corrections) -> Result {
+    // RTM Encode_29: each tile of the batch in turn, completed before the call returns.
+    model.correct = [graph](const InferenceBatch& batch, const InferenceDone& done) {
+        Result result = Result::success();
         try {
-            Model::tile_corrections(graph, decoded, length, corrections);
-            return Result::success();
+            const std::size_t bytes = Model::tile_bytes(batch.tile_length);
+            if (batch.decoded.size() != std::size_t{batch.tiles} * bytes || batch.corrections.size() != batch.decoded.size())
+                throw std::invalid_argument("a batch of " + std::to_string(batch.tiles) + " tiles in " + std::to_string(batch.decoded.size()) +
+                                            " bytes into " + std::to_string(batch.corrections.size()) + " corrections; " +
+                                            std::to_string(bytes) + " each");
+            for (std::uint32_t tile = 0; tile < batch.tiles; ++tile)
+                Model::tile_corrections(graph, batch.decoded.subspan(tile * bytes, bytes), batch.tile_length,
+                                        batch.corrections.subspan(tile * bytes, bytes));
         } catch (const std::exception& e) {
-            return codec_failure(SlideError::ENCODER_FAILED, e.what());
+            result = codec_failure(SlideError::ENCODER_FAILED, e.what());
         }
+        done(std::move(result));
     };
     return model;
 }
@@ -202,15 +205,15 @@ ModelTrainer reference_trainer (ModelPrecision precision)
 }
 
 
-CipherCodebook fit_cipher_codebook (const TrainedModel& model, std::span<const ModelSample> train, std::uint32_t tile_length,
-                                    std::uint32_t entries, double lambda, std::uint32_t threads)
+CipherCodebook fit_cipher_codebook (std::span<const ModelSample> train, std::span<const std::vector<float>> corrections,
+                                    std::uint32_t tile_length, std::uint32_t entries, double lambda, std::uint32_t threads)
 {
+    if (corrections.size() != train.size())
+        throw std::invalid_argument(std::to_string(corrections.size()) + " tiles' corrections for " + std::to_string(train.size()) + " samples");
     const std::size_t cells = Model::cells_of(tile_length);
     std::vector<float> residuals(train.size() * cells * Codebook::VALUES);
-    for (std::size_t t = 0; t < train.size(); ++t) {
-        const auto corrections = corrections_of(model, train[t].decoded, tile_length);
-        cell_residuals(train[t].decoded, train[t].source, corrections, tile_length, &residuals[t * cells * Codebook::VALUES]);
-    }
+    for (std::size_t t = 0; t < train.size(); ++t)
+        cell_residuals(train[t].decoded, train[t].source, corrections[t], tile_length, &residuals[t * cells * Codebook::VALUES]);
     Codebook::Fitted fitted = Codebook::fit(residuals, entries, lambda, Codebook::SEED, threads);
     RansTable table(fitted.precision, fitted.frequencies);
     return {.fitted = std::move(fitted), .table = std::move(table)};
