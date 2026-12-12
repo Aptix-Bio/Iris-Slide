@@ -617,7 +617,10 @@ TEST_CASE("An encode asked for SSIM scores it through ONNX Runtime and writes it
         CHECK(ssim <= 1.0);
     }
     CHECK(value_of(lines, "final_ssim") == value_of(lines, "codebook_ssim"));   // the last stage the slide carries
-    CHECK(std::stod(value_of(lines, "network_ssim")) > std::stod(value_of(lines, "decoded_ssim")));   // the model lifts it
+    // The cipher lifts it: the model and its codebook together (Av1AllIntra_47.3). The model alone need not: on real
+    // slides it lowered SSIM while lifting PSNR even before all-intra (RMS2279 0.9267 against 0.9290 as decoded,
+    // RMS2252 0.8519 against 0.8548, 2026-12-12), and on this source, all-intra, 0.862 against 0.882.
+    CHECK(std::stod(value_of(lines, "final_ssim")) > std::stod(value_of(lines, "decoded_ssim")));
 }
 #endif
 

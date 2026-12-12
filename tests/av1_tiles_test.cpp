@@ -446,6 +446,23 @@ TEST_CASE("Every effort encodes a plane at the quantizer its quality names, and 
                       ContainsSubstring("effort 7"));
 }
 
+TEST_CASE("A one-plane tile encodes at libaom's all-intra usage and a Z-stack at good quality, each speed counting down from effort 0", "[Encode_16]")
+{
+    // RTM Encode_16 (Av1AllIntra_47.3): one plane predicts from nothing but itself, so it takes the all-intra
+    // usage, every frame a key frame, at AV1_ALL_INTRA_FASTEST_CPU_USED - effort; a stack keeps good quality.
+    for (int effort = IrisSlide::EFFORT_MIN; effort <= IrisSlide::EFFORT_MAX; ++effort) {
+        INFO("effort " << effort);
+        const auto one = IrisSlide::av1_settings(1, static_cast<IrisSlide::Effort>(effort));
+        CHECK(one.usage == IrisSlide::Av1Usage::ALL_INTRA);
+        CHECK(one.cpu_used == IrisSlide::AV1_ALL_INTRA_FASTEST_CPU_USED - effort);
+        CHECK(one.key_frame_distance == 0);
+        const auto stack = IrisSlide::av1_settings(5, static_cast<IrisSlide::Effort>(effort));
+        CHECK(stack.usage == IrisSlide::Av1Usage::GOOD_QUALITY);
+        CHECK(stack.cpu_used == IrisSlide::AV1_FASTEST_CPU_USED - effort);
+        CHECK(stack.key_frame_distance == 5);
+    }
+}
+
 TEST_CASE("An AV1 slide encodes at an effort above the default, every tile decoding", "[Encode_16]")
 {
     // RTM Encode_16: the caller's effort reaches each tile's encode through the encoder (D25).

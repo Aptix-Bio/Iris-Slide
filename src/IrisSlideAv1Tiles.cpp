@@ -74,6 +74,13 @@ std::vector<std::uint8_t> tile_to_i420 (std::span<const std::uint8_t> rgba)
     return i420;
 }
 
+// RTM Encode_16 (Av1AllIntra_47.3)
+Av1Settings av1_settings (std::size_t planes, Effort effort) noexcept
+{
+    if (planes == 1) return {.usage = Av1Usage::ALL_INTRA, .cpu_used = AV1_ALL_INTRA_FASTEST_CPU_USED - int(effort), .key_frame_distance = 0};
+    return {.usage = Av1Usage::GOOD_QUALITY, .cpu_used = AV1_FASTEST_CPU_USED - int(effort), .key_frame_distance = static_cast<unsigned>(planes)};
+}
+
 // RTM Encode_13
 std::vector<std::uint8_t> encode_av1_tile (std::span<const std::span<const std::uint8_t>> planes, std::uint32_t quality,
                                            Effort effort)
@@ -92,7 +99,9 @@ std::vector<std::uint8_t> encode_av1_tile (std::span<const std::span<const std::
     aom_codec_iface_t* av1 = aom_codec_av1_cx();
     aom_codec_enc_cfg_t config {};
     EncoderContext context;
-    check(context.codec, aom_codec_enc_config_default(av1, &config, AOM_USAGE_GOOD_QUALITY), "aom_codec_enc_config_default");
+    const Av1Settings settings = av1_settings(planes.size(), effort);
+    const unsigned usage = settings.usage == Av1Usage::ALL_INTRA ? AOM_USAGE_ALL_INTRA : AOM_USAGE_GOOD_QUALITY;
+    check(context.codec, aom_codec_enc_config_default(av1, &config, usage), "aom_codec_enc_config_default");
     config.g_w = RECUT_TILE;
     config.g_h = RECUT_TILE;
     config.g_profile = AV1_PROFILE_MAIN;
@@ -102,7 +111,7 @@ std::vector<std::uint8_t> encode_av1_tile (std::span<const std::span<const std::
     config.g_lag_in_frames = 0;              // no look-ahead: each plane is emitted as it is given
     config.g_limit = static_cast<unsigned int>(planes.size());   // one plane makes a still picture's header
     config.full_still_picture_hdr = 1;       // that header in full, which every decoder reads (D22)
-    config.kf_max_dist = config.g_limit;     // one key frame: the first plane opens the stack
+    config.kf_max_dist = settings.key_frame_distance;   // a stack: one key frame, the first plane; one plane: all-intra's 0
     config.g_timebase = {1, TIMEBASE_DENOMINATOR};
     config.rc_end_usage = AOM_Q;             // constant quantizer: quality alone sets the size
     // Quality 100 is the finest quantizer (0) and quality 1 the coarsest (AV1_QUANTIZER_MAX).
@@ -117,7 +126,7 @@ std::vector<std::uint8_t> encode_av1_tile (std::span<const std::span<const std::
     context.is_initialised = true;
 
     check(context.codec, aom_codec_control(&context.codec, AOME_SET_CQ_LEVEL, static_cast<int>(quantizer)), "AOME_SET_CQ_LEVEL");
-    check(context.codec, aom_codec_control(&context.codec, AOME_SET_CPUUSED, AV1_FASTEST_CPU_USED - int(effort)), "AOME_SET_CPUUSED");
+    check(context.codec, aom_codec_control(&context.codec, AOME_SET_CPUUSED, settings.cpu_used), "AOME_SET_CPUUSED");
     check(context.codec, aom_codec_control(&context.codec, AV1E_SET_ROW_MT, 0), "AV1E_SET_ROW_MT");
     check(context.codec, aom_codec_control(&context.codec, AV1E_SET_COLOR_RANGE, AOM_CR_FULL_RANGE), "AV1E_SET_COLOR_RANGE");
     check(context.codec, aom_codec_control(&context.codec, AV1E_SET_MATRIX_COEFFICIENTS, AOM_CICP_MC_BT_601),
