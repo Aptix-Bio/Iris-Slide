@@ -805,12 +805,14 @@ void Encoder_t::release_trainer () noexcept
 void Encoder_t::dispatch ()
 {
     // 1. The encoder is claimed for this one encode: a second dispatch, or one after an interrupt, is refused.
-    _encode_started = std::chrono::steady_clock::now();
     auto ready = Phase::READY;
     const bool is_claimed = _phase.compare_exchange_strong(ready, Phase::ACTIVE);
     if (!is_claimed)
         throw std::runtime_error(std::string("the encoder was already dispatched (") + phase_name(ready) +
                                  "); an encoder encodes once");
+    // The encode's start, set only by the dispatch that claimed it: a refused second dispatch would otherwise write it
+    // while the first encode's workers read it for the log (NoStalls_45.31, found by ThreadSanitizer).
+    _encode_started = std::chrono::steady_clock::now();
     // 2. The partial file is made, with the tile table's layers declared, before any tile is appended to it.
     try {
         std::filesystem::remove(_partial_file);
