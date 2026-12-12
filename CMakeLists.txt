@@ -35,6 +35,9 @@ option(IRIS_SLIDE_ONNX_RUNTIME "Run a slide's model through ONNX Runtime: read_t
 # A parent build that sets it links that definition into every target that compiles the encoder; the open
 # build leaves it off and calls no hook.
 option(IRIS_SLIDE_DEVICE_HOOKS "Train and infer the encoder's reference model through the device hook a parent build defines" OFF)
+# RTM Encode_29 (DeviceInference_45.27, DeviceTrainer_45.28): the parent build's library that defines the device hooks, which
+# the encoder links where IRIS_SLIDE_DEVICE_HOOKS is set; a target the parent may define after Iris-Slide is added.
+set(IRIS_SLIDE_DEVICE_HOOKS_LIBRARY "" CACHE STRING "The parent build's library defining the device hooks, linked into the encoder")
 
 # VcpkgCaching_2 (RTM Build_01, Build_05): every dependency, first-party and third-party, comes
 # from vcpkg.json through cmake/toolchains/vcpkg.cmake, prebuilt from vcpkg's binary cache,
@@ -362,6 +365,12 @@ if (IRIS_BUILD_ENCODER AND (IRIS_BUILD_SHARED OR IRIS_BUILD_STATIC))
         PRIVATE Iris::IrisHeaders IrisFileExtensionStatic
         PRIVATE ${IrisSlideEncoderDependencies}
     )
+    if (IRIS_SLIDE_DEVICE_HOOKS)
+        if (NOT IRIS_SLIDE_DEVICE_HOOKS_LIBRARY)
+            message(FATAL_ERROR "IRIS_SLIDE_DEVICE_HOOKS is set with no IRIS_SLIDE_DEVICE_HOOKS_LIBRARY: the encoder needs the parent's library that defines the hooks")
+        endif()
+        target_link_libraries(IrisSlideEncoder PRIVATE ${IRIS_SLIDE_DEVICE_HOOKS_LIBRARY})
+    endif()
     set(IrisSlideTargets ${IrisSlideTargets} IrisSlideEncoder)
     # ClinicalStreamAppend_6.9: a slide's clinical stream appended to a copy of it.
     add_executable (
