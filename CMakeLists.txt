@@ -34,6 +34,16 @@ option(IRIS_SLIDE_ONNX_RUNTIME "Run a slide's model through ONNX Runtime: read_t
 # reference model through a trainer a parent build defines for its GPU device (src/IrisSlideDeviceHooks.hpp).
 # A parent build that sets it links that definition into every target that compiles the encoder; the open
 # build leaves it off and calls no hook.
+# RTM Testing_01 (TestsCapped_45.30): the most any test runs, in seconds. A test that hangs fails by this timeout
+# instead of holding a run for ctest's default of 1,500 seconds (decided 2026-12-12 by the maintainer: 3 minutes a
+# test); iris_slide_cap_tests gives every test of a folder this TIMEOUT, and tests/check_test_timeouts.cmake checks it.
+set(IRIS_SLIDE_TEST_TIMEOUT 180)
+function(iris_slide_cap_tests)
+    get_property(tests DIRECTORY PROPERTY TESTS)
+    if(tests)
+        set_tests_properties(${tests} PROPERTIES TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
+    endif()
+endfunction()
 option(IRIS_SLIDE_DEVICE_HOOKS "Train and infer the encoder's reference model through the device hook a parent build defines" OFF)
 # RTM Encode_29 (DeviceInference_45.27, DeviceTrainer_45.28): the parent build's library that defines the device hooks, which
 # the encoder links where IRIS_SLIDE_DEVICE_HOOKS is set; a target the parent may define after Iris-Slide is added.
@@ -558,6 +568,7 @@ if(IRIS_BUILD_PYTHON)
         # clinical stream the tests read back, since the Python module writes none of its own.
         set_tests_properties(python_encoder PROPERTIES FIXTURES_REQUIRED python_goldens
                              ENVIRONMENT "IRIS_SLIDE_GOLDENS=${CMAKE_BINARY_DIR}/goldens;IRIS_SLIDE_CLINICAL=$<TARGET_FILE:IrisSlideClinical>")
+        iris_slide_cap_tests()
     endif()
 endif()
 

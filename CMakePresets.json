@@ -100,6 +100,9 @@
       "output": {
         "outputOnFailure": true
       },
+      "execution": {
+        "timeout": 180
+      },
       "filter": {
         "exclude": {
           "label": "^(local|full)$"
@@ -114,7 +117,8 @@
         "outputOnFailure": true
       },
       "execution": {
-        "jobs": 4
+        "jobs": 4,
+        "timeout": 180
       },
       "filter": {
         "exclude": {
@@ -129,6 +133,9 @@
       "output": {
         "outputOnFailure": true
       },
+      "execution": {
+        "timeout": 180
+      },
       "filter": {
         "include": {
           "label": "local"
@@ -142,6 +149,9 @@
       "output": {
         "outputOnFailure": true
       },
+      "execution": {
+        "timeout": 180
+      },
       "filter": {
         "include": {
           "label": "^full$"
@@ -154,6 +164,9 @@
       "configurePreset": "ci-python",
       "output": {
         "outputOnFailure": true
+      },
+      "execution": {
+        "timeout": 180
       }
     }
   ]

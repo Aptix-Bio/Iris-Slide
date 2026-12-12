@@ -37,7 +37,7 @@ target_link_libraries(
     PRIVATE Iris::IrisHeaders IrisFileExtensionStatic
     PRIVATE ${test_dependencies} Catch2::Catch2WithMain
 )
-catch_discover_tests(IrisSlideTests)
+catch_discover_tests(IrisSlideTests PROPERTIES TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
 
 # RTM Encode_29 (DeviceHooks_45.4): the encoder as a parent build that defines the device hook compiles it, the
 # hook defined by the test (device_hooks_test.cpp) as a device whose inference completes from its own threads.
@@ -48,7 +48,7 @@ if (IRIS_BUILD_ENCODER)
     target_link_libraries(IrisSlideDeviceHookTests
         PRIVATE Iris::IrisHeaders IrisFileExtensionStatic
         PRIVATE ${IrisSlideEncoderDependencies} Catch2::Catch2WithMain)
-    catch_discover_tests(IrisSlideDeviceHookTests)
+    catch_discover_tests(IrisSlideDeviceHookTests PROPERTIES TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
 endif()
 # RTM Encode_09
 # CommandLine_24.13: the command line refuses what it cannot convert by name, before any encode:
@@ -184,7 +184,7 @@ if (IRIS_BUILD_ENCODER)
         add_executable(IrisSlidePublicTests cipher_append_public_test.cpp)
         target_compile_definitions(IrisSlidePublicTests PRIVATE IRIS_EXPORT= IFE_EXPORT= IRIS_SLIDE_GOLDENS="${IRIS_SLIDE_GOLDENS}")
         target_link_libraries(IrisSlidePublicTests PRIVATE IrisSlideStatic Catch2::Catch2WithMain)
-        catch_discover_tests(IrisSlidePublicTests PROPERTIES FIXTURES_REQUIRED decode_goldens)
+        catch_discover_tests(IrisSlidePublicTests PROPERTIES FIXTURES_REQUIRED decode_goldens TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
     endif()
 endif()
 # RTM Testing_01
@@ -194,3 +194,10 @@ set(IRIS_SLIDE_TEST_SLIDES "" CACHE PATH "Folder of DICOM slides the local-slide
 if (IRIS_SLIDE_TEST_SLIDES)
     target_compile_definitions(IrisSlideTests PRIVATE IRIS_SLIDE_TEST_SLIDES="${IRIS_SLIDE_TEST_SLIDES}")
 endif()
+# RTM Testing_01 (TestsCapped_45.30): every test stops within IRIS_SLIDE_TEST_TIMEOUT seconds, the Catch2 cases through
+# catch_discover_tests' PROPERTIES above and the rest here; this test checks it over all of them.
+add_test(NAME every_test_is_capped
+         COMMAND ${CMAKE_COMMAND} -DCTEST=${CMAKE_CTEST_COMMAND} -DBUILD=${PROJECT_BINARY_DIR} -DLIMIT=${IRIS_SLIDE_TEST_TIMEOUT}
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/check_test_timeouts.cmake)
+set_tests_properties(every_test_is_capped PROPERTIES LABELS Testing_01)
+iris_slide_cap_tests()

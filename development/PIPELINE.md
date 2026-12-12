@@ -214,6 +214,12 @@ flowchart LR
     from the source tree and the generator must import the built module, which a cross-built wheel
     cannot. The decode goldens are restored, fetched and saved as rule 11 says, under a key that
     names the cell's preset, so the `python` cell and the gcc cell save different keys.
+14. **No test runs past 3 minutes** (decided 2026-12-12 by the maintainer). Every test, C++ and
+    Python, has the TIMEOUT `IRIS_SLIDE_TEST_TIMEOUT`, 180 seconds (`iris_slide_cap_tests` and the
+    Catch2 discovery's PROPERTIES), and every test preset the same execution timeout, so a test
+    that hangs fails by its timeout instead of holding a run for ctest's default of 1,500 seconds;
+    `every_test_is_capped` lists the tests with `ctest --show-only=json-v1` and fails naming any
+    without that timeout (`tests/check_test_timeouts.cmake`).
 
 ## Pins
 
