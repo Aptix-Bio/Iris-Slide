@@ -259,6 +259,42 @@ TEST_CASE("A failed encode lets go of the caller's inference once its last task 
     CHECK(expires_within(held));
 }
 
+TEST_CASE("A tall slide encoded with its cipher reaches DONE while its finest tiles wait to be scored", "[Encode_11][Encode_22]")
+{
+    // FreedOnReduce_45.29: the tiles above the base are made inline by the worker that completes their window, so the
+    // step that writes the last base row in flight must start the next one itself; before, the step started base
+    // rows before it wrote. The model's inference takes 32 finest tiles a batch, about 11 rows of this slide 3 tiles
+    // wide, so the tiles held for its batch pass the slide's working set while the batch waits for rows not yet
+    // started: with no row in flight and nothing left to call advance(), that encode stopped.
+    constexpr auto DEADLINE = std::chrono::seconds(60);
+    constexpr std::uint32_t WIDE_BATCH = 32;
+    ScratchFolder folder;
+    const IrisSlide::EncoderCipher cipher {
+        .model = EncoderModel::MODEL_CALLER, .samples = 4,
+        .trainer = [](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
+            IrisSlide::TrainedModel model = stub_model();
+            model.batch_tiles = WIDE_BATCH;
+            trained(Iris::Result::success(), std::move(model));
+        }};
+    IrisSlide::Encoder encoder;
+    const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path, .encoding = IrisSlide::TILE_ENCODING_JPEG,
+                                       .concurrency = 4};
+    const Iris::Result created = IrisSlide::create_encoder(desc, cipher, std::make_unique<TissueSource>(IrisSlide::LayerSize {.width = 3 * TILE, .height = 24 * TILE}),
+                                                           encoder);
+    INFO(created.message);
+    REQUIRE(created.succeeded());
+    REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
+    IrisSlide::EncoderProgress progress;
+    const auto deadline = std::chrono::steady_clock::now() + DEADLINE;
+    do {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        REQUIRE(IrisSlide::encoder_progress(encoder, progress).succeeded());
+    } while (progress.state == IrisSlide::EncoderState::ACTIVE && std::chrono::steady_clock::now() < deadline);
+    INFO(progress.error);
+    if (progress.state == IrisSlide::EncoderState::ACTIVE) REQUIRE(IrisSlide::interrupt_encoder(encoder).succeeded());
+    CHECK(progress.state == IrisSlide::EncoderState::DONE);
+}
+
 TEST_CASE("A model's run takes each batch as the contract's binary16 tensors, B x 48 x cells x cells, and gives its corrections back, completing once",
           "[Encode_29]")
 {

@@ -247,15 +247,29 @@ const char* phase_name (Phase phase) noexcept
 /// The longest failure message kept; a longer one is cut. Fixed, so recording a failure never allocates.
 constexpr std::size_t ERROR_CAPACITY = 1024;
 
-/// One row of one layer: its tiles' pixels (kept while a row above still reads them) and their
-/// compressed streams (kept until written).
+/// One row of one layer: its tiles' pixels, their compressed streams, and the two counts that drive the pyramid
+/// tile by tile (FreedOnReduce_45.29, the maintainer's design of 2026-12-12):
+/// - `sources_left`, for a row above the base: how many tiles of the layer below each tile's reduction still waits
+///   for, its window of up to 4 x 4 (the 2 x 2 under it and the bicubic halo around them, rows_read). The worker
+///   that makes the last of them generates the tile at once, inline, as part of its own task.
+/// - `holders`: who still needs each tile's pixels, the tile itself until it is encoded and each tile above whose
+///   window reads it. Whichever lets go last frees them, the moment nothing needs them.
+/// Streams are kept until written in schedule order, so a slide is the same bytes every run (D24); a stream is small
+/// beside the pixels it was made from.
 struct Row {
     enum class Stage : std::uint8_t { WAITING, WORKING, DONE, WRITTEN };
-    std::vector<std::vector<std::uint8_t>> pixels;
-    std::vector<Buffer>                    streams;
-    std::atomic<std::uint32_t>             remaining {0};
-    std::atomic<Stage>                     stage {Stage::WAITING};
-    std::uint32_t                          readers = 0;   // rows above that still read this one
+    std::vector<std::vector<std::uint8_t>>  pixels;
+    std::vector<Buffer>                     streams;
+    std::vector<std::atomic<std::uint32_t>> sources_left;
+    std::vector<std::atomic<std::uint32_t>> holders;
+    std::atomic<std::uint32_t>              remaining {0};   // the row's tiles not yet made
+    std::atomic<Stage>                      stage {Stage::WAITING};
+};
+/// A tile of the pyramid: its layer (0 the source's), row and column.
+struct TilePlace {
+    std::uint32_t depth;
+    std::uint32_t row;
+    std::uint32_t column;
 };
 struct Layer {
     LayerSize         size;
@@ -323,12 +337,49 @@ private:
     /// The system's memory pressure, read again once MEMORY_PRESSURE_INTERVAL has passed (D26).
     void read_pressure () noexcept;
     bool is_base_row_admitted () const noexcept;
-    bool is_startable (const Job& job) const noexcept;
-    void start_tiles (std::uint32_t depth, std::uint32_t row);
-    void work_tile (std::uint32_t depth, std::uint32_t row, std::uint32_t x) noexcept;
+    /// Starts base row @p row: charges it and issues a task a tile (base_tile_task).
+    void start_base_row (std::uint32_t row);
+    /// A base tile's task: makes it, then every tile above that it, or a tile it made, completes (FreedOnReduce_45.29).
+    void base_tile_task (std::uint32_t row, std::uint32_t x) noexcept;
+    /// Makes @p tile: reads a base tile or reduces a derived one from its window, encodes it where its layer is
+    /// written, lets go of what it no longer needs, and adds to @p ready each tile above it now complete. False when
+    /// the encode stopped or the tile failed, which fails the encode.
+    bool make_tile (const TilePlace& tile, std::vector<TilePlace>& ready) noexcept;
+    /// One holder of @p tile's pixels lets go; the last frees them and uncharges them.
+    void let_go_of_pixels (const TilePlace& tile) noexcept;
+    /// Calls @p each with every tile of the layer below that derived @p tile's reduction reads: rows and columns
+    /// 2i - 1 to 2i + 2 (rows_read), clamped to the layer.
+    template <class Each>
+    void for_each_source (const TilePlace& tile, Each&& each) const
+    {
+        const Layer& below = _layers[tile.depth - 1];
+        const auto [first_row, last_row] = rows_read(tile.row, below.down);
+        const auto [first_column, last_column] = rows_read(tile.column, below.across);
+        for (std::uint32_t r = first_row; r <= last_row; ++r)
+            for (std::uint32_t c = first_column; c <= last_column; ++c) each(TilePlace {tile.depth - 1, r, c});
+    }
+    /// Calls @p each with every tile of the layer above whose reduction reads @p tile: those whose window
+    /// (for_each_source) holds it, within one of half its row and column; each checked against rows_read itself.
+    template <class Each>
+    void for_each_reader (const TilePlace& tile, Each&& each) const
+    {
+        const Layer& here = _layers[tile.depth];
+        const Layer& above = _layers[tile.depth + 1];
+        const auto readers_of = [](std::uint32_t index, std::uint32_t count_here, std::uint32_t count_above, auto&& on_reader) {
+            const std::uint32_t first = index / 2 >= 1 ? index / 2 - 1 : 0, last = std::min(index / 2 + 1, count_above - 1);
+            for (std::uint32_t reader = first; reader <= last; ++reader) {
+                const auto [reads_from, reads_to] = rows_read(reader, count_here);
+                if (index >= reads_from && index <= reads_to) on_reader(reader);
+            }
+        };
+        readers_of(tile.row, here.down, above.down, [&](std::uint32_t reader_row) {
+            readers_of(tile.column, here.across, above.across, [&](std::uint32_t reader_column) {
+                each(TilePlace {tile.depth + 1, reader_row, reader_column});
+            });
+        });
+    }
     void tile_done (std::uint32_t depth, std::uint32_t row) noexcept;
     void write (const Job& job);
-    void release_pixels (Row& row) noexcept;
     void finish ();
     /// The layers as IFE numbers them: from the lowest resolution, whose scale is 1.
     Iris::Extent ife_extent () const;
@@ -409,12 +460,13 @@ private:
     // advance()'s cursors, under its claim: base rows started in row order, derived rows started
     // and every row written in schedule order.
     std::uint32_t                _next_base = 0;
-    std::size_t                  _next_job = 0, _next_write = 0;
-    std::uint32_t                _rows_in_flight = 0;   // started and not yet written
+    std::size_t                  _next_write = 0;
+    std::uint32_t                _rows_in_flight = 0;   // base rows started and not yet written
     std::uint64_t                _tiles_total = 0;
     std::atomic<std::uint64_t>   _tiles_written {0};
     std::uint64_t                _budget;
     std::uint64_t                _smallest = 0;   // the least this slide can keep to; the floor under pressure
+    std::uint64_t                _working_set = 0;   // what base rows are admitted against: the least, and rows to keep every worker busy
     PressureProbe                _probe;
     // advance()'s, under its claim: the last pressure read and when.
     MemoryPressure               _pressure = MemoryPressure::NORMAL;
@@ -532,6 +584,10 @@ _pool       (std::make_unique<Iris::Async::Pool>(desc.concurrency))
         for (auto& row : layer.rows) {
             row.pixels.resize(layer.across);
             row.streams.resize(layer.across);
+            row.holders = std::vector<std::atomic<std::uint32_t>>(layer.across);
+            for (auto& holders : row.holders) holders.store(1);   // the tile itself, until it is encoded
+            row.remaining.store(layer.across);
+            if (depth > 0) row.sources_left = std::vector<std::atomic<std::uint32_t>>(layer.across);
         }
         if (layer.written) _tiles_total += std::uint64_t{layer.across} * layer.down;
         if (is_last_layer(size, depth, per_step)) break;
@@ -562,12 +618,21 @@ _pool       (std::make_unique<Iris::Async::Pool>(desc.concurrency))
                 _schedule.push_back({d, made[d]++});
     }
     _scores.resize(std::size_t{_layers.front().across} * _layers.front().down);
-    // How many derived rows read each row, so a row's pixels go when its last reader is done.
+    // RTM Encode_11 (FreedOnReduce_45.29): each derived tile waits for every tile of its window below, and each of those
+    // is held for it, so a tile's pixels go once the last tile above that reads them is made.
     for (std::uint32_t d = 1; d < _layers.size(); ++d)
-        for (std::uint32_t r = 0; r < _layers[d].down; ++r) {
-            const auto [first, last] = rows_read(r, _layers[d - 1].down);
-            for (std::uint32_t k = first; k <= last; ++k) ++_layers[d - 1].rows[k].readers;
-        }
+        for (std::uint32_t r = 0; r < _layers[d].down; ++r)
+            for (std::uint32_t x = 0; x < _layers[d].across; ++x)
+                for_each_source({d, r, x}, [this, d, r, x](const TilePlace& source) {
+                    _layers[d].rows[r].sources_left[x].fetch_add(1);
+                    _layers[source.depth].rows[source.row].holders[source.column].fetch_add(1);
+                });
+    // RTM Encode_11 (FreedOnReduce_45.29): base rows are admitted against the slide's working set, the least it needs,
+    // plus as many rows as keep every worker busy where a row has fewer tiles than workers; the budget is the ceiling
+    // above that (D26 amended 2026-12-12). Admitted against the budget alone, rows were read far ahead of the layers
+    // above them, each holding its pixels.
+    const std::uint32_t rows_for_workers = (_desc.concurrency + _layers[0].across - 1) / _layers[0].across;
+    _working_set = _smallest + std::uint64_t{rows_for_workers - 1} * row_charge(0);
 }
 
 Encoder_t::~Encoder_t ()
@@ -1227,16 +1292,10 @@ bool Encoder_t::is_base_row_admitted () const noexcept
     // UINT64_MAX means no limit.
     const std::uint64_t resident = std::uint64_t(std::max<std::int64_t>(0, _resident.load()));
     // RTM Encode_11: under memory pressure the limit falls toward the slide's least (D26).
-    return _rows_in_flight == 0 || resident + row_charge(0) + _reserve <= pressured_budget(_budget, _smallest, _pressure);
+    const std::uint64_t limit = std::min(pressured_budget(_budget, _smallest, _pressure), _working_set);
+    return _rows_in_flight == 0 || resident + row_charge(0) + _reserve <= limit;
 }
 
-bool Encoder_t::is_startable (const Job& job) const noexcept
-{
-    const auto [first, last] = rows_read(job.row, _layers[job.depth - 1].down);
-    for (std::uint32_t k = first; k <= last; ++k)
-        if (_layers[job.depth - 1].rows[k].stage.load() < Row::Stage::DONE) return false;
-    return true;
-}
 
 void Encoder_t::read_pressure () noexcept
 {
@@ -1249,51 +1308,64 @@ void Encoder_t::read_pressure () noexcept
 void Encoder_t::step ()
 {
     read_pressure();
-    while (is_base_row_admitted()) start_tiles(0, _next_base++);
-    // Derived rows start in schedule order as their inputs are made; base rows have their own cursor.
-    for (; _next_job < _schedule.size(); ++_next_job) {
-        const Job& job = _schedule[_next_job];
-        if (job.depth == 0) continue;
-        if (!is_startable(job)) break;
-        start_tiles(job.depth, job.row);
-    }
+    // 1. Write every row that is done, in schedule order (D24): writing a base row ends its flight.
     while (_next_write < _schedule.size() &&
            _layers[_schedule[_next_write].depth].rows[_schedule[_next_write].row].stage.load() == Row::Stage::DONE)
         write(_schedule[_next_write++]);
+    // 2. Then start base rows as the working set allows. After the writes, so the step that ends the last row in
+    //    flight starts the next itself: every tile above the base is made inline by the worker that completes its
+    //    window (make_tile), so no other task would call advance() again to start it.
+    while (is_base_row_admitted()) start_base_row(_next_base++);
     // RTM Encode_29: the slide is sealed once every finest tile handed to the inference is scored too.
     if (_next_write == _schedule.size() && _scoring.load() == 0) finish();
 }
 
 /// A row's tiles go to the pool as tasks, one per tile; the pool's lock-free queue hands each to
 /// one worker, which makes the whole tile on its own thread: a base tile is read, decoded,
-/// re-cut and compressed (work_tile), a derived tile reduced and compressed.
-void Encoder_t::start_tiles (std::uint32_t depth, std::uint32_t r)
+/// re-cut and compressed (make_tile), a derived tile reduced and compressed.
+void Encoder_t::start_base_row (std::uint32_t r)
 {
-    Row& row = _layers[depth].rows[r];
-    const std::uint32_t across = _layers[depth].across;
-    row.remaining.store(across);
+    Row& row = _layers[0].rows[r];
     row.stage.store(Row::Stage::WORKING);
     ++_rows_in_flight;
-    charge(std::int64_t(row_charge(depth)));
-    for (std::uint32_t x = 0; x < across; ++x)
-        issue([this, depth, r, x] { work_tile(depth, r, x); });
+    charge(std::int64_t(row_charge(0)));
+    for (std::uint32_t x = 0; x < _layers[0].across; ++x)
+        issue([this, r, x] { base_tile_task(r, x); });
 }
 
-void Encoder_t::work_tile (std::uint32_t depth, std::uint32_t r, std::uint32_t x) noexcept
+void Encoder_t::base_tile_task (std::uint32_t r, std::uint32_t x) noexcept
 {
+    // RTM Encode_11 (FreedOnReduce_45.29): the base tile, then each tile above it that its completion readies, and so
+    // on up the pyramid, all on this worker: the encode's workers are equals, so generating a tile here costs what
+    // queueing it would. A list, so the pyramid's height never deepens the stack (no recursion).
+    std::vector<TilePlace> ready {{0, r, x}};
+    while (!ready.empty()) {
+        const TilePlace tile = ready.back();
+        ready.pop_back();
+        if (!make_tile(tile, ready)) return;
+    }
+}
+
+bool Encoder_t::make_tile (const TilePlace& tile, std::vector<TilePlace>& ready) noexcept
+{
+    const auto [depth, r, x] = tile;
     try {
-        if (_phase.load() != Phase::ACTIVE) return;
+        if (_phase.load() != Phase::ACTIVE) return false;
         Row& row = _layers[depth].rows[r];
-        // The scratch this tile holds while it is made, charged for as long as it is held.
+        // 1. The scratch this tile holds while it is made, charged for as long as it is held; a derived tile's own
+        //    pixels and stream room charged now, as a base row's are when it starts (row_charge).
         const std::int64_t scratch = std::int64_t(depth == 0 ? _source->read_scratch_bytes() : REDUCE_SCRATCH_BYTES);
         charge(scratch);
         struct Uncharge { Encoder_t* encoder; std::int64_t bytes; ~Uncharge() { encoder->charge(-bytes); } } uncharge {this, scratch};
+        if (depth > 0) charge(std::int64_t(row_charge(depth) / _layers[depth].across));
         row.pixels[x].resize(_tile_bytes);
         if (depth == 0) {
+            // 2a. A base tile is read from the source.
             _source->read_tile(x, r, row.pixels[x]);
         } else {
-            // Each plane on its own: gather its region from the same plane of the layer below,
-            // reduce it, and make what lies beyond this layer's extent white.
+            // 2b. A derived tile is reduced 2x from its window below, each plane on its own: its region gathered from
+            //     the same plane of the layer below, reduced, and what lies beyond this layer's extent made white. A
+            //     layer step of 4 is two such reductions, through a layer that is reduced from and never written.
             const Layer& below = _layers[depth - 1];
             std::vector<std::uint8_t> region(std::size_t{REDUCE_REGION} * REDUCE_REGION * RGBA_BYTES);
             for (std::uint32_t plane = 0; plane < _planes; ++plane) {
@@ -1306,18 +1378,41 @@ void Encoder_t::work_tile (std::uint32_t depth, std::uint32_t r, std::uint32_t x
                 reduce_2x(region, out);
                 whiten_beyond(_layers[depth].size, x, r, out);
             }
+            // 3. Reduced: this tile lets go of its window; each tile whose last reader it was is freed now.
+            for_each_source(tile, [this](const TilePlace& source) { let_go_of_pixels(source); });
         }
-        if (!_layers[depth].written) { tile_done(depth, r); return; }   // only reduced from, never stored
-        row.streams[x] = compress_tile(_context, _desc.encoding, row.pixels[x], _planes, _desc.quality, _desc.subsampling, _desc.effort);
-        if (!row.streams[x]) throw std::runtime_error("tile (" + std::to_string(x) + ", " + std::to_string(r) +
-                                                      ") of layer " + std::to_string(depth) + " did not compress");
-        charge(std::int64_t(row.streams[x]->size()) - std::int64_t(_tile_bytes));   // the allowance settled to the stream
-        if (depth == 0) score_tile(x, r, row.pixels[x], row.streams[x]);
+        // 4. A written layer's tile is encoded, its stream's room settled to the stream's size; a base tile is scored.
+        if (_layers[depth].written) {
+            row.streams[x] = compress_tile(_context, _desc.encoding, row.pixels[x], _planes, _desc.quality, _desc.subsampling, _desc.effort);
+            if (!row.streams[x]) throw std::runtime_error("tile (" + std::to_string(x) + ", " + std::to_string(r) +
+                                                          ") of layer " + std::to_string(depth) + " did not compress");
+            charge(std::int64_t(row.streams[x]->size()) - std::int64_t(_tile_bytes));
+            if (depth == 0) score_tile(x, r, row.pixels[x], row.streams[x]);
+        }
+        // 5. The tile's own use of its pixels is over; the tiles above that read them hold them still.
+        let_go_of_pixels(tile);
+        // 6. Tick each tile above whose window holds this one; a tile this completes is made next, on this worker.
+        if (depth + 1 < _layers.size())
+            for_each_reader(tile, [this, &ready](const TilePlace& reader) {
+                const std::uint32_t were_left = _layers[reader.depth].rows[reader.row].sources_left[reader.column].fetch_sub(1);
+                if (were_left == 1) ready.push_back(reader);
+            });
     } catch (const std::exception& error) {
         fail(error.what());
-        return;
+        return false;
     }
     tile_done(depth, r);
+    return true;
+}
+
+void Encoder_t::let_go_of_pixels (const TilePlace& tile) noexcept
+{
+    // RTM Encode_11 (FreedOnReduce_45.29): the last holder frees the pixels and uncharges them.
+    Row& row = _layers[tile.depth].rows[tile.row];
+    const std::uint32_t were_holding = row.holders[tile.column].fetch_sub(1);
+    if (were_holding != 1) return;   // a tile above still reads them
+    std::vector<std::uint8_t>().swap(row.pixels[tile.column]);
+    charge(-std::int64_t(_tile_bytes));
 }
 
 void Encoder_t::tile_done (std::uint32_t depth, std::uint32_t r) noexcept
@@ -1346,27 +1441,11 @@ void Encoder_t::write (const Job& job)
         }
         _tiles_written.fetch_add(layer.across);
     }
+    // The row's pixels went tile by tile as their last readers were made (let_go_of_pixels); writing frees its streams.
     row.stage.store(Row::Stage::WRITTEN);
-    if (row.readers == 0) release_pixels(row);
-    --_rows_in_flight;
-    if (job.depth == 0) return;
-    const auto [first, last] = rows_read(job.row, _layers[job.depth - 1].down);
-    for (std::uint32_t k = first; k <= last; ++k) {
-        Row& below = _layers[job.depth - 1].rows[k];
-        const auto readers_left = --below.readers;
-        if (readers_left == 0 && below.stage.load() == Row::Stage::WRITTEN) release_pixels(below);
-    }
+    if (job.depth == 0) --_rows_in_flight;
 }
 
-void Encoder_t::release_pixels (Row& row) noexcept
-{
-    std::int64_t freed = 0;
-    for (auto& pixels : row.pixels) {
-        freed += std::int64_t(pixels.capacity() ? _tile_bytes : 0);
-        std::vector<std::uint8_t>().swap(pixels);
-    }
-    charge(-freed);
-}
 
 void Encoder_t::finish ()
 {

@@ -180,10 +180,10 @@ Iris::Result encode_stack(const ScratchFolder& folder, std::uint32_t planes, Iri
                           IrisSlide::EncoderProgress& progress, IrisSlide::Effort effort = IrisSlide::EFFORT_DEFAULT,
                           IrisSlide::LayerSize size = SLIDE, std::uint64_t budget = IrisSlide::MEMORY_BUDGET_DEFAULT,
                           std::uint32_t concurrency = std::thread::hardware_concurrency(),
-                          IrisSlide::PressureProbe probe = IrisSlide::memory_pressure)
+                          IrisSlide::PressureProbe probe = IrisSlide::memory_pressure, std::uint32_t layer_step = 2)
 {
     IrisSlide::EncoderDesc desc {.source = folder.path / "stack.dcm", .destination = folder.path,
-                                 .memory_budget = budget, .concurrency = concurrency};
+                                 .memory_budget = budget, .concurrency = concurrency, .layer_step = layer_step};
     desc.encoding = encoding;
     desc.subsampling = IrisSlide::default_subsampling(encoding);
     desc.effort = effort;
@@ -196,13 +196,16 @@ Iris::Result encode_stack(const ScratchFolder& folder, std::uint32_t planes, Iri
 }
 /// A system under memory pressure the whole encode long.
 IrisSlide::MemoryPressure always_critical() noexcept { return IrisSlide::MemoryPressure::CRITICAL; }
+IrisSlide::MemoryPressure always_normal() noexcept { return IrisSlide::MemoryPressure::NORMAL; }
 
 /// The smallest budget create_encoder accepts for a Z-stack of @p planes and @p size at
 /// @p concurrency, read from its refusal of a 1-byte budget, so no test copies the encoder's arithmetic.
-std::uint64_t smallest_budget(const ScratchFolder& folder, std::uint32_t planes, IrisSlide::LayerSize size, std::uint32_t concurrency)
+std::uint64_t smallest_budget(const ScratchFolder& folder, std::uint32_t planes, IrisSlide::LayerSize size, std::uint32_t concurrency,
+                              std::uint32_t layer_step = 2)
 {
     IrisSlide::EncoderProgress progress;
-    const auto refused = encode_stack(folder, planes, IrisSlide::TILE_ENCODING_AV1, progress, IrisSlide::EFFORT_DEFAULT, size, 1, concurrency);
+    const auto refused = encode_stack(folder, planes, IrisSlide::TILE_ENCODING_AV1, progress, IrisSlide::EFFORT_DEFAULT, size, 1, concurrency,
+                                      IrisSlide::memory_pressure, layer_step);
     constexpr std::string_view BELOW = "below the ";
     const auto from = refused.message.find(BELOW);
     REQUIRE(from != std::string::npos);
@@ -320,6 +323,31 @@ TEST_CASE("Under critical memory pressure an encode keeps to the least the slide
     REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
     INFO("peak " << progress.peak_resident_bytes << " of the smallest budget " << smallest);
     CHECK(progress.peak_resident_bytes <= smallest);
+}
+
+TEST_CASE("With no memory pressure an encode still keeps to the least the slide needs, whatever its budget", "[Encode_11]")
+{
+    // RTM Encode_11 (FreedOnReduce_45.29): a row's pixels are freed by the completion of the last row above that
+    // reduces from them, and base rows are admitted only as the working set needs them, so a roomy budget is a ceiling
+    // the encode never nears. A slide 8 tiles wide and 32 tall, one plane, at a layer step of 2 and of 4 (two 2x
+    // reductions through a layer that is reduced from and never written): before this, every base row was admitted at
+    // once against the budget, and each kept its pixels until the row above it was written.
+    constexpr std::uint32_t WORKERS = 4;
+    constexpr IrisSlide::LayerSize TALL {.width = 2000, .height = 8000};   // 8 x 32 tiles
+    constexpr std::uint64_t ROOMY = 1ull << 30;
+    for (const std::uint32_t layer_step : {2U, 4U}) {
+        INFO("layer step " << layer_step);
+        const ScratchFolder folder;
+        IrisSlide::EncoderProgress progress;
+        const std::uint64_t smallest = smallest_budget(folder, 1, TALL, WORKERS, layer_step);
+        REQUIRE(smallest < ROOMY);
+        const auto created = encode_stack(folder, 1, IrisSlide::TILE_ENCODING_AV1, progress, IrisSlide::EFFORT_DEFAULT, TALL, ROOMY, WORKERS,
+                                          always_normal, layer_step);
+        INFO(created.message << progress.error);
+        REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+        INFO("peak " << progress.peak_resident_bytes << " of the smallest budget " << smallest);
+        CHECK(progress.peak_resident_bytes <= smallest);
+    }
 }
 
 TEST_CASE("A JPEG encode of a Z-stacked source is refused naming its planes", "[Encode_09][Encode_13]")
