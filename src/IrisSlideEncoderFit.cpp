@@ -1,6 +1,9 @@
 /**
  * @file IrisSlideEncoderFit.cpp
- * @brief What the encoder does for a slide's cipher (TrainingSamples_32.4, CodebookFit_32.9).
+ * @brief What the encoder does for a slide's cipher (TrainingSamples_32.4, CodebookFit_32.9): the checks on the
+ * caller's EncoderCipher, the tissue score that chooses the samples, the reference model's trainer and the inference
+ * it hands back, the codebook's fit to the model's residual, and each finest tile's indices, picked, coded and scored.
+ * IrisSlideEncoder.cpp calls these in that order; IrisSlideEncoderFit.hpp says what each takes and gives.
  *
  * RTM Encode_21, Encode_22, Encode_23
  *
@@ -29,26 +32,27 @@ namespace IrisSlide {
 namespace {
 using Model::CELL_SIDE;
 using Model::EIGHT_BIT;
-constexpr std::uint32_t GLASS_LUMINANCE = 220;   ///< a pixel this bright and this grey is bare glass, which a tissue score skips
+/// A pixel at least this bright (luminance, 0 to 255) whose channels spread less than GLASS_SPREAD is bare glass,
+/// which a tissue score skips.
+constexpr std::uint32_t GLASS_LUMINANCE = 220;
 constexpr std::uint32_t GLASS_SPREAD    = 20;
 
-/// The residual of each cell of a tile, cells row-major, a cell's 48 values its pixels in row order,
-/// RGB together: the source less the decoded value corrected by @p corrections, clamped to 0..255.
+/// The residual of each cell of a tile into @p residuals, cells row-major, a cell's 48 values its pixels in row order,
+/// RGB together: the source less the decoded value corrected by @p corrections, clamped to 0..255. The tile's values
+/// are walked in their own order, row-major RGB8, and each is written to its place in its cell.
 void cell_residuals (std::span<const std::uint8_t> decoded, std::span<const std::uint8_t> source, std::span<const float> corrections,
-                     std::uint32_t length, float* out) noexcept
+                     std::uint32_t tile_length, float* residuals) noexcept
 {
-    const std::size_t across = Model::cells_across(length);
-    for (std::size_t at = 0; at < std::size_t{length} * length * Model::CHANNELS; ++at) {
-        const std::size_t pixel = at / Model::CHANNELS, x = pixel % length, y = pixel / length;
-        const std::size_t cell = (y / CELL_SIDE) * across + x / CELL_SIDE, value = ((y % CELL_SIDE) * CELL_SIDE + x % CELL_SIDE) * Model::CHANNELS + at % Model::CHANNELS;
-        const float corrected = std::clamp(static_cast<float>(decoded[at]) + EIGHT_BIT * corrections[at], 0.0F, EIGHT_BIT);
-        out[cell * Codebook::VALUES + value] = static_cast<float>(source[at]) - corrected;
+    const std::size_t cells_across = Model::cells_across(tile_length);
+    for (std::size_t value_index = 0; value_index < std::size_t{tile_length} * tile_length * Model::CHANNELS; ++value_index) {
+        const std::size_t pixel = value_index / Model::CHANNELS, pixel_column = pixel % tile_length, pixel_row = pixel / tile_length;
+        const std::size_t cell = (pixel_row / CELL_SIDE) * cells_across + pixel_column / CELL_SIDE;
+        const std::size_t value_in_cell = ((pixel_row % CELL_SIDE) * CELL_SIDE + pixel_column % CELL_SIDE) * Model::CHANNELS + value_index % Model::CHANNELS;
+        const float corrected = std::clamp(static_cast<float>(decoded[value_index]) + EIGHT_BIT * corrections[value_index], 0.0F, EIGHT_BIT);
+        residuals[cell * Codebook::VALUES + value_in_cell] = static_cast<float>(source[value_index]) - corrected;
     }
 }
 
-} // namespace
-
-namespace {
 /// The finest tiles a CPU run of the model takes, [N, 48, cells, cells] (OrtBatched_45.18): eight, from whole-slide encodes on
 /// an M5 Pro (2026-12-11): 1, 4, 8 and 16 took the same time before the Iris::SIMD kernels; after them a batch of one took
 /// slides of 11,817 and 17,628 finest tiles from 14.0 to 18.7 s and from 24.9 to 31.4 s, the encode's workers then handing
@@ -147,25 +151,27 @@ namespace {
 std::uint64_t draw_rows (std::span<const std::uint8_t> decoded, std::span<const float> corrections, const Codebook::Fitted* codebook,
                          std::span<const std::uint16_t> indices, std::uint32_t tile_length, const std::uint8_t* source, std::uint8_t* drawn)
 {
-    const std::size_t across = Model::cells_across(tile_length), bytes = Model::tile_bytes(tile_length);
-    if (decoded.size() != bytes || corrections.size() != bytes || (codebook && indices.size() != Model::cells_of(tile_length)))
+    const std::size_t cells_across = Model::cells_across(tile_length), tile_values = Model::tile_bytes(tile_length);
+    if (decoded.size() != tile_values || corrections.size() != tile_values || (codebook && indices.size() != Model::cells_of(tile_length)))
         throw std::invalid_argument("a drawn tile of length " + std::to_string(tile_length) + " from " + std::to_string(decoded.size()) +
                                     " values, " + std::to_string(corrections.size()) + " corrections and " +
                                     std::to_string(indices.size()) + " indices");
-    const std::size_t row_values = std::size_t{tile_length} * Model::CHANNELS, cell_row = CELL_SIDE * Model::CHANNELS;
-    std::vector<double> entries(codebook ? row_values : 0);
-    std::uint64_t squared = 0;
-    for (std::size_t y = 0; y < tile_length; ++y) {
+    const std::size_t row_values = std::size_t{tile_length} * Model::CHANNELS, cell_row_values = CELL_SIDE * Model::CHANNELS;
+    std::vector<double> row_entries(codebook ? row_values : 0);
+    std::uint64_t squared_error = 0;
+    for (std::size_t pixel_row = 0; pixel_row < tile_length; ++pixel_row) {
         if (codebook)
-            for (std::size_t cell = 0; cell < across; ++cell) {
-                const double* place = &codebook->applied[std::size_t{indices[(y / CELL_SIDE) * across + cell]} * Codebook::VALUES + (y % CELL_SIDE) * cell_row];
-                std::copy(place, place + cell_row, entries.begin() + static_cast<std::ptrdiff_t>(cell * cell_row));
+            for (std::size_t cell = 0; cell < cells_across; ++cell) {
+                const std::size_t entry = indices[(pixel_row / CELL_SIDE) * cells_across + cell];
+                const double* entry_row = &codebook->applied[entry * Codebook::VALUES + (pixel_row % CELL_SIDE) * cell_row_values];
+                std::copy(entry_row, entry_row + cell_row_values, row_entries.begin() + static_cast<std::ptrdiff_t>(cell * cell_row_values));
             }
-        const std::size_t at = y * row_values;
-        squared += Iris::SIMD::drawn_values(decoded.data() + at, corrections.data() + at, codebook ? entries.data() : nullptr,
-                                            source ? source + at : nullptr, drawn ? drawn + at : nullptr, row_values);
+        const std::size_t row_start = pixel_row * row_values;
+        squared_error += Iris::SIMD::drawn_values(decoded.data() + row_start, corrections.data() + row_start,
+                                                  codebook ? row_entries.data() : nullptr, source ? source + row_start : nullptr,
+                                                  drawn ? drawn + row_start : nullptr, row_values);
     }
-    return squared;
+    return squared_error;
 }
 } // namespace
 
@@ -239,33 +245,35 @@ bool is_validation_built () noexcept
 double tissue_score (std::span<const std::uint8_t> rgba, std::uint32_t length) noexcept
 {
     const auto luminance = [rgba](std::size_t pixel) {
-        const std::uint8_t* p = &rgba[pixel * RGBA_BYTES];
+        const std::uint8_t* rgb = &rgba[pixel * RGBA_BYTES];
         // ITU-R BT.601's luma weights, in thousandths, so the sum stays in integers
         constexpr std::uint32_t RED = 299U, GREEN = 587U, BLUE = 114U, THOUSANDTHS = 1000U;
-        return (RED * p[0] + GREEN * p[1] + BLUE * p[2]) / THOUSANDTHS;
+        return (RED * rgb[0] + GREEN * rgb[1] + BLUE * rgb[2]) / THOUSANDTHS;
     };
     const auto is_glass = [rgba, luminance](std::size_t pixel) {
-        const std::uint8_t* p = &rgba[pixel * RGBA_BYTES];
-        const std::uint8_t high = std::max({p[0], p[1], p[2]}), low = std::min({p[0], p[1], p[2]});
+        const std::uint8_t* rgb = &rgba[pixel * RGBA_BYTES];
+        const std::uint8_t high = std::max({rgb[0], rgb[1], rgb[2]}), low = std::min({rgb[0], rgb[1], rgb[2]});
         return luminance(pixel) >= GLASS_LUMINANCE && static_cast<std::uint32_t>(high - low) < GLASS_SPREAD;
     };
-    std::uint64_t steps = 0;
-    for (std::uint32_t y = 0; y + 1 < length; ++y)
-        for (std::uint32_t x = 0; x + 1 < length; ++x) {
-            const std::size_t at = std::size_t{y} * length + x;
-            if (is_glass(at)) continue;
-            const auto here = static_cast<std::int64_t>(luminance(at));
-            steps += static_cast<std::uint64_t>(std::abs(here - static_cast<std::int64_t>(luminance(at + 1))) +
-                                                std::abs(here - static_cast<std::int64_t>(luminance(at + length))));
+    // Each pixel that is not glass adds its luminance steps to its right and lower neighbours; the last row and column
+    // have no such neighbours and add nothing.
+    std::uint64_t luminance_steps = 0;
+    for (std::uint32_t pixel_row = 0; pixel_row + 1 < length; ++pixel_row)
+        for (std::uint32_t pixel_column = 0; pixel_column + 1 < length; ++pixel_column) {
+            const std::size_t pixel = std::size_t{pixel_row} * length + pixel_column;
+            if (is_glass(pixel)) continue;
+            const auto here = static_cast<std::int64_t>(luminance(pixel));
+            luminance_steps += static_cast<std::uint64_t>(std::abs(here - static_cast<std::int64_t>(luminance(pixel + 1))) +
+                                                          std::abs(here - static_cast<std::int64_t>(luminance(pixel + length))));
         }
-    return static_cast<double>(steps) / (static_cast<double>(length) * length);
+    return static_cast<double>(luminance_steps) / (static_cast<double>(length) * length);
 }
 
 std::vector<std::uint8_t> rgb_of (std::span<const std::uint8_t> rgba)
 {
     std::vector<std::uint8_t> rgb(rgba.size() / RGBA_BYTES * Model::CHANNELS);
     for (std::size_t pixel = 0; pixel < rgba.size() / RGBA_BYTES; ++pixel)
-        for (std::size_t ch = 0; ch < Model::CHANNELS; ++ch) rgb[pixel * Model::CHANNELS + ch] = rgba[pixel * RGBA_BYTES + ch];
+        for (std::size_t channel = 0; channel < Model::CHANNELS; ++channel) rgb[pixel * Model::CHANNELS + channel] = rgba[pixel * RGBA_BYTES + channel];
     return rgb;
 }
 
@@ -284,14 +292,14 @@ TrainedModel reference_model_of (const Model::Weights& weights, ModelPrecision p
 {
     if (precision != ModelPrecision::MODEL_UINT8) return model_of(weights, tile_length);
     std::vector<std::span<const std::uint8_t>> calibration;
-    for (const ModelSample& s : train) calibration.push_back(s.decoded);
+    for (const ModelSample& sample : train) calibration.push_back(sample.decoded);
     return model_of(Model::quantize(Model::fold(weights), calibration, tile_length, std::max(1U, concurrency)), tile_length);
 }
 
 std::vector<Model::TrainingTile> training_tiles (std::span<const ModelSample> samples)
 {
     std::vector<Model::TrainingTile> tiles;
-    for (const ModelSample& s : samples) tiles.push_back({.decoded = s.decoded, .source = s.source});
+    for (const ModelSample& sample : samples) tiles.push_back({.decoded = sample.decoded, .source = sample.source});
     return tiles;
 }
 } // namespace
@@ -330,14 +338,14 @@ ModelTrainer reference_trainer (ModelPrecision precision)
                                               const Model::TrainResult ended = Model::finished(kept->desc, weights);
                                               model = reference_model_of(ended.weights, precision, kept->train, kept->desc.tile_length,
                                                                          kept->concurrency);
-                                          } catch (const std::exception& e) {
-                                              trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the device's model did not end: ") + e.what()), {});
+                                          } catch (const std::exception& error) {
+                                              trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the device's model did not end: ") + error.what()), {});
                                               return;
                                           }
                                           trained(Result::success(), std::move(model));
                                       });
-        } catch (const std::exception& e) {
-            trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the reference model did not train on the device: ") + e.what()), {});
+        } catch (const std::exception& error) {
+            trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the reference model did not train on the device: ") + error.what()), {});
         }
     };
 #else
@@ -348,8 +356,8 @@ ModelTrainer reference_trainer (ModelPrecision precision)
             const Model::TrainResult result = Model::train({.train = train, .held_out = held, .tile_length = info.tile_length,
                                                                 .threads = std::max(1U, info.concurrency)});
             model = reference_model_of(result.weights, precision, info.train, info.tile_length, info.concurrency);
-        } catch (const std::exception& e) {
-            trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the reference model did not train: ") + e.what()), {});
+        } catch (const std::exception& error) {
+            trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the reference model did not train: ") + error.what()), {});
             return;
         }
         trained(Result::success(), std::move(model));
@@ -365,8 +373,8 @@ CipherCodebook fit_cipher_codebook (std::span<const ModelSample> train, std::spa
         throw std::invalid_argument(std::to_string(corrections.size()) + " tiles' corrections for " + std::to_string(train.size()) + " samples");
     const std::size_t cells = Model::cells_of(tile_length);
     std::vector<float> residuals(train.size() * cells * Codebook::VALUES);
-    for (std::size_t t = 0; t < train.size(); ++t)
-        cell_residuals(train[t].decoded, train[t].source, corrections[t], tile_length, &residuals[t * cells * Codebook::VALUES]);
+    for (std::size_t sample = 0; sample < train.size(); ++sample)
+        cell_residuals(train[sample].decoded, train[sample].source, corrections[sample], tile_length, &residuals[sample * cells * Codebook::VALUES]);
     Codebook::Fitted fitted = Codebook::fit(residuals, entries, lambda, Codebook::SEED, threads);
     RansTable table(fitted.precision, fitted.frequencies);
     return {.fitted = std::move(fitted), .table = std::move(table)};
@@ -375,24 +383,27 @@ CipherCodebook fit_cipher_codebook (std::span<const ModelSample> train, std::spa
 CodedTile code_tile (const CipherCodebook& codebook, std::span<const float> corrections, std::span<const std::uint8_t> decoded,
                      std::span<const std::uint8_t> source, std::uint32_t tile_length, double lambda, std::uint8_t lanes)
 {
+    // 1. Each cell's residual, and the entry chosen for it; a tile whose cells all take entry 0 carries no stream.
     const std::size_t cells = Model::cells_of(tile_length);
     std::vector<float> residuals(cells * Codebook::VALUES);
     cell_residuals(decoded, source, corrections, tile_length, residuals.data());
     CodedTile coded;
     coded.indices.resize(cells);
-    if (Codebook::choose(codebook.fitted, residuals, lambda, coded.indices) == 0) return coded;   // every cell entry 0: no stream
-    std::vector<std::uint8_t> scratch(rans_scratch_bytes(cells, lanes));   // the worst case, a refill a cell
+    if (Codebook::choose(codebook.fitted, residuals, lambda, coded.indices) == 0) return coded;
+    // 2. The indices coded into rANS lanes, in scratch sized for the worst case, a refill a cell.
+    std::vector<std::uint8_t> scratch(rans_scratch_bytes(cells, lanes));
     coded.lanes.resize(lanes);
     encode_rans_lanes(codebook.table, coded.indices, scratch, coded.lanes);
-    // The lanes copied into a buffer of their own size, the scratch released with this call.
-    std::size_t total = 0;
-    for (const auto lane : coded.lanes) total += lane.size();
-    coded.bytes.resize(total);
-    std::size_t at = 0;
+    // 3. The lanes copied back to back into a buffer of their own size, each lane's span moved onto its copy, since
+    //    the tile is kept until the slide is sealed; the scratch is released with this call.
+    std::size_t lane_bytes = 0;
+    for (const auto lane : coded.lanes) lane_bytes += lane.size();
+    coded.bytes.resize(lane_bytes);
+    std::size_t lane_offset = 0;
     for (auto& lane : coded.lanes) {
-        std::ranges::copy(lane, coded.bytes.begin() + static_cast<std::ptrdiff_t>(at));
-        lane = std::span<const std::uint8_t>(coded.bytes.data() + at, lane.size());
-        at += lane.size();
+        std::ranges::copy(lane, coded.bytes.begin() + static_cast<std::ptrdiff_t>(lane_offset));
+        lane = std::span<const std::uint8_t>(coded.bytes.data() + lane_offset, lane.size());
+        lane_offset += lane.size();
     }
     return coded;
 }

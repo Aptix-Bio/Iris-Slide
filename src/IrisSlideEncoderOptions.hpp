@@ -5,6 +5,12 @@
 //  The encoder's options as a caller types them, read once for the command line and the Python
 //  module, so the two accept the same text and refuse it with the same words.
 //
+//  Each option that is a word (the tile encoding, the reference model's precision, the chroma
+//  subsampling) has one table of word and enumerator, with a function from the word to the value,
+//  which throws naming text it does not know, and one from the value back to the word. The defaults
+//  that depend on another option (default_precision, default_subsampling) and the quality range sit
+//  beside them, and `narrowed` refuses a number too large for the field it fills.
+//
 #ifndef IrisSlideEncoderOptions_hpp
 #define IrisSlideEncoderOptions_hpp
 

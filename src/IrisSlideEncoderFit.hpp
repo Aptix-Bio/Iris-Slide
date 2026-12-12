@@ -5,6 +5,16 @@
  * caller's trainer, fit the codebook to the trained model's residual, and pick and code each
  * finest-layer tile's indices as the tile is compressed.
  *
+ * The parts, in the order an encode uses them (IrisSlideEncoder.cpp):
+ * 1. check_cipher refuses a caller's EncoderCipher before the source is opened.
+ * 2. tissue_score ranks a grid of candidate tiles (CIPHER_CANDIDATES_ACROSS a side); the best become the samples,
+ *    each as RGB8 (rgb_of).
+ * 3. reference_trainer, or the caller's ModelTrainer, trains on them; model_of turns trained weights into the ONNX
+ *    model a slide carries, with its inference (tensor_inference over ONNX Runtime's run or a device's).
+ * 4. fit_cipher_codebook fits the codebook to the residual the model leaves on the training samples.
+ * 5. code_tile picks and codes each finest tile's indices; drawn_score scores the tile as a viewer draws it, and
+ *    drawn_tile draws it where the tile itself is needed (SSIM).
+ *
  * RTM Encode_21, Encode_22, Encode_23
  *
  * ARCHITECTURE D33 to D37 (decided 2026-12-02): one encode gives the finished slide with its
@@ -34,9 +44,11 @@ namespace IrisSlide {
 /// The candidates' grid on the finest layer, at most this many a side: 256 tiles scored.
 constexpr std::uint32_t CIPHER_CANDIDATES_ACROSS = 16;
 
-/// Refuses an EncoderCipher the encoder cannot honour, naming the value: a model the enumeration
-/// does not hold; MODEL_CALLER with no trainer, or a trainer with another model; a codebook of 1
-/// entry or more than 65,536; a lambda not finite and at least 0; no samples.
+/// Refuses an EncoderCipher the encoder cannot honour, naming the value: a model or precision the enumeration
+/// does not hold; MODEL_CALLER with no trainer, or a trainer with another model; a precision with a model other
+/// than MODEL_REFERENCE; and, for a slide with a model, a codebook of 1 entry or more than RANS_SYMBOLS_MAX (65,536),
+/// a lambda that is not finite or is below 0, no samples, the reference model in a build with neither ONNX Runtime
+/// nor the device hooks, and validation or SSIM in a build without ONNX Runtime.
 void check_cipher (const EncoderCipher& cipher);
 
 /// Whether this build runs a trained model through ONNX Runtime (IRIS_SLIDE_ONNX_RUNTIME).
@@ -87,10 +99,10 @@ struct CipherCodebook {
 CipherCodebook fit_cipher_codebook (std::span<const ModelSample> train, std::span<const std::vector<float>> corrections,
                                     std::uint32_t tile_length, std::uint32_t entries, double lambda, std::uint32_t threads);
 
-/// One tile's coded indices: its lanes' runs over `bytes`, which holds them and nothing more, since a
+/// One tile's coded indices: its lanes' runs over `bytes`, which holds them back to back and nothing more, since a
 /// tile is kept until the slide is sealed; no lanes for a tile whose cells all take entry 0, whose
 /// stream is then omitted. `indices` holds each cell's entry, cells row-major, for the
-/// encode's scores (EncoderQualityLog_32.15), and is released once the tile is scored.
+/// encode's scores (EncoderQualityLog_32.15); the encoder moves it out to score the tile and keeps the lanes alone.
 struct CodedTile {
     std::vector<std::uint8_t>                 bytes;
     std::vector<std::span<const std::uint8_t>> lanes;
