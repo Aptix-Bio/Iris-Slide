@@ -214,6 +214,21 @@ endif()
 add_test(NAME external_libraries_in_their_units
          COMMAND ${CMAKE_COMMAND} -DSOURCE=${PROJECT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/check_external_units.cmake)
 set_tests_properties(external_libraries_in_their_units PROPERTIES LABELS Build_10)
+# RTM Build_11 (ReleaseByDefault_47.2): a configure with no build type builds Release under a single-config
+# generator; one given is kept; a multi-config generator is left to choose at build time.
+foreach(case IN ITEMS "release|Unix Makefiles||Release" "kept|Unix Makefiles|-DCMAKE_BUILD_TYPE=Debug|Debug"
+                      "multi_config|Ninja Multi-Config||")
+    string(REPLACE "|" ";" case "${case}")
+    list(GET case 0 name)
+    list(GET case 1 generator)
+    list(GET case 2 option)
+    list(GET case 3 expected)
+    add_test(NAME default_build_type_${name}
+             COMMAND ${CMAKE_COMMAND} --fresh -G "${generator}" ${option} -S ${CMAKE_CURRENT_SOURCE_DIR}/default_build_type
+                     -B ${CMAKE_CURRENT_BINARY_DIR}/default_build_type_${name} -DIRIS_SLIDE_SOURCE=${PROJECT_SOURCE_DIR})
+    set_tests_properties(default_build_type_${name} PROPERTIES
+        PASS_REGULAR_EXPRESSION "Iris-Slide's build type: '${expected}'" ENVIRONMENT "CMAKE_BUILD_TYPE=" LABELS Build_11)
+endforeach()
 add_test(NAME every_test_is_capped
          COMMAND ${CMAKE_COMMAND} -DCTEST=${CMAKE_CTEST_COMMAND} -DBUILD=${PROJECT_BINARY_DIR} -DLIMIT=${IRIS_SLIDE_TEST_TIMEOUT}
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/check_test_timeouts.cmake)

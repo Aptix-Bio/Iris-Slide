@@ -146,6 +146,8 @@ cd Iris-Slide
 cmake --workflow --preset release
 cmake --install build/release
 ```
+A plain `cmake -B build` builds Release, fully optimised, when no `CMAKE_BUILD_TYPE` is given; pass
+`-DCMAKE_BUILD_TYPE=Debug` (or the `debug` preset) for a debug build.
 
 ### Build Configuration Options
 

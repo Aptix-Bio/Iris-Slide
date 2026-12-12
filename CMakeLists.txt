@@ -118,6 +118,13 @@ PROJECT (
     VERSION ${IRIS_SLIDE_VERSION_STRING}
 )
 
+# RTM Build_11 (ReleaseByDefault_47.2): no build type given, a single-config generator builds Release; a parent
+# project that adds Iris-Slide keeps its own choice.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    include(cmake/DefaultBuildType.cmake)
+    iris_slide_default_build_type()
+endif()
+
 # The install layout (lib/, include/, bin/), which Iris-Headers' FetchContent used to bring in.
 include(GNUInstallDirs)
 
