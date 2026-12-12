@@ -9,7 +9,6 @@
 #include "IrisSlideJpegFrames.hpp"
 #include "IrisCoreVulkan.hpp"
 #include <png.h>
-#include <turbojpeg.h>
 #include <avif/avif.h>
 static const avifRGBImage AVIF_RGB_BLANK_IMAGE {
     .width              = TILE_PIX_LENGTH,
@@ -89,31 +88,6 @@ inline Format CHECK_PIXEL_FORMAT (Format format)
     }
     std::cerr << "Pixel format check failed. Invalid pixel format provided.";
     return FORMAT_UNDEFINED;
-}
-inline TJSAMP CONVERT_TO_TJSAMP (Subsampling subsample)
-{
-    switch (subsample) {
-        case SUBSAMPLE_444: return TJSAMP_444;
-        case SUBSAMPLE_422: return TJSAMP_422;
-        case SUBSAMPLE_420: return TJSAMP_420;
-    }
-    std::cerr << "Invalid subsampling provided, using TJSAMP_444";
-    return TJSAMP_444;
-}
-inline TJPF CONVERT_TO_TJPIXEL_FORMAT(Format format)
-{
-    switch (format) {
-        case Iris::FORMAT_UNDEFINED:
-            std::cerr << "FORMAT_UNDEFINED provided, returning TJPF_UNKNOWN";
-            return TJPF_UNKNOWN;
-            
-        case Iris::FORMAT_B8G8R8:       return TJPF_BGR;
-        case Iris::FORMAT_R8G8B8:       return TJPF_RGB;
-        case Iris::FORMAT_B8G8R8A8:     return TJPF_BGRA;
-        case Iris::FORMAT_R8G8B8A8:     return TJPF_RGBA;
-    }
-    std::cerr << "Invalid format provided, returning TJPF_UNKNOWN";
-    return TJPF_UNKNOWN;
 }
 inline avifPixelFormat CONVERT_TO_AVIF_SAMP (Subsampling subsample)
 {
@@ -352,6 +326,8 @@ inline Buffer DECOMPRESS_PNG (const Buffer &src,
         throw std::runtime_error(log.str());
     }   return dst_buffer; // Place after try-catch to satisfy MSVC
 }
+/// A JPEG tile or associated image compressed by the library's one JPEG encoder (encode_jpeg, IrisSlideJpegFrames.cpp,
+/// where libjpeg-turbo is reached from: OneUnitAbi_45.33).
 inline Buffer COMPRESS_JPEG (const Buffer &src,
                              Format format,
                              Quality quality,
@@ -359,47 +335,7 @@ inline Buffer COMPRESS_JPEG (const Buffer &src,
                              uint32_t width,
                              uint32_t height)
 {
-    tjhandle turbo_handle = NULL;
-    auto dst = Create_strong_buffer(tjBufSize(width, height,
-                                              CONVERT_TO_TJSAMP(subsampling)));
-    try {
-        size_t size     = dst->capacity();
-        auto dst_ptr    = (BYTE*)dst->data();
-        turbo_handle    = tj3Init (TJINIT_COMPRESS);
-        if (turbo_handle == NULL)
-            throw std::runtime_error("Failed to create a TURBO_JPEG Context");
-        // Set the desired image quality
-        if (tj3Set(turbo_handle, TJPARAM_QUALITY, quality))
-            throw std::runtime_error("Failed to configure TURBO_JPEG Context -- " +
-                                     std::string(tj3GetErrorStr(turbo_handle)));
-        // Set the chromatic image subsampling level
-        if (tj3Set(turbo_handle, TJPARAM_SUBSAMP, CONVERT_TO_TJSAMP(subsampling)))
-            throw std::runtime_error("Failed to configure TURBO_JPEG Context -- " +
-                                     std::string(tj3GetErrorStr(turbo_handle)));
-        // Compress the image
-        if (tj3Compress8(turbo_handle, static_cast<BYTE*>(src->data()),
-                         width, 0, height,
-                         CONVERT_TO_TJPIXEL_FORMAT(format),
-                         &dst_ptr, &size))
-            throw std::runtime_error("TURBO_JPEG failed to compress tile data --" +
-                                     std::string(tj3GetErrorStr(turbo_handle)));
-        tj3Destroy  (turbo_handle);
-        
-        // If JPEG_TURBO reallocated the pointer, copy the data out of the new pointer
-        // and return that instead. This should never happen...
-        if (dst_ptr != dst->data())
-            dst = Copy_strong_buffer_from_data(dst_ptr, size);
-        // Make sure to update the size of the buffer and return.
-        else dst->set_size(size);
-        return dst;
-    } catch (std::runtime_error &e) {
-        if (turbo_handle) tjDestroy(turbo_handle);
-        std::stringstream log;
-        log << "Failed to compress JPEG tile: "
-            << e.what() << "\n";
-        throw std::runtime_error(log.str());
-        return Buffer();
-    }   return Buffer();
+    return encode_jpeg({static_cast<const std::uint8_t*>(src->data()), src->size()}, format, quality, subsampling, width, height);
 }
 // RTM Decode_01
 /// A JPEG tile or associated image decoded by the library's one JPEG decoder (decode_jpeg), which

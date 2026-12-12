@@ -40,16 +40,10 @@ std::vector<std::uint8_t> pattern()
 
 std::vector<std::uint8_t> compress(const std::vector<std::uint8_t>& rgb)
 {
-    std::unique_ptr<void, decltype(&tj3Destroy)> handle(tj3Init(TJINIT_COMPRESS), &tj3Destroy);
-    REQUIRE(handle);
-    REQUIRE(tj3Set(handle.get(), TJPARAM_QUALITY, QUALITY) == 0);
-    REQUIRE(tj3Set(handle.get(), TJPARAM_SUBSAMP, TJSAMP_444) == 0);
-    unsigned char* out = nullptr;
-    std::size_t size = 0;
-    REQUIRE(tj3Compress8(handle.get(), rgb.data(), SIDE, 0, SIDE, TJPF_RGB, &out, &size) == 0);
-    std::vector<std::uint8_t> jpeg(out, out + size);
-    tj3Free(out);
-    return jpeg;
+    // The library's own JPEG encoder; libjpeg-turbo is called here only for the 12-bit stream it never writes.
+    const Iris::Buffer jpeg = IrisSlide::encode_jpeg(rgb, Iris::FORMAT_R8G8B8, QUALITY, IrisSlide::SUBSAMPLE_444, SIDE, SIDE);
+    const auto* bytes = static_cast<const std::uint8_t*>(jpeg->data());
+    return {bytes, bytes + jpeg->size()};
 }
 } // namespace
 

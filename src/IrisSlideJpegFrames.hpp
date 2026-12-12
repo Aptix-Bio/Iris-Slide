@@ -2,9 +2,11 @@
 //  IrisSlideJpegFrames.hpp
 //  Iris
 //
-//  One JPEG decoder for the whole library, by libjpeg-turbo: source frames (DICOM
+//  One JPEG decoder and one JPEG encoder for the whole library, by libjpeg-turbo: source frames (DICOM
 //  1.2.840.10008.1.2.4.50, .51, .70) for the encoder, and JPEG tiles and associated images for the
-//  reader, so both refuse a stream on the same terms.
+//  reader, so both refuse a stream on the same terms; and the encoder's JPEG tiles. Its source is the
+//  one translation unit that includes libjpeg-turbo's headers (OneUnitAbi_45.33), so these functions
+//  take and give the library's own types alone.
 //
 #ifndef IrisSlideJpegFrames_hpp
 #define IrisSlideJpegFrames_hpp
@@ -13,6 +15,8 @@
 #include <span>
 
 #include "IrisTypes.hpp"
+#include "IrisBuffer.hpp"
+#include "IrisSlideTypes.hpp"
 #include "IrisSlideGeometry.hpp"
 #include "IrisSlideSourceCodec.hpp"
 
@@ -27,6 +31,13 @@ namespace IrisSlide {
 /// is an error, TJPARAM_STOPONWARNING).
 void decode_jpeg (std::span<const std::uint8_t> stream, FrameShape expected, Iris::Format format,
                   std::span<std::uint8_t> pixels, std::optional<FrameColor> stored = std::nullopt);
+
+/// @p pixels, @p width x @p height interleaved in @p format (RGB, BGR, RGBA or BGRA), compressed as one baseline
+/// JPEG stream at @p quality with @p subsampling's chroma, into a buffer of the stream's size. Throws
+/// std::runtime_error naming the format or subsampling it does not take, @p pixels shorter than the image, or
+/// libjpeg-turbo's message when it refuses.
+Iris::Buffer encode_jpeg (std::span<const std::uint8_t> pixels, Iris::Format format, Quality quality, Subsampling subsampling,
+                          std::uint32_t width, std::uint32_t height);
 
 /// A source frame: decode_jpeg into interleaved 8-bit RGB, its stored colour checked against the
 /// instance's PhotometricInterpretation (@p stored).

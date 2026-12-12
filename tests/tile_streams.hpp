@@ -8,11 +8,11 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
-#include <turbojpeg.h>
 
 #include "IrisSlideAv1Tiles.hpp"
 #include "IrisSlideCore.hpp"
 #include "IrisSlideGeometry.hpp"
+#include "IrisSlideJpegFrames.hpp"
 
 namespace tile_streams {
 using Stream = std::vector<std::uint8_t>;
@@ -21,15 +21,9 @@ using Stream = std::vector<std::uint8_t>;
 inline Stream flat_jpeg(std::uint32_t length, std::uint8_t level)
 {
     const std::vector<std::uint8_t> rgb(std::size_t{length} * length * IrisSlide::RGB_BYTES, level);
-    const std::unique_ptr<void, decltype(&tj3Destroy)> handle(tj3Init(TJINIT_COMPRESS), &tj3Destroy);
-    REQUIRE(handle);
-    REQUIRE(tj3Set(handle.get(), TJPARAM_QUALITY, IrisSlide::QUALITY_DEFAULT) == 0);
-    REQUIRE(tj3Set(handle.get(), TJPARAM_SUBSAMP, TJSAMP_444) == 0);
-    unsigned char* out = nullptr;
-    std::size_t size = 0;
-    REQUIRE(tj3Compress8(handle.get(), rgb.data(), int(length), 0, int(length), TJPF_RGB, &out, &size) == 0);
-    const std::unique_ptr<void, decltype(&tj3Free)> owned(out, &tj3Free);
-    return {out, out + size};
+    const Iris::Buffer jpeg = IrisSlide::encode_jpeg(rgb, Iris::FORMAT_R8G8B8, IrisSlide::QUALITY_DEFAULT, IrisSlide::SUBSAMPLE_444, length, length);
+    const auto* bytes = static_cast<const std::uint8_t*>(jpeg->data());
+    return {bytes, bytes + jpeg->size()};
 }
 
 /// The focal planes stack_av1 codes, and the step between their levels.

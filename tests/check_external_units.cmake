@@ -12,8 +12,7 @@ endif()
 
 # Each library, its fields separated by ~ (its regular expression uses |): a name, the regular expression its #include
 # lines match, and the files allowed to include it, relative to SOURCE, separated by commas. A library absent here is
-# not yet confined: libjpeg-turbo is in two of the library's files; Highway is header-only SIMD with no binary ABI of its
-# own, and each Iris::SIMD kernel file uses it.
+# outside the rule: Highway is header-only SIMD with no binary ABI of its own, and each Iris::SIMD kernel file uses it.
 set(confined
     "ONNX and protobuf~#include *[<\"](onnx/|google/protobuf)~src/IrisSlideModelGraph.cpp"
     "ONNX Runtime~#include *[<\"]onnxruntime~src/IrisSlideOnnx.cpp,tests/onnx_test_support.cpp"
@@ -22,6 +21,7 @@ set(confined
     "libyuv~#include *[<\"]libyuv~src/IrisSlideAv1Tiles.cpp"
     "OpenJPEG~#include *[<\"](openjpeg|opj_)~src/IrisSlideOpenJpeg.cpp,tests/openjpeg_frames_test.cpp,tests/htj2k_openjpeg_test.cpp"
     "libdicom~#include *[<\"](dicom\\.h|dicom/)~src/IrisSlideDicomSeries.cpp,tests/local_slides_test.cpp"
+    "libjpeg-turbo~#include *[<\"](turbojpeg|jpeglib|jerror|jconfig|jmorecfg)~src/IrisSlideJpegFrames.cpp,tests/jpeg_frames_test.cpp"
     "libavif~#include *[<\"]avif/~src/IrisSlideContext.cpp"
     "libpng~#include *[<\"]png\\.h~src/IrisSlideContext.cpp")
 

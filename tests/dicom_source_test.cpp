@@ -15,11 +15,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
-#include <turbojpeg.h>
-
 #include "IrisSlideCore.hpp"
 #include "IrisSlideDicomSource.hpp"
 #include "IrisSlideGeometry.hpp"
+#include "IrisSlideJpegFrames.hpp"
 #include "dicom_builder.hpp"
 #include "IrisSlideEncoderCipher.hpp"
 
@@ -53,16 +52,9 @@ dicom_builder::Bytes jpeg_frame(std::uint32_t fx, std::uint32_t fy, std::uint8_t
         const std::size_t pixel = i / RGB;
         rgb[i] = pattern(std::uint64_t{fx} * FRAME + pixel % FRAME, std::uint64_t{fy} * FRAME + pixel / FRAME, i % RGB, lift);
     }
-    std::unique_ptr<void, decltype(&tj3Destroy)> handle(tj3Init(TJINIT_COMPRESS), &tj3Destroy);
-    REQUIRE(handle);
-    REQUIRE(tj3Set(handle.get(), TJPARAM_QUALITY, QUALITY) == 0);
-    REQUIRE(tj3Set(handle.get(), TJPARAM_SUBSAMP, TJSAMP_444) == 0);
-    unsigned char* out = nullptr;
-    std::size_t size = 0;
-    REQUIRE(tj3Compress8(handle.get(), rgb.data(), FRAME, 0, FRAME, TJPF_RGB, &out, &size) == 0);
-    dicom_builder::Bytes jpeg(out, out + size);
-    tj3Free(out);
-    return jpeg;
+    const Iris::Buffer jpeg = IrisSlide::encode_jpeg(rgb, Iris::FORMAT_R8G8B8, QUALITY, IrisSlide::SUBSAMPLE_444, FRAME, FRAME);
+    const auto* bytes = static_cast<const std::uint8_t*>(jpeg->data());
+    return {bytes, bytes + jpeg->size()};
 }
 
 dicom_builder::WholeSlide slide()

@@ -3,7 +3,8 @@
 //  Iris
 //
 //  libjpeg-turbo 3 (tj3 API); the handle is owned by a std::unique_ptr with tj3Destroy, so a
-//  refusal thrown at any step releases it.
+//  refusal thrown at any step releases it. The library's one translation unit that includes
+//  libjpeg-turbo's headers (OneUnitAbi_45.33).
 //
 #include "IrisSlideJpegFrames.hpp"
 
@@ -12,6 +13,8 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+
+#include "IrisCore.hpp"   // Iris::Create_strong_buffer, Copy_strong_buffer_from_data
 
 #include <turbojpeg.h>
 
@@ -43,7 +46,46 @@ std::pair<TJPF, std::size_t> layout_of (Iris::Format format)
     }
     refuse("pixel format " + std::to_string(int(format)) + " is not RGB, BGR, RGBA or BGRA");
 }
+/// libjpeg-turbo's chroma subsampling for @p subsampling; throws naming any other value.
+TJSAMP sampling_of (Subsampling subsampling)
+{
+    switch (subsampling) {
+        case SUBSAMPLE_444: return TJSAMP_444;
+        case SUBSAMPLE_422: return TJSAMP_422;
+        case SUBSAMPLE_420: return TJSAMP_420;
+    }
+    throw std::runtime_error("JPEG tile not compressed: subsampling " + std::to_string(int(subsampling)) + " is not 4:4:4, 4:2:2 or 4:2:0");
+}
 } // namespace
+
+Iris::Buffer encode_jpeg (std::span<const std::uint8_t> pixels, Iris::Format format, Quality quality, Subsampling subsampling,
+                          std::uint32_t width, std::uint32_t height)
+{
+    // 1. The pixels' layout, and room for the largest stream libjpeg-turbo can write for this image, so it never
+    //    reallocates the destination.
+    const auto [layout, pixel_bytes] = layout_of(format);
+    if (pixels.size() < std::size_t{width} * height * pixel_bytes)
+        throw std::runtime_error("JPEG tile not compressed: " + std::to_string(pixels.size()) + " bytes of pixels for a " + std::to_string(width) +
+                                 " x " + std::to_string(height) + " image of " + std::to_string(pixel_bytes) + " bytes a pixel");
+    const TJSAMP sampling = sampling_of(subsampling);
+    Iris::Buffer stream = Iris::Create_strong_buffer(tj3JPEGBufSize(static_cast<int>(width), static_cast<int>(height), sampling));
+    // 2. A compressor at the quality and subsampling asked for, released at scope exit whatever happens.
+    std::unique_ptr<void, decltype(&tj3Destroy)> handle(tj3Init(TJINIT_COMPRESS), &tj3Destroy);
+    if (!handle) throw std::runtime_error("JPEG tile not compressed: libjpeg-turbo made no compressor");
+    const auto refused = [&handle](const std::string& step) {
+        throw std::runtime_error("JPEG tile not compressed: " + step + ": " + tj3GetErrorStr(handle.get()));
+    };
+    if (tj3Set(handle.get(), TJPARAM_QUALITY, quality) != 0) refused("the quality");
+    if (tj3Set(handle.get(), TJPARAM_SUBSAMP, sampling) != 0) refused("the subsampling");
+    // 3. The image compressed into the buffer; the stream's size recorded as the buffer's.
+    auto* destination = static_cast<unsigned char*>(stream->data());
+    std::size_t size = stream->capacity();
+    if (tj3Compress8(handle.get(), pixels.data(), static_cast<int>(width), 0, static_cast<int>(height), layout, &destination, &size) != 0)
+        refused("the image");
+    if (destination != stream->data()) return Iris::Copy_strong_buffer_from_data(destination, size);   // libjpeg-turbo grew it
+    stream->set_size(size);
+    return stream;
+}
 
 // RTM Dicom_05
 void decode_jpeg (std::span<const std::uint8_t> stream, FrameShape expected, Iris::Format format,
