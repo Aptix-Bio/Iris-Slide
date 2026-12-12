@@ -1,0 +1,11 @@
+# Presets_1.2 (RTM Testing_02): the reports the `tsan` test preset suppresses (TSAN_OPTIONS=suppressions=...).
+# ONNX Runtime is a prebuilt library compiled without ThreadSanitizer: its worker threads are ordered by code the
+# sanitizer cannot see, so its own allocations and copies, which the sanitizer sees only through its interceptors
+# (operator new and delete, malloc, memcpy), are reported as races between its threads (found on Linux arm64,
+# 2026-12-12; macOS ignores accesses from uninstrumented libraries by default). A report is dropped when one of its
+# stacks passes through ONNX Runtime. Iris-Slide calls it only through the synchronous Session::Run
+# (src/IrisSlideOnnx.cpp), so its threads never run Iris-Slide's code, and a race between Iris-Slide's own accesses
+# is still reported. Two broader options were tried and dropped: called_from_lib:libonnxruntime hides ONNX Runtime's
+# mutex locks but not libstdc++'s condition-variable waits on them, and ignore_noninstrumented_modules=1 also ignores
+# libstdc++, whose exception unwinding then leaves the ignore on.
+race:libonnxruntime

@@ -6,6 +6,9 @@
 # headers can meet that. This check fails naming any file outside a library's allowed files that includes its headers.
 #
 # Needs: SOURCE (the repository's root), from tests/CMakeLists.txt.
+# The project's floor: without it CMake 3.28 runs a script under its old policies, where IN_LIST is no operator
+# (CMP0057).
+cmake_minimum_required(VERSION 3.27)
 if(NOT DEFINED SOURCE)
     message(FATAL_ERROR "check_external_units.cmake needs SOURCE")
 endif()

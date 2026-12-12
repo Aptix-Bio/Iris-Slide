@@ -58,18 +58,20 @@
     {
       "name": "tsan",
       "inherits": "vcpkg",
-      "displayName": "ThreadSanitizer: the library, the encoder and the tests, RelWithDebInfo, on macOS arm64 (Presets_1.2)",
-      "description": "Iris-Slide's code and the ports triplets/arm64-osx-tsan.cmake names, protobuf and ONNX among them, compiled with -fsanitize=thread, so both sides of each message agree on its layout; the per-cell arithmetic in cmake/sanitizers/thread_ignorelist.txt left unchecked; every test's timeout raised to 1,800 seconds",
+      "displayName": "ThreadSanitizer: the library, the encoder and the tests, RelWithDebInfo, by Clang on macOS and Linux (Presets_1.2)",
+      "description": "Iris-Slide's code and the ports the host's -tsan triplet names (triplets/), protobuf and ONNX among them, compiled with -fsanitize=thread, so both sides of each message agree on its layout; the per-cell arithmetic in cmake/sanitizers/thread_ignorelist.txt left unchecked; every test's timeout raised to 1,800 seconds",
       "condition": {
-        "type": "equals",
-        "lhs": "${hostSystemName}",
-        "rhs": "Darwin"
+        "type": "inList",
+        "string": "${hostSystemName}",
+        "list": ["Darwin", "Linux"]
       },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "IRIS_SLIDE_BUILD_TESTS": "ON",
         "IRIS_SLIDE_TEST_TIMEOUT": "1800",
-        "VCPKG_TARGET_TRIPLET": "arm64-osx-tsan",
+        "IRIS_SLIDE_SANITIZER": "tsan",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
         "CMAKE_C_FLAGS": "-fsanitize=thread",
         "CMAKE_CXX_FLAGS": "-fsanitize=thread -fsanitize-ignorelist=${sourceDir}/cmake/sanitizers/thread_ignorelist.txt",
         "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=thread",
@@ -80,18 +82,20 @@
     {
       "name": "asan",
       "inherits": "vcpkg",
-      "displayName": "AddressSanitizer and UndefinedBehaviorSanitizer: the library, the encoder and the tests, RelWithDebInfo, on macOS arm64 (Presets_1.2)",
-      "description": "Iris-Slide's code under -fsanitize=address,undefined, any undefined behaviour ending the test; the ports triplets/arm64-osx-asan.cmake names, protobuf and ONNX among them, under -fsanitize=address, so both sides of each container mark the same capacity; every test's timeout raised to 900 seconds",
+      "displayName": "AddressSanitizer and UndefinedBehaviorSanitizer: the library, the encoder and the tests, RelWithDebInfo, by Clang on macOS and Linux (Presets_1.2)",
+      "description": "Iris-Slide's code under -fsanitize=address,undefined, any undefined behaviour ending the test; the ports the host's -asan triplet names (triplets/), protobuf and ONNX among them, under -fsanitize=address, so both sides of each container mark the same capacity; every test's timeout raised to 900 seconds",
       "condition": {
-        "type": "equals",
-        "lhs": "${hostSystemName}",
-        "rhs": "Darwin"
+        "type": "inList",
+        "string": "${hostSystemName}",
+        "list": ["Darwin", "Linux"]
       },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "IRIS_SLIDE_BUILD_TESTS": "ON",
         "IRIS_SLIDE_TEST_TIMEOUT": "900",
-        "VCPKG_TARGET_TRIPLET": "arm64-osx-asan",
+        "IRIS_SLIDE_SANITIZER": "asan",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
         "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer",
         "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer",
         "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
@@ -259,6 +263,9 @@
       "name": "tsan",
       "displayName": "ThreadSanitizer: every test but the real-slide and the full-encode ones, 8 at once",
       "configurePreset": "tsan",
+      "environment": {
+        "TSAN_OPTIONS": "suppressions=${sourceDir}/cmake/sanitizers/thread_suppressions.txt"
+      },
       "output": {
         "outputOnFailure": true
       },

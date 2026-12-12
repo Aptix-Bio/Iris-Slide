@@ -45,8 +45,23 @@ if(iris_slide_host_triplet STREQUAL "")
     message(FATAL_ERROR "no vcpkg triplet for host ${CMAKE_HOST_SYSTEM_NAME} on ${CMAKE_HOST_SYSTEM_PROCESSOR} (triplets/)")
 endif()
 set(VCPKG_HOST_TRIPLET "${iris_slide_host_triplet}" CACHE STRING "vcpkg's triplet for tools run during the build")
+# Presets_1.2 (RTM Testing_02): a sanitizer tree (the `tsan` and `asan` presets) links the host triplet's sanitized
+# variant, <host triplet>-<sanitizer>, which builds the ports Iris-Slide shares code with under the sanitizer.
+set(IRIS_SLIDE_SANITIZER "" CACHE STRING "A sanitizer tree's sanitizer, tsan or asan; empty for none")
+set_property(CACHE IRIS_SLIDE_SANITIZER PROPERTY STRINGS "" tsan asan)
+set(iris_slide_target_triplet "${iris_slide_host_triplet}")
+if(NOT IRIS_SLIDE_SANITIZER STREQUAL "")
+    set(iris_slide_target_triplet "${iris_slide_host_triplet}-${IRIS_SLIDE_SANITIZER}")
+    if(NOT EXISTS "${iris_slide_root}/triplets/${iris_slide_target_triplet}.cmake")
+        file(GLOB iris_slide_sanitized "${iris_slide_root}/triplets/*-tsan.cmake" "${iris_slide_root}/triplets/*-asan.cmake")
+        list(TRANSFORM iris_slide_sanitized REPLACE ".*/([^/]+)\\.cmake$" "\\1")
+        list(JOIN iris_slide_sanitized ", " iris_slide_sanitized)
+        message(FATAL_ERROR "IRIS_SLIDE_SANITIZER=${IRIS_SLIDE_SANITIZER} needs triplets/${iris_slide_target_triplet}.cmake, "
+                            "and triplets/ has ${iris_slide_sanitized}")
+    endif()
+endif()
 # A preset that cross-builds names its target triplet (javascript/CMakePresets.json: wasm32-emscripten).
-set(VCPKG_TARGET_TRIPLET "${iris_slide_host_triplet}" CACHE STRING "vcpkg's triplet for the libraries Iris-Slide links")
+set(VCPKG_TARGET_TRIPLET "${iris_slide_target_triplet}" CACHE STRING "vcpkg's triplet for the libraries Iris-Slide links")
 if(VCPKG_TARGET_TRIPLET STREQUAL "wasm32-emscripten")
     # The pinned Emscripten SDK, for the project and for every port.
     include("${iris_slide_root}/scripts/bootstrap_emsdk.cmake")

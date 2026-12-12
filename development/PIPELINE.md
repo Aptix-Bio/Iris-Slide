@@ -224,7 +224,11 @@ flowchart LR
     without that timeout (`tests/check_test_timeouts.cmake`).
 15. **The sanitizer trees build the ports Iris-Slide shares code with sanitized** (Presets_1.2, 2026-12-12).
     `cmake --workflow --preset tsan` configures `build/tsan`, builds it and runs every test but the
-    real-slide and full-encode ones, on macOS arm64. Its triplet, `triplets/arm64-osx-tsan.cmake`, compiles
+    real-slide and full-encode ones, on macOS and Linux. The preset sets `IRIS_SLIDE_SANITIZER`, and the
+    toolchain links the host triplet's sanitized variant, `<host triplet>-tsan` (`arm64-osx-tsan`,
+    `x64-linux-tsan`, `arm64-linux-tsan`), refusing by name a sanitizer with no triplet. Iris-Slide and,
+    on Linux, every port (`triplets/toolchains/linux-clang.cmake`) are compiled by Clang, so one sanitizer
+    runtime is linked: a port compiled by GCC would bring GCC's, which does not mix with Clang's. Linux needs Clang's sanitizer runtimes beside Clang (Ubuntu 24.04: `clang`, `clang-tools-18`, for `clang-scan-deps`, and `libclang-rt-18-dev`). The triplet compiles
     abseil, protobuf, utf8-range and ONNX with `-fsanitize=thread`, as Iris-Slide's code is compiled,
     because protobuf's headers add a member to every generated message under ThreadSanitizer: a message
     compiled into Iris-Slide's code and the same message compiled into an uninstrumented ONNX library
@@ -233,13 +237,19 @@ flowchart LR
     or the parser is reported; every other port is uninstrumented, for speed. The reference model's
     per-cell arithmetic is left unchecked (`cmake/sanitizers/thread_ignorelist.txt`), since each call works
     on arrays of its own and, checked, it ran four training tests past 1,800 seconds. The tree is
-    RelWithDebInfo, every test's timeout 1,800 seconds, eight tests at once. A tree of its own keeps its
+    RelWithDebInfo, every test's timeout 1,800 seconds, eight tests at once. Its test preset names
+    `cmake/sanitizers/thread_suppressions.txt`, which drops a race report one of whose stacks passes through
+    ONNX Runtime: that library is uninstrumented, so on Linux its own threads' allocations and copies are
+    reported as races (macOS ignores an uninstrumented library's accesses by default), and Iris-Slide calls it
+    only through the synchronous Session::Run. On Linux arm64 the tree leaves Highway's SVE targets out
+    (`HWY_DISABLED_TARGETS`, CMakeLists.txt), since Clang 18's ThreadSanitizer pass stops on their scalable
+    vectors; NEON stays. A tree of its own keeps its
     packages in its own `vcpkg_installed`, since a second tree's configure that shares the folder
     reinstalls it for that tree's triplet.
 
     `cmake --workflow --preset asan` does the same in `build/asan` under AddressSanitizer and
     UndefinedBehaviorSanitizer, any undefined behaviour ending its test (`-fno-sanitize-recover=all`). Its
-    triplet, `triplets/arm64-osx-asan.cmake`, compiles the same six ports with `-fsanitize=address`, because
+    triplet, `<host triplet>-asan`, compiles the same six ports with `-fsanitize=address`, because
     protobuf's containers mark their unused capacity for AddressSanitizer and their inline templates are
     compiled into both the library and Iris-Slide's code: compiled one way only, a container grown by one
     side and read by the other is reported as an overflow that is no fault. Every test's timeout is 900
