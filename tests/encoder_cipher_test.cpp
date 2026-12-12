@@ -295,6 +295,57 @@ TEST_CASE("A tall slide encoded with its cipher reaches DONE while its finest ti
     CHECK(progress.state == IrisSlide::EncoderState::DONE);
 }
 
+TEST_CASE("Every shape of slide, layer step, worker count and inference batch encodes to DONE, none of them stalling", "[Encode_11][Encode_22]")
+{
+    // FreedOnReduce_45.29: the pyramid is made tile by tile, each tile above the base by the worker that completes its
+    // window, and base rows are admitted against the slide's working set; a stall anywhere in that leaves an encode
+    // ACTIVE with every worker idle. Each combination below must reach DONE within its deadline, or the test names
+    // it: slides one tile, one row, one column, narrow and tall, and wider than the workers; layer steps 2 and 4;
+    // 1, 3 and 8 workers; no cipher, and a cipher whose inference takes 1 or 32 tiles a batch (32 holding the
+    // finest tiles of many rows for one batch).
+    constexpr auto DEADLINE = std::chrono::seconds(20);
+    struct Shape {
+        std::uint32_t across, down;
+    };
+    constexpr std::array<Shape, 5> SHAPES {{{1, 1}, {1, 9}, {9, 1}, {3, 24}, {11, 7}}};
+    constexpr std::array<std::uint32_t, 2> LAYER_STEPS {2, 4};
+    constexpr std::array<std::uint32_t, 3> WORKERS {1, 3, 8};
+    constexpr std::array<std::uint32_t, 3> BATCHES {0, 1, 32};   // 0: no cipher
+    for (const Shape shape : SHAPES)
+        for (const std::uint32_t layer_step : LAYER_STEPS)
+            for (const std::uint32_t workers : WORKERS)
+                for (const std::uint32_t batch : BATCHES) {
+                    INFO(shape.across << " x " << shape.down << " tiles, layer step " << layer_step << ", " << workers << " workers, "
+                                      << (batch == 0 ? std::string("no cipher") : "a cipher of batch " + std::to_string(batch)));
+                    ScratchFolder folder;
+                    IrisSlide::EncoderCipher cipher {.model = EncoderModel::MODEL_NONE};
+                    if (batch != 0)
+                        cipher = {.model = EncoderModel::MODEL_CALLER, .samples = 4,
+                                  .trainer = [batch](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
+                                      IrisSlide::TrainedModel model = stub_model();
+                                      model.batch_tiles = batch;
+                                      trained(Iris::Result::success(), std::move(model));
+                                  }};
+                    IrisSlide::Encoder encoder;
+                    const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path,
+                                                       .encoding = IrisSlide::TILE_ENCODING_JPEG, .concurrency = workers, .layer_step = layer_step};
+                    const IrisSlide::LayerSize size {.width = shape.across * TILE, .height = shape.down * TILE};
+                    const Iris::Result created = IrisSlide::create_encoder(desc, cipher, std::make_unique<TissueSource>(size), encoder);
+                    INFO(created.message);
+                    REQUIRE(created.succeeded());
+                    REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
+                    IrisSlide::EncoderProgress progress;
+                    const auto deadline = std::chrono::steady_clock::now() + DEADLINE;
+                    do {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                        REQUIRE(IrisSlide::encoder_progress(encoder, progress).succeeded());
+                    } while (progress.state == IrisSlide::EncoderState::ACTIVE && std::chrono::steady_clock::now() < deadline);
+                    INFO(progress.error);
+                    if (progress.state == IrisSlide::EncoderState::ACTIVE) REQUIRE(IrisSlide::interrupt_encoder(encoder).succeeded());
+                    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+                }
+}
+
 TEST_CASE("A model's run takes each batch as the contract's binary16 tensors, B x 48 x cells x cells, and gives its corrections back, completing once",
           "[Encode_29]")
 {
