@@ -149,14 +149,6 @@ find_package(Threads REQUIRED)
 # The third-party libraries (vcpkg.json), each as its imported target. Highway's floor (1.1:
 # Iris-Headers' SIMD kernels use SumsOf2 / SumsOf4 / RepartitionToWideX2) is vcpkg.json's.
 find_package(hwy CONFIG REQUIRED)
-# Presets_1.2 (RTM Testing_02): under ThreadSanitizer on Linux arm64, Highway's SVE targets are left out of every
-# Iris::SIMD kernel, since Clang 18's ThreadSanitizer pass stops with "Invalid size request on a scalable vector" on
-# their loads and stores (src/IrisSIMDTensor.cpp, Ubuntu 24.04's Clang 18.1.3, 2026-12-12). The NEON targets stay,
-# so the kernels are still compiled, run and checked for races; a machine with SVE runs them as NEON in this tree.
-# Set for every target before any is made, so every translation unit sees one set of Highway targets.
-if(IRIS_SLIDE_SANITIZER STREQUAL "tsan" AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
-    add_compile_definitions("HWY_DISABLED_TARGETS=(HWY_SVE|HWY_SVE2|HWY_SVE_256|HWY_SVE2_128)")
-endif()
 find_package(libjpeg-turbo CONFIG REQUIRED)
 find_package(libavif CONFIG REQUIRED)
 find_package(PNG REQUIRED)
@@ -304,6 +296,14 @@ function(iris_slide_compile_settings target)
     # cl and for clang-cl, which takes the same option (WindowsCompilers_17.9; RTM Build_08).
     if(MSVC)
         target_compile_options(${target} PRIVATE /utf-8)
+    endif()
+    # Presets_1.2 (RTM Testing_02): under ThreadSanitizer on Linux arm64, Highway's SVE targets are left out of every
+    # Iris::SIMD kernel, since Clang 18's ThreadSanitizer pass stops with "Invalid size request on a scalable vector" on
+    # their loads and stores (src/IrisSIMDTensor.cpp, Ubuntu 24.04's Clang 18.1.3, 2026-12-12). The NEON targets stay,
+    # so the kernels are still compiled, run and checked for races. Every target that compiles a kernel takes these
+    # settings, so each of its translation units sees one set of Highway targets.
+    if(IRIS_SLIDE_SANITIZER STREQUAL "tsan" AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+        target_compile_definitions(${target} PRIVATE "HWY_DISABLED_TARGETS=(HWY_SVE|HWY_SVE2|HWY_SVE_256|HWY_SVE2_128)")
     endif()
 endfunction()
 # RTM Encode_29: the settings a target compiling the encoder's sources takes beside those: whether it calls
