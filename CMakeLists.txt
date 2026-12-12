@@ -274,7 +274,7 @@ set (
 )
 if (IRIS_SLIDE_ONNX_RUNTIME)
     list(APPEND IrisSlideEncoderSources ${SLIDE_SOURCE_DIR}/IrisSlideModelValidation.cpp)
-    list(APPEND IrisSlideSources ${SLIDE_SOURCE_DIR}/IrisSlideOnnx.cpp ${SLIDE_SOURCE_DIR}/IrisSlideOnnxGraph.cpp)
+    list(APPEND IrisSlideSources ${SLIDE_SOURCE_DIR}/IrisSlideOnnx.cpp)
 endif()
 set (
     IrisSlideInclude

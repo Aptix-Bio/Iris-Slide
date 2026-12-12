@@ -27,6 +27,10 @@ if (IRIS_BUILD_ENCODER)
                    # RTM Decode_15: Iris-Headers' HTJ2K kernels against OpenJPEG (AgainstOpenJpeg_46.1)
                    ${irisheaders_SOURCE_DIR}/src/IrisSIMDHtj2k.cpp htj2k_openjpeg_test.cpp)
     set(test_dependencies ${IrisSlideEncoderDependencies})
+    # OneUnitAbi_45.33: the one test translation unit that includes ONNX Runtime's headers.
+    if (IRIS_SLIDE_ONNX_RUNTIME)
+        target_sources(IrisSlideTests PRIVATE onnx_test_support.cpp)
+    endif()
 endif()
 iris_slide_compile_settings(IrisSlideTests)
 # The model and codebook without contraction here too, as the encoder compiles them (D40).
@@ -196,6 +200,10 @@ if (IRIS_SLIDE_TEST_SLIDES)
 endif()
 # RTM Testing_01 (TestsCapped_45.30): every test stops within IRIS_SLIDE_TEST_TIMEOUT seconds, the Catch2 cases through
 # catch_discover_tests' PROPERTIES above and the rest here; this test checks it over all of them.
+# RTM Build_09 (OneUnitAbi_45.33): each confined external library is reached only from its allowed translation units.
+add_test(NAME external_libraries_in_their_units
+         COMMAND ${CMAKE_COMMAND} -DSOURCE=${PROJECT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/check_external_units.cmake)
+set_tests_properties(external_libraries_in_their_units PROPERTIES LABELS Build_09)
 add_test(NAME every_test_is_capped
          COMMAND ${CMAKE_COMMAND} -DCTEST=${CMAKE_CTEST_COMMAND} -DBUILD=${PROJECT_BINARY_DIR} -DLIMIT=${IRIS_SLIDE_TEST_TIMEOUT}
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/check_test_timeouts.cmake)

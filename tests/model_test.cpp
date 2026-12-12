@@ -340,7 +340,7 @@ TEST_CASE("The model is written as ONNX: Conv, Relu, Conv, fp16 tiles in and cor
     REQUIRE(loaded.inputs.size() == 1);
     REQUIRE(loaded.outputs.size() == 1);
     for (const encoder_test::LoadedTensor& tensor : {loaded.inputs.front(), loaded.outputs.front()}) {
-        CHECK(tensor.type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16);
+        CHECK(tensor.is_float16);
         CHECK(tensor.sizes == std::vector<std::int64_t> {-1, N::OUTPUTS, -1, -1});
         CHECK(tensor.names == std::vector<std::string> {"N", "", "H", "W"});
     }
@@ -560,8 +560,8 @@ TEST_CASE("The quantized model is written as ONNX inside the contract's binary16
     REQUIRE(loaded.outputs.size() == 1);
     CHECK(loaded.inputs.front().name == "tiles");
     CHECK(loaded.outputs.front().name == "corrections");
-    CHECK(loaded.inputs.front().type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16);
-    CHECK(loaded.outputs.front().type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16);
+    CHECK(loaded.inputs.front().is_float16);
+    CHECK(loaded.outputs.front().is_float16);
     // The int8 weights, each output's int32 bias and float32 scale, and the graph's nodes, names and
     // scalar initializers around them, which take under GRAPH_FRAMING bytes.
     constexpr std::size_t WEIGHT_TAPS = std::size_t{N::CONV_SIDE} * N::CONV_SIDE, OUTPUT_WORDS = 2 * sizeof(std::int32_t), GRAPH_FRAMING = 1536;

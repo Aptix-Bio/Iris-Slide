@@ -4,11 +4,20 @@
  *
  * RTM Api_04, Api_08, Encode_24, Encode_25
  *
+ * Every use of ONNX Runtime in the library is in this one translation unit (OneUnitAbi_45.33, the family's rule of a
+ * minimal external and ABI surface): its C++ API, the sessions, the SSIM graph built through its Model Editor API, and
+ * the one environment they share. The slide's model is written by ONNX's library in IrisSlideModelGraph.cpp, the one
+ * translation unit that touches ONNX's and protobuf's types, since ONNX Runtime's own writer orders a model's
+ * initializers differently run to run (measured 2026-12-11).
+ *
  * The Iris Slide Encoder is licensed under the MIT software license.
  */
 #include "IrisSlideOnnx.hpp"
 
 #include <array>
+#include <cstring>
+#include <initializer_list>
+#include <span>
 #include <filesystem>
 #include <cmath>
 #include <optional>
@@ -22,7 +31,6 @@
 
 #include "IrisSlideCell.hpp"
 #include "IrisSlideFidelity.hpp"
-#include "IrisSlideOnnxGraph.hpp"
 
 namespace IrisSlide {
 namespace {
@@ -34,6 +42,138 @@ constexpr std::int64_t CONTRACT_CHANNELS = Model::OUTPUTS;   ///< a 4 x 4 cell's
 {
     throw std::runtime_error("the slide's model does not run in ONNX Runtime: " + why);
 }
+
+// MARK: - An ONNX graph built and loaded through ONNX Runtime alone (OrtReads_45.25)
+// The log's SSIM graph, made a session straight from ONNX Runtime's Model Editor API and never serialized, and the
+// one environment every session and graph shares.
+namespace OnnxGraph {
+constexpr int OPSET = 21;   ///< the default domain's opset the graphs use
+
+/// One axis of a tensor's type: a fixed size, or a name for a size the graph does not fix (`N`, `H`, `W`).
+struct Axis {
+    std::int64_t     size = 0;
+    std::string_view name {};
+};
+
+/// A node's attribute: one integer, or a list of them.
+struct Attribute {
+    std::string_view          name;
+    std::vector<std::int64_t> values;
+    bool                      list = true;   ///< INTS; false for a single INT, values' one entry
+};
+
+/// The environment every Iris-Slide session and graph shares.
+Ort::Env& environment ();
+
+/// A graph being built: its tensors, nodes and initializers, then serialized or made a session.
+class Builder {
+public:
+    /// A tensor input of @p type and @p axes.
+    void input (std::string_view name, ONNXTensorElementDataType type, std::initializer_list<Axis> axes);
+    /// A tensor output of @p type and @p axes.
+    void output (std::string_view name, ONNXTensorElementDataType type, std::initializer_list<Axis> axes);
+    /// A node of @p op in the default domain, from @p inputs to @p outputs.
+    void node (std::string_view op, std::initializer_list<std::string_view> inputs, std::initializer_list<std::string_view> outputs,
+               std::initializer_list<Attribute> attributes = {});
+    /// An initializer of @p type and shape @p dims holding @p bytes as stored, little-endian.
+    void initializer (std::string_view name, std::span<const std::int64_t> dims, ONNXTensorElementDataType type,
+                      std::span<const std::uint8_t> bytes);
+    /// An initializer of @p values' ONNX type (float, std::int32_t, std::uint8_t, std::int64_t or Ort::Float16_t) and
+    /// shape @p dims.
+    template <class Value>
+    void initializer (std::string_view name, std::span<const std::int64_t> dims, std::span<const Value> values)
+    {
+        initializer(name, dims, Ort::TypeToTensorType<Value>::type,
+                    std::span(reinterpret_cast<const std::uint8_t*>(values.data()), values.size_bytes()));
+    }
+    /// The graph as a session with @p options; throws std::runtime_error naming what ONNX Runtime refused.
+    Ort::Session session (const Ort::SessionOptions& options);
+
+private:
+    Ort::Model model ();
+    Ort::Graph                  _graph;
+    std::vector<Ort::ValueInfo> _inputs, _outputs;
+    std::size_t                 _nodes = 0;
+};
+
+/// A tensor's type info of @p type and @p axes, each named axis symbolic.
+Ort::TypeInfo tensor_type (ONNXTensorElementDataType type, std::initializer_list<Axis> axes)
+{
+    std::vector<std::int64_t> shape;
+    std::vector<std::string> names;
+    for (const Axis& axis : axes) {
+        shape.push_back(axis.name.empty() ? axis.size : -1);
+        names.emplace_back(axis.name);
+    }
+    const Ort::TensorTypeAndShapeInfo info(type, shape, &names);
+    return Ort::TypeInfo::CreateTensorInfo(info.GetConst());
+}
+
+Ort::Env& environment ()
+{
+    static Ort::Env made(ORT_LOGGING_LEVEL_WARNING, "iris-slide");
+    return made;
+}
+
+void Builder::input (std::string_view name, ONNXTensorElementDataType type, std::initializer_list<Axis> axes)
+{
+    _inputs.emplace_back(std::string(name), tensor_type(type, axes).GetConst());
+}
+
+void Builder::output (std::string_view name, ONNXTensorElementDataType type, std::initializer_list<Axis> axes)
+{
+    _outputs.emplace_back(std::string(name), tensor_type(type, axes).GetConst());
+}
+
+void Builder::node (std::string_view op, std::initializer_list<std::string_view> inputs, std::initializer_list<std::string_view> outputs,
+                    std::initializer_list<Attribute> attributes)
+{
+    std::vector<Ort::OpAttr> made;
+    for (const Attribute& attribute : attributes) {
+        const std::string name(attribute.name);
+        if (attribute.list)
+            made.emplace_back(name.c_str(), attribute.values.data(), static_cast<int>(attribute.values.size()), OrtOpAttrType::ORT_OP_ATTR_INTS);
+        else
+            made.emplace_back(name.c_str(), attribute.values.data(), 1, OrtOpAttrType::ORT_OP_ATTR_INT);
+    }
+    // Each node named by its place in the graph, since ONNX Runtime asks for a name.
+    Ort::Node node(std::string(op), "", "node_" + std::to_string(_nodes++), std::vector<std::string>(inputs.begin(), inputs.end()),
+                   std::vector<std::string>(outputs.begin(), outputs.end()), made);
+    _graph.AddNode(node);
+}
+
+void Builder::initializer (std::string_view name, std::span<const std::int64_t> dims, ONNXTensorElementDataType type,
+                           std::span<const std::uint8_t> bytes)
+{
+    Ort::AllocatorWithDefaultOptions allocator;
+    Ort::Value tensor = Ort::Value::CreateTensor(allocator, dims.data(), dims.size(), type);
+    const std::size_t size = tensor.GetTensorSizeInBytes();
+    if (size != bytes.size())
+        throw std::invalid_argument("the initializer \"" + std::string(name) + "\" of " + std::to_string(bytes.size()) + " bytes for a tensor of " +
+                                    std::to_string(size));
+    std::memcpy(tensor.GetTensorMutableRawData(), bytes.data(), size);   // the host is little-endian, as the bytes are
+    _graph.AddInitializer(std::string(name), tensor, false);
+}
+
+Ort::Model Builder::model ()
+{
+    _graph.SetInputs(_inputs);
+    _graph.SetOutputs(_outputs);
+    Ort::Model made({{"", OPSET}});
+    made.AddGraph(_graph);
+    return made;
+}
+
+Ort::Session Builder::session (const Ort::SessionOptions& options)
+{
+    try {
+        Ort::Model made = model();
+        return Ort::Session(environment(), made, options);
+    } catch (const Ort::Exception& e) {
+        throw std::runtime_error(std::string("ONNX Runtime did not load the graph: ") + e.what());
+    }
+}
+} // namespace OnnxGraph
 
 Ort::Env& environment ()
 {
