@@ -35,9 +35,10 @@ option(IRIS_SLIDE_ONNX_RUNTIME "Run a slide's model through ONNX Runtime: read_t
 # A parent build that sets it links that definition into every target that compiles the encoder; the open
 # build leaves it off and calls no hook.
 # RTM Testing_01 (TestsCapped_45.30): the most any test runs, in seconds. A test that hangs fails by this timeout
-# instead of holding a run for ctest's default of 1,500 seconds (decided 2026-12-12 by the maintainer: 3 minutes a
-# test); iris_slide_cap_tests gives every test of a folder this TIMEOUT, and tests/check_test_timeouts.cmake checks it.
-set(IRIS_SLIDE_TEST_TIMEOUT 180)
+# instead of holding a run for ctest's default of 1,500 seconds; iris_slide_cap_tests gives every test of a folder
+# this TIMEOUT, and tests/check_test_timeouts.cmake checks it. 180 by default, since an encode is held to 3 minutes a
+# slide (decided 2026-12-12 by the maintainer); a sanitizer's tree, whose tests run many times slower, sets it higher.
+set(IRIS_SLIDE_TEST_TIMEOUT 180 CACHE STRING "The most any test runs, in seconds (a sanitizer's tree sets it higher)")
 function(iris_slide_cap_tests)
     get_property(tests DIRECTORY PROPERTY TESTS)
     if(tests)
