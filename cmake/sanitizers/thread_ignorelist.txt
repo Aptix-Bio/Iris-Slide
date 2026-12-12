@@ -1,0 +1,11 @@
+# Presets_1.2 (RTM Testing_02): the functions the `tsan` preset compiles without ThreadSanitizer's checks. They are
+# the reference model's per-cell arithmetic (src/IrisSlideModel.cpp): each call works on arrays of its own and reads
+# weights and tensors that no thread writes while it runs. Instrumented, their loads and stores made four training
+# tests run past 1,800 seconds. The worker claims, the thread pool and the Adam step that order the training stay
+# instrumented. A race on memory these functions touch is the one ThreadSanitizer cannot report here.
+[thread]
+fun:_ZN9IrisSlide5Model12_GLOBAL__N_17forward*
+fun:_ZN9IrisSlide5Model12_GLOBAL__N_111features_of*
+fun:_ZN9IrisSlide5Model12_GLOBAL__N_111cell_values*
+fun:_ZN9IrisSlide5Model12_GLOBAL__N_114chunk_gradient*
+fun:_ZZN9IrisSlide5Model12_GLOBAL__N_111features_of*

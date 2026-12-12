@@ -218,10 +218,32 @@ flowchart LR
     encode is held to 3 minutes a slide). Every test, C++ and Python, has the TIMEOUT
     `IRIS_SLIDE_TEST_TIMEOUT`, a cache setting of 180 seconds that a sanitizer's tree raises, since its
     tests run many times slower (`iris_slide_cap_tests` and the Catch2 discovery's PROPERTIES), and every
-    test preset a 180-second execution timeout, so a test that hangs fails by its timeout instead of
-    holding a run for ctest's default of 1,500 seconds;
+    test preset a 180-second execution timeout, the `tsan` preset's 1,800 seconds and the `asan` preset's 900 (rule 15), so a test that
+    hangs fails by its timeout instead of holding a run for ctest's default of 1,500 seconds;
     `every_test_is_capped` lists the tests with `ctest --show-only=json-v1` and fails naming any
     without that timeout (`tests/check_test_timeouts.cmake`).
+15. **The sanitizer trees build the ports Iris-Slide shares code with sanitized** (Presets_1.2, 2026-12-12).
+    `cmake --workflow --preset tsan` configures `build/tsan`, builds it and runs every test but the
+    real-slide and full-encode ones, on macOS arm64. Its triplet, `triplets/arm64-osx-tsan.cmake`, compiles
+    abseil, protobuf, utf8-range and ONNX with `-fsanitize=thread`, as Iris-Slide's code is compiled,
+    because protobuf's headers add a member to every generated message under ThreadSanitizer: a message
+    compiled into Iris-Slide's code and the same message compiled into an uninstrumented ONNX library
+    differ in size, and the writer of a slide's model then writes past an allocation and crashes. It
+    compiles Iris-Headers and the Iris File Extension the same way, so a race in the queue, the thread pool
+    or the parser is reported; every other port is uninstrumented, for speed. The reference model's
+    per-cell arithmetic is left unchecked (`cmake/sanitizers/thread_ignorelist.txt`), since each call works
+    on arrays of its own and, checked, it ran four training tests past 1,800 seconds. The tree is
+    RelWithDebInfo, every test's timeout 1,800 seconds, eight tests at once. A tree of its own keeps its
+    packages in its own `vcpkg_installed`, since a second tree's configure that shares the folder
+    reinstalls it for that tree's triplet.
+
+    `cmake --workflow --preset asan` does the same in `build/asan` under AddressSanitizer and
+    UndefinedBehaviorSanitizer, any undefined behaviour ending its test (`-fno-sanitize-recover=all`). Its
+    triplet, `triplets/arm64-osx-asan.cmake`, compiles the same six ports with `-fsanitize=address`, because
+    protobuf's containers mark their unused capacity for AddressSanitizer and their inline templates are
+    compiled into both the library and Iris-Slide's code: compiled one way only, a container grown by one
+    side and read by the other is reported as an overflow that is no fault. Every test's timeout is 900
+    seconds. No CI cell runs either tree yet.
 
 ## Pins
 

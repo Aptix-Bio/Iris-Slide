@@ -99,4 +99,6 @@ file, and each of its findings names the rule it applies.
 python3 -m unittest discover -s tools/tests       # the tools, the workflow lint, the review configuration
 cmake -P cmake/check_review_configuration.cmake   # the review workflow's safety properties
 cmake --workflow --preset release                 # configure and build (development/PIPELINE.md, "Building locally")
+cmake --workflow --preset tsan                    # the tests under ThreadSanitizer, macOS arm64 (development/PIPELINE.md, rule 15)
+cmake --workflow --preset asan                    # the tests under AddressSanitizer and UndefinedBehaviorSanitizer, macOS arm64 (rule 15)
 ```

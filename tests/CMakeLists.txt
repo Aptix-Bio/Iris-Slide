@@ -200,10 +200,10 @@ if (IRIS_SLIDE_TEST_SLIDES)
 endif()
 # RTM Testing_01 (TestsCapped_45.30): every test stops within IRIS_SLIDE_TEST_TIMEOUT seconds, the Catch2 cases through
 # catch_discover_tests' PROPERTIES above and the rest here; this test checks it over all of them.
-# RTM Build_09 (OneUnitAbi_45.33): each confined external library is reached only from its allowed translation units.
+# RTM Build_10 (OneUnitAbi_45.33): each confined external library is reached only from its allowed translation units.
 add_test(NAME external_libraries_in_their_units
          COMMAND ${CMAKE_COMMAND} -DSOURCE=${PROJECT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/check_external_units.cmake)
-set_tests_properties(external_libraries_in_their_units PROPERTIES LABELS Build_09)
+set_tests_properties(external_libraries_in_their_units PROPERTIES LABELS Build_10)
 add_test(NAME every_test_is_capped
          COMMAND ${CMAKE_COMMAND} -DCTEST=${CMAKE_CTEST_COMMAND} -DBUILD=${PROJECT_BINARY_DIR} -DLIMIT=${IRIS_SLIDE_TEST_TIMEOUT}
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/check_test_timeouts.cmake)

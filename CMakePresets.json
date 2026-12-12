@@ -54,6 +54,50 @@
         "CMAKE_INSTALL_PREFIX": "${sourceDir}/build/ci-python-venv",
         "CMAKE_INSTALL_LIBDIR": "lib"
       }
+    },
+    {
+      "name": "tsan",
+      "inherits": "vcpkg",
+      "displayName": "ThreadSanitizer: the library, the encoder and the tests, RelWithDebInfo, on macOS arm64 (Presets_1.2)",
+      "description": "Iris-Slide's code and the ports triplets/arm64-osx-tsan.cmake names, protobuf and ONNX among them, compiled with -fsanitize=thread, so both sides of each message agree on its layout; the per-cell arithmetic in cmake/sanitizers/thread_ignorelist.txt left unchecked; every test's timeout raised to 1,800 seconds",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "IRIS_SLIDE_BUILD_TESTS": "ON",
+        "IRIS_SLIDE_TEST_TIMEOUT": "1800",
+        "VCPKG_TARGET_TRIPLET": "arm64-osx-tsan",
+        "CMAKE_C_FLAGS": "-fsanitize=thread",
+        "CMAKE_CXX_FLAGS": "-fsanitize=thread -fsanitize-ignorelist=${sourceDir}/cmake/sanitizers/thread_ignorelist.txt",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=thread",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=thread",
+        "CMAKE_MODULE_LINKER_FLAGS": "-fsanitize=thread"
+      }
+    },
+    {
+      "name": "asan",
+      "inherits": "vcpkg",
+      "displayName": "AddressSanitizer and UndefinedBehaviorSanitizer: the library, the encoder and the tests, RelWithDebInfo, on macOS arm64 (Presets_1.2)",
+      "description": "Iris-Slide's code under -fsanitize=address,undefined, any undefined behaviour ending the test; the ports triplets/arm64-osx-asan.cmake names, protobuf and ONNX among them, under -fsanitize=address, so both sides of each container mark the same capacity; every test's timeout raised to 900 seconds",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "IRIS_SLIDE_BUILD_TESTS": "ON",
+        "IRIS_SLIDE_TEST_TIMEOUT": "900",
+        "VCPKG_TARGET_TRIPLET": "arm64-osx-asan",
+        "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_MODULE_LINKER_FLAGS": "-fsanitize=address,undefined"
+      }
     }
   ],
   "buildPresets": [
@@ -76,6 +120,14 @@
       "configurePreset": "ci-python",
       "jobs": 4,
       "description": "Four jobs: the 4-vCPU Blacksmith runners, a job count that fits the runner's memory"
+    },
+    {
+      "name": "tsan",
+      "configurePreset": "tsan"
+    },
+    {
+      "name": "asan",
+      "configurePreset": "asan"
     }
   ],
   "workflowPresets": [
@@ -89,6 +141,40 @@
         {
           "type": "build",
           "name": "release"
+        }
+      ]
+    },
+    {
+      "name": "tsan",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "tsan"
+        },
+        {
+          "type": "build",
+          "name": "tsan"
+        },
+        {
+          "type": "test",
+          "name": "tsan"
+        }
+      ]
+    },
+    {
+      "name": "asan",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "asan"
+        },
+        {
+          "type": "build",
+          "name": "asan"
+        },
+        {
+          "type": "test",
+          "name": "asan"
         }
       ]
     }
@@ -167,6 +253,40 @@
       },
       "execution": {
         "timeout": 180
+      }
+    },
+    {
+      "name": "tsan",
+      "displayName": "ThreadSanitizer: every test but the real-slide and the full-encode ones, 8 at once",
+      "configurePreset": "tsan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "jobs": 8,
+        "timeout": 1800
+      },
+      "filter": {
+        "exclude": {
+          "label": "^(local|full)$"
+        }
+      }
+    },
+    {
+      "name": "asan",
+      "displayName": "AddressSanitizer and UndefinedBehaviorSanitizer: every test but the real-slide and the full-encode ones, 8 at once",
+      "configurePreset": "asan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "jobs": 8,
+        "timeout": 900
+      },
+      "filter": {
+        "exclude": {
+          "label": "^(local|full)$"
+        }
       }
     }
   ]
