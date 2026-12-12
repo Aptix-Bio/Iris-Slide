@@ -30,7 +30,10 @@
 # Builder now writes after the header of every slide (Aptix-Bio/Iris-File-Extension#23): each .iris
 # file and each cipher golden is 106 bytes longer and decodes to the same pixels, the cipher goldens
 # score as before, and a second encode gives the same bytes; the sources are unchanged.
-set(DECODE_GOLDENS_URL "https://examples.iris.aptix.bio/decode-goldens")
+# Made again 2026-12-12 (Av1AllIntra_47.3) for the one-plane AV1 tiles' all-intra encode: the three one-plane AV1
+# goldens change (tests/decode_goldens_log.md), the rest are the same bytes. The set is hosted whole under a dated
+# prefix, decode-goldens/2026-12-12/, with its decoded.json, so the earlier set stays where earlier commits fetch it.
+set(DECODE_GOLDENS_URL "https://examples.iris.aptix.bio/decode-goldens/2026-12-12")
 
 # <path under the prefix>|<bytes>|<SHA-256>
 set(DECODE_GOLDENS
