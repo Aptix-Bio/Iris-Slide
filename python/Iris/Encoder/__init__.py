@@ -29,8 +29,8 @@ def encode_slide_file(source: str, outdir: str = "", quality: int | None = None,
                       validate: bool | None = None, precision: str | None = None, ssim: bool | None = None) -> str:
     """Encode source as an Iris slide in outdir (default: the source's folder); returns the file written.
 
-    encoding is the tile encoding, 'jpeg' (the encoder's default) or 'av1'; an AV1 slide's tiles are 4:2:0 alone, the
-    subsampling it takes when none is named. effort is how hard the encoder works on each AV1 tile,
+    encoding is the tile encoding, 'av1' (the encoder's default, at quality 80) or 'jpeg'; an AV1 slide's tiles are
+    4:2:0 alone, the subsampling it takes when none is named. effort is how hard the encoder works on each AV1 tile,
     0 (fastest, the default) to 6 (the slowest, usually the smallest at the same quality).
 
     model is the slide's model, trained on the slide's own tiles and written with a codebook of

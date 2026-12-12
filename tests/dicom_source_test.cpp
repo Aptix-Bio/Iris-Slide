@@ -185,7 +185,7 @@ TEST_CASE("A synthetic JPEG whole-slide instance encodes through the public API"
 {
     const auto path = dicom_builder::write_instance(dicom_builder::whole_slide(slide()), "source_encode");
     IrisSlide::Encoder encoder;
-    const IrisSlide::EncoderDesc desc {.source = path, .destination = path.parent_path()};
+    const IrisSlide::EncoderDesc desc {.source = path, .destination = path.parent_path(), .encoding = IrisSlide::TILE_ENCODING_JPEG};
     const auto created = IrisSlide::create_encoder(desc, NO_CIPHER, encoder);
     INFO(created.message);
     REQUIRE(created.succeeded());

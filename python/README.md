@@ -273,7 +273,7 @@ Efficient patterns for large-scale analysis:
 
 ## Encoding API
 
-The Python module encodes a DICOM whole-slide image (its highest-resolution instance; JPEG, JPEG 2000 or HTJ2K frames) as an Iris slide, `<source stem>.jpeg.iris`, or `<source stem>.av1.iris` with `encoding='av1'`. Every lower layer is derived by a 2x bicubic reduction, down to the first that fits one tile. Every failure raises `RuntimeError` naming what failed.
+The Python module encodes a DICOM whole-slide image (its highest-resolution instance; JPEG, JPEG 2000 or HTJ2K frames) as an Iris slide, `<source stem>.av1.iris`, AV1 tiles at quality 80 with the slide's cipher by default, or `<source stem>.jpeg.iris` with `encoding='jpeg'`. Every lower layer is derived by a 2x bicubic reduction, down to the first that fits one tile. Every failure raises `RuntimeError` naming what failed.
 
 ### Encoding
 
@@ -283,8 +283,9 @@ from Iris import Encoder
 written = Encoder.encode_slide_file(
     source='input.dcm',
     outdir='./encoded/',
-    quality=90,           # JPEG quality, 1-100
-    subsampling='422',    # '444', '422' or '420'
+    encoding='jpeg',      # 'av1', the default, or 'jpeg'
+    quality=90,           # 1-100; the default is 80
+    subsampling='422',    # '444', '422' or '420'; AV1 tiles are '420' alone
     layer_step=4,         # a written layer every 4x
     memory_budget=0,      # bytes held at once at most; 0 is half of physical memory, less under memory pressure
     concurrency=8,

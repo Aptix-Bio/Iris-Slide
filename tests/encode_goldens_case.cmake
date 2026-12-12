@@ -61,8 +61,9 @@ foreach(entry IN LISTS encodes)
     file(REMOVE "${OUT}/${golden}")
     file(MAKE_DIRECTORY "${folder}")
     # The goldens carry no cipher (EncoderTakesNetwork_32.5): their bytes are the tiles' alone, as
-    # pinned.
-    execute_process(COMMAND "${EXE}" -s "${GOLDENS}/${source}" -o "${folder}" -e ${encoding} --layer-step ${step} --model none
+    # pinned. Their quality is named, 90, so the command's own default (80 since CommandDefaults_45.34) leaves them
+    # as pinned.
+    execute_process(COMMAND "${EXE}" -s "${GOLDENS}/${source}" -o "${folder}" -e ${encoding} -q 90 --layer-step ${step} --model none
                     RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err)
     if(NOT code EQUAL 0 OR NOT EXISTS "${OUT}/${golden}")
         message(FATAL_ERROR "IrisSlideEncoder did not write ${golden} (exit ${code}):\n${out}${err}")

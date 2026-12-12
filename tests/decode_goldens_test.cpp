@@ -580,6 +580,7 @@ RoundTrip round_trip(IrisSlide::Encoding encoding, IrisSlide::ModelPrecision pre
     desc.source = (goldens_folder() / "src/grid_8x8/grid_8x8.dcm").string();
     desc.destination = folder.string();
     desc.encoding = encoding;
+    desc.quality = IrisSlide::QUALITY_DEFAULT;   // 90, the quality the pins were measured at, named since the encoder's own is 80
     if (encoding == IrisSlide::TILE_ENCODING_AV1) desc.subsampling = IrisSlide::SUBSAMPLE_420;   // AV1 tiles are 4:2:0 alone
     IrisSlide::EncoderCipher cipher;
     cipher.precision = precision;
@@ -698,6 +699,7 @@ TEST_CASE("Each focal plane of a Z-stack, read corrected by its model, scores ab
     desc.source = (goldens_folder() / SOURCE_Z5).string();
     desc.destination = folder.path.string();
     desc.encoding = IrisSlide::TILE_ENCODING_AV1;
+    desc.quality = IrisSlide::QUALITY_DEFAULT;   // 90, the quality the planes were measured at
     desc.subsampling = IrisSlide::SUBSAMPLE_420;
     IrisSlide::Encoder encoder;
     REQUIRE(IrisSlide::create_encoder(desc, IrisSlide::EncoderCipher {}, encoder).succeeded());

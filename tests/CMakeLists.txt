@@ -69,7 +69,7 @@ if (IRIS_BUILD_ENCODER)
         "av1_chroma_refused|-s,absent.dcm,-e,av1,--subsampling,444|1|AV1 tiles are 4:2:0"
         "av1_default_chroma|-s,absent.dcm,-e,av1|1|absent.dcm is not a file"
         "effort_out_of_range|-s,absent.dcm,-e,av1,--effort,7|1|effort 7 is outside 0-6"
-        "jpeg_effort_refused|-s,absent.dcm,--effort,3|1|effort 3 is refused for TILE_ENCODING_JPEG"
+        "jpeg_effort_refused|-s,absent.dcm,-e,jpeg,--effort,3|1|effort 3 is refused for TILE_ENCODING_JPEG"
         "argument_unknown|-s,absent.dcm,--colour,red|2|unknown argument \"--colour\""
         "source_missing|-q,90|2|a source slide is needed"
         "source_absent|-s,absent.dcm|1|absent.dcm is not a file"
@@ -177,6 +177,16 @@ if (IRIS_BUILD_ENCODER)
         set_tests_properties(${name} PROPERTIES FIXTURES_REQUIRED decode_goldens LABELS Encode_12)
     endforeach()
     set_tests_properties(encode_goldens_full PROPERTIES LABELS "Encode_12;full")
+    # RTM Encode_30 (CommandDefaults_45.34): a source alone encodes AV1 at quality 80 with the slide's cipher.
+    add_test(NAME cli_defaults_av1_quality_80_cipher
+             COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:IrisSlideEncoder> -DGOLDENS=${IRIS_SLIDE_GOLDENS}
+                     -DOUT=${CMAKE_CURRENT_BINARY_DIR}/cli_defaults -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_defaults.cmake)
+    set_tests_properties(cli_defaults_av1_quality_80_cipher PROPERTIES FIXTURES_REQUIRED decode_goldens LABELS Encode_30)
+    # RTM Encode_31 (EncodeProgressPrint_45.35): the command prints what it encodes, its progress and its time.
+    add_test(NAME cli_progress_and_time
+             COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:IrisSlideEncoder> -DGOLDENS=${IRIS_SLIDE_GOLDENS}
+                     -DOUT=${CMAKE_CURRENT_BINARY_DIR}/cli_progress -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_progress.cmake)
+    set_tests_properties(cli_progress_and_time PROPERTIES FIXTURES_REQUIRED decode_goldens LABELS Encode_31)
     # RTM Api_09
     # CipherAppendPublic_32.14: Iris-Slide's public headers as a consumer sees them. This executable
     # takes IrisSlideStatic's include directories alone (include/, Iris-Headers' and IFE's), with none

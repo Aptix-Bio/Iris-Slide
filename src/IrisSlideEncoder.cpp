@@ -918,7 +918,7 @@ void Encoder_t::prepare_sample (std::size_t sample) noexcept
         const Candidate& tile = _candidates[_chosen_candidates[sample]];
         std::vector<std::uint8_t> pixels(_tile_bytes);
         _source->read_tile(tile.column, tile.row, pixels);
-        const Buffer stream = compress_tile(_context, _desc.encoding, pixels, _planes, _desc.quality, _desc.subsampling, _desc.effort);
+        const Buffer stream = compress_tile(_context, _desc.encoding, pixels, _planes, _desc.quality, *_desc.subsampling, _desc.effort);
         if (!stream)
             throw std::runtime_error("the sample at tile (" + std::to_string(tile.column) + ", " + std::to_string(tile.row) +
                                      ") of the finest layer did not compress as " + tile_encoding_name(_desc.encoding));
@@ -1501,7 +1501,7 @@ bool Encoder_t::make_tile (const TilePlace& tile, std::vector<TilePlace>& ready)
         // 4. A written layer's tile is encoded, its stream's room settled to the stream's size; a base tile is scored.
         if (_layers[depth].is_written) {
             Buffer& stream = row.streams[column];
-            stream = compress_tile(_context, _desc.encoding, pixels, _planes, _desc.quality, _desc.subsampling, _desc.effort);
+            stream = compress_tile(_context, _desc.encoding, pixels, _planes, _desc.quality, *_desc.subsampling, _desc.effort);
             if (!stream) throw std::runtime_error("tile (" + std::to_string(column) + ", " + std::to_string(row_index) +
                                                   ") of layer " + std::to_string(depth) + " did not compress");
             charge(std::int64_t(stream->size()) - std::int64_t(_tile_bytes));
@@ -1843,18 +1843,21 @@ void check_desc (const EncoderDesc& desc)
                                  ", whose encode sets nothing an effort changes today; only AV1 tiles take an effort above " + std::to_string(int(EFFORT_MIN)));
     // RTM Encode_13: AV1 tiles are 4:2:0 alone (D22), so another chroma is refused before it could
     // be written as something else.
-    if (desc.encoding == TILE_ENCODING_AV1 && desc.subsampling != SUBSAMPLE_420)
+    if (!desc.subsampling) throw std::runtime_error("the descriptor reached its checks with no subsampling (with_encoder_defaults fills it)");
+    if (desc.encoding == TILE_ENCODING_AV1 && *desc.subsampling != SUBSAMPLE_420)
         throw std::runtime_error("AV1 tiles are 4:2:0 (subsampling 420); subsampling " +
-                                 std::string(subsampling_name(desc.subsampling)) + " is refused");
+                                 std::string(subsampling_name(*desc.subsampling)) + " is refused");
     if (desc.concurrency == 0) throw std::runtime_error("concurrency 0 is refused: an encode needs at least 1 worker thread");
     if (!std::filesystem::is_directory(desc.destination))
         throw std::runtime_error("the destination " + desc.destination.string() + " is not a folder");
 }
 
 /// The encoder for @p source, after the descriptor's checks and the source's; throws naming the value refused.
-Encoder make_encoder (const EncoderDesc& desc, const EncoderCipher& cipher, std::unique_ptr<Source> source, PressureProbe probe)
+Encoder make_encoder (const EncoderDesc& given, const EncoderCipher& cipher, std::unique_ptr<Source> source, PressureProbe probe)
 {
-    // 1. The descriptor, the cipher and the source refused by name before anything is made.
+    // 1. The encoder's own value in each field the caller left unset (RTM Encode_30), then the descriptor, the cipher
+    //    and the source refused by name before anything is made.
+    const EncoderDesc desc = with_encoder_defaults(given);
     if (!source) throw std::runtime_error("create_encoder was given no source");
     check_desc(desc);
     check_cipher(cipher);   // RTM Encode_22
@@ -1911,7 +1914,7 @@ Result create_encoder (const EncoderDesc& desc, Encoder& encoder) noexcept
 Result create_encoder (const EncoderDesc& desc, const EncoderCipher& cipher, Encoder& encoder) noexcept
 {
     return at_boundary("create_encoder", [&desc, &cipher, &encoder] {
-        check_desc(desc);       // refused before the source is opened
+        check_desc(with_encoder_defaults(desc));       // refused before the source is opened
         check_cipher(cipher);
         encoder = make_encoder(desc, cipher, open_source(desc.source), memory_pressure);
     });

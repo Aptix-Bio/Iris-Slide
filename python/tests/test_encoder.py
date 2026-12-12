@@ -15,8 +15,9 @@ from Iris.Encoder import (EncoderState, create_encoder, encode_slide_file, encod
 
 class EncoderBindingTest(unittest.TestCase):
     def test_output_name_is_the_source_stem_and_encoding(self) -> None:
-        self.assertEqual(encoder_output_name("slides/synthetic.dcm"), "synthetic.jpeg.iris")
-        self.assertEqual(encoder_output_name("slides/synthetic.dcm", "av1"), "synthetic.av1.iris")
+        # RTM Encode_30: AV1 is the encoder's own encoding (CommandDefaults_45.34).
+        self.assertEqual(encoder_output_name("slides/synthetic.dcm"), "synthetic.av1.iris")
+        self.assertEqual(encoder_output_name("slides/synthetic.dcm", "jpeg"), "synthetic.jpeg.iris")
 
     # RTM Encode_13
     def test_unknown_encoding_is_a_value_error_naming_it(self) -> None:
@@ -30,7 +31,7 @@ class EncoderBindingTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "effort 7"):
                 create_encoder(str(Path(folder) / "absent.dcm"), folder, encoding="av1", effort=7)
             with self.assertRaisesRegex(RuntimeError, "effort 2 is refused for TILE_ENCODING_JPEG"):
-                create_encoder(str(Path(folder) / "absent.dcm"), folder, effort=2)
+                create_encoder(str(Path(folder) / "absent.dcm"), folder, encoding="jpeg", effort=2)
 
     # RTM Encode_13
     def test_av1_without_a_named_subsampling_takes_420(self) -> None:

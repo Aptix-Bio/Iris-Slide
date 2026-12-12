@@ -137,6 +137,23 @@ inline Subsampling default_subsampling (Encoding encoding) noexcept
     return encoding == TILE_ENCODING_AV1 ? SUBSAMPLE_420 : SUBSAMPLE_DEFAULT;
 }
 
+// RTM Encode_30 (CommandDefaults_45.34)
+/// The encoder's tuning, which Iris-Headers' EncoderDesc leaves unset (decided 2026-12-12 by the maintainer: the
+/// tuning is Iris-Slide's): AV1 tiles at quality 80, for every caller of create_encoder, the command line and Python.
+constexpr Encoding ENCODER_ENCODING_DEFAULT = TILE_ENCODING_AV1;
+constexpr Quality  ENCODER_QUALITY_DEFAULT  = 80;
+
+/// @p desc with the encoder's own value in each field it leaves unset: ENCODER_ENCODING_DEFAULT for
+/// TILE_ENCODING_UNDEFINED, ENCODER_QUALITY_DEFAULT for QUALITY_ENCODER_DEFAULT, and default_subsampling of the
+/// encoding for an empty subsampling. A field the caller named is kept, to be checked as given.
+inline EncoderDesc with_encoder_defaults (EncoderDesc desc)
+{
+    if (desc.encoding == TILE_ENCODING_UNDEFINED) desc.encoding = ENCODER_ENCODING_DEFAULT;
+    if (desc.quality == QUALITY_ENCODER_DEFAULT) desc.quality = ENCODER_QUALITY_DEFAULT;
+    if (!desc.subsampling) desc.subsampling = default_subsampling(desc.encoding);
+    return desc;
+}
+
 /// @p value as T, refused naming @p what when T cannot hold it, so a large number is never
 /// wrapped into one the encoder accepts (65626 as a 16-bit quality is 90). It throws
 /// std::invalid_argument, which Python's binding raises as ValueError; pybind11 would raise

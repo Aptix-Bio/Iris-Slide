@@ -135,6 +135,32 @@ TEST_CASE("The output is named for its source and tile encoding", "[Encode_09][D
                    ContainsSubstring(encoder_test::unread_encoding_name(unread)));
 }
 
+// RTM Encode_30 (CommandDefaults_45.34): the tuning Iris-Headers' EncoderDesc leaves unset is the encoder's.
+TEST_CASE("A descriptor naming no encoding, quality or subsampling encodes AV1 tiles at quality 80, 4:2:0", "[Encode_30]")
+{
+    const ScratchFolder folder;
+    IrisSlide::Encoder encoder;
+    const IrisSlide::EncoderDesc desc {.source = folder.path / "pattern.dcm", .destination = folder.path};
+    const auto created = IrisSlide::create_encoder(desc, NO_CIPHER, std::make_unique<PatternSource>(IrisSlide::LayerSize{.width = 600, .height = 600}), encoder);
+    INFO(created.message);   // a 4:2:2 default would be refused here: AV1 tiles are 4:2:0 alone
+    REQUIRE(created.succeeded());
+    REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
+    const IrisSlide::EncoderProgress done = wait_for(encoder);
+    INFO(done.error);
+    REQUIRE(done.state == IrisSlide::EncoderState::DONE);
+    CHECK(done.file.filename() == "pattern.av1.iris");
+    const auto slide = IrisSlide::open_slide({.filePath = done.file.string()});
+    REQUIRE(slide);
+    IrisSlide::SlideInfo info;
+    REQUIRE(IrisSlide::get_slide_info(slide, info).succeeded());
+    CHECK(info.encoding == IrisSlide::TILE_ENCODING_AV1);
+    std::filesystem::path log_path = done.file;
+    log_path.replace_extension(".log");
+    std::ifstream log(log_path);
+    const std::string text {std::istreambuf_iterator<char>(log), std::istreambuf_iterator<char>()};
+    CHECK_THAT(text, ContainsSubstring("quality = 80\n"));
+}
+
 TEST_CASE("Each subsampling name reads as its enumerator and back", "[Encode_09]")
 {
     CHECK(IrisSlide::subsampling_of("444") == IrisSlide::SUBSAMPLE_444);
@@ -156,8 +182,8 @@ TEST_CASE("create_encoder refuses what it cannot encode, naming the value", "[En
                    ContainsSubstring(encoder_test::unread_encoding_name(unread)));
     }
     desc.encoding = IrisSlide::TILE_ENCODING_JPEG;
-    desc.quality = 0;
-    CHECK_THAT(IrisSlide::create_encoder(desc, source(), encoder).message, ContainsSubstring("quality 0"));
+    desc.quality = IrisSlide::QUALITY_MAX + 1;   // QUALITY_ENCODER_DEFAULT, 0, asks for the encoder's own (RTM Encode_30)
+    CHECK_THAT(IrisSlide::create_encoder(desc, source(), encoder).message, ContainsSubstring("quality 101"));
     desc.quality = IrisSlide::QUALITY_DEFAULT;
     desc.destination = folder.path / "missing";
     CHECK_THAT(IrisSlide::create_encoder(desc, source(), encoder).message, ContainsSubstring("missing"));

@@ -31,8 +31,9 @@ void raise_if_failed (const Iris::Result& result)
 {
     if (result.failed()) throw std::runtime_error(result.message);
 }
-/// The encoder's own defaults, so Python's keyword defaults are the core's and are written once.
-const IrisSlide::EncoderDesc DEFAULTS;
+/// The encoder's own defaults, so Python's keyword defaults are the core's and are written once: the descriptor with
+/// the encoder's tuning filled in (RTM Encode_30), AV1 tiles at quality 80.
+const IrisSlide::EncoderDesc DEFAULTS = IrisSlide::with_encoder_defaults({});
 const IrisSlide::EncoderCipher CIPHER_DEFAULTS;
 
 EncoderHandle create (const std::string& source, const std::string& destination, std::uint64_t quality,
@@ -49,9 +50,9 @@ EncoderHandle create (const std::string& source, const std::string& destination,
                                  .destination   = destination,
                                  .encoding      = tiles,
                                  .quality       = IrisSlide::narrowed<IrisSlide::Quality>(quality, "quality"),
-                                 // The encoding's default unless named: 4:2:0 alone for AV1 (D22).
-                                 .subsampling   = subsampling ? IrisSlide::subsampling_of(*subsampling)
-                                                              : IrisSlide::default_subsampling(tiles),
+                                 // Empty unless named: the encoder takes the encoding's own, 4:2:0 alone for AV1 (D22).
+                                 .subsampling   = subsampling ? std::optional(IrisSlide::subsampling_of(*subsampling))
+                                                              : std::nullopt,
                                  .memory_budget = memory_budget,
                                  .concurrency   = IrisSlide::narrowed<std::uint32_t>(concurrency, "concurrency"),
                                  .layer_step    = IrisSlide::narrowed<std::uint32_t>(layer_step, "layer step"),

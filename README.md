@@ -94,7 +94,7 @@ Each stored quality of the test slide by its size in MB (smaller to the left) an
 **Bring your own model.** The format carries any ONNX model that meets its contract, so any architecture, trained with any library, can replace the reference model. Give the encoder a trainer: it is handed the samples and a completion, which it calls once, `Result` first, from any thread, as an Asio asynchronous operation calls its completion handler ([the API and its rules](docs/slide_model.md#bring-your-own-model)). With `--validate on` the encoder runs the model through ONNX Runtime before embedding it ([validation](docs/slide_model.md#validation-in-onnx-runtime)). A model trained elsewhere joins a slide already written through `append_cipher` ([adding a cipher](docs/slide_model.md#adding-a-cipher-to-a-slide-already-written)).
 
 ```shell
-./IrisSlideEncoder -s slide.dcm -o ./output/ -e av1 -q 80                    # the reference model and codebook
+./IrisSlideEncoder -s slide.dcm -o ./output/                              # AV1 at quality 80, the reference model and codebook
 ./IrisSlideEncoder -s slide.dcm -o ./output/ --model none                  # no cipher
 ```
 
@@ -203,19 +203,20 @@ const irisSlide = await createModule();
 
 **Command Line:**
 ```shell
-# A DICOM slide's highest-resolution instance to ./output/<name>.jpeg.iris, or <name>.av1.iris with -e av1
+# A DICOM slide's highest-resolution instance to ./output/<name>.av1.iris: AV1 tiles at quality 80, with the
+# slide's cipher (the reference model and codebook)
 ./IrisSlideEncoder -s slide.dcm -o ./output/
 
-# Quality 95, full chroma, a layer every 4x, 8 threads, at most 4 GiB held
-./IrisSlideEncoder -s slide.dcm -o ./output/ -q 95 --subsampling 444 --layer-step 4 -c 8 --memory-budget 4
+# JPEG tiles at quality 95, full chroma, a layer every 4x, 8 threads, at most 4 GiB held
+./IrisSlideEncoder -s slide.dcm -o ./output/ -e jpeg -q 95 --subsampling 444 --layer-step 4 -c 8 --memory-budget 4
 ```
 
 **Available Arguments:**
 - `-s, --source`: the slide, a DICOM whole-slide instance (JPEG, JPEG 2000 or HTJ2K frames)
 - `-o, --outdir`: the folder `<source stem>.<encoding>.iris` is written to (default: the source's)
-- `-e, --encoding`: the tile encoding, `jpeg` or `av1` (default `jpeg`)
+- `-e, --encoding`: the tile encoding, `jpeg` or `av1` (default `av1`)
 - `--effort`: how hard the encoder works on each tile, `0` (fastest, the default) to `6` (the slowest, and usually the smallest at the same quality); `av1` only, through libaom's speed setting
-- `-q, --quality`: JPEG quality, 1-100 (default 90)
+- `-q, --quality`: tile quality, 1-100 (default 80)
 - `--subsampling`: chroma subsampling, `444`, `422` or `420` (default `422` for `jpeg`; `av1` tiles are `420` alone, the default they take)
 - `--layer-step`: the scale between written layers, a power of two from 2 (default 2)
 - `--memory-budget`: GiB held at once at most (default: half of physical memory); under the system's memory pressure the encoder holds less
@@ -558,14 +559,12 @@ from Iris import Encoder
 
 written = Encoder.encode_slide_file(
     source='slide.dcm',     # a DICOM whole-slide instance: JPEG, JPEG 2000 or HTJ2K frames
-    outdir='./output/',     # writes ./output/slide.jpeg.iris
-    quality=90,             # JPEG quality, 1-100
-    subsampling='422',      # '444', '422' or '420'
+    outdir='./output/',     # writes ./output/slide.av1.iris: AV1 tiles at quality 80, with the slide's cipher
     layer_step=2,           # a power of two from 2 between written layers
 )                           # an option left out takes the encoder's default (every core for concurrency)
 ```
 
-**Parameters:** `source`, `outdir` (default: the source's folder), `encoding` (`'jpeg'`, the default, or `'av1'`), `quality`, `subsampling` (left out, the encoding's default: `'422'` for JPEG, `'420'` for AV1, its only chroma), `effort` (AV1 only: `0`, the fastest and the default, to `6`, the slowest and usually the smallest), `layer_step`, `memory_budget` (bytes; 0 is half of physical memory, held lower while the system reports memory pressure), `concurrency` (at least 1; left out, every core), `i2s_attributes` (the slide's Iris Interoperability Specification attributes as key and value text, written as its `METADATA_I2S` attributes; a key that is not ASCII or a value that is not UTF-8 is refused naming it), `i2s_version` (the I2S version, `major << 8 | minor`, so I2S 0.1 is 1; required with `i2s_attributes`), `model` (`'reference'`, the default, or `'none'`), `codebook_entries` (16; 0 for the model alone), `codebook_lambda` (30), `samples` (64), `validate` (run the trained model through ONNX Runtime first; needs a build with `IRIS_SLIDE_ONNX_RUNTIME=ON`), `show_progress`. A trainer of the caller's own is C++'s for now ([why](docs/slide_model.md#options)). The lower-level calls are `create_encoder`, `dispatch_encoder`, `encoder_progress` and `interrupt_encoder`.
+**Parameters:** `source`, `outdir` (default: the source's folder), `encoding` (`'av1'`, the default, or `'jpeg'`), `quality` (default 80), `subsampling` (left out, the encoding's default: `'422'` for JPEG, `'420'` for AV1, its only chroma), `effort` (AV1 only: `0`, the fastest and the default, to `6`, the slowest and usually the smallest), `layer_step`, `memory_budget` (bytes; 0 is half of physical memory, held lower while the system reports memory pressure), `concurrency` (at least 1; left out, every core), `i2s_attributes` (the slide's Iris Interoperability Specification attributes as key and value text, written as its `METADATA_I2S` attributes; a key that is not ASCII or a value that is not UTF-8 is refused naming it), `i2s_version` (the I2S version, `major << 8 | minor`, so I2S 0.1 is 1; required with `i2s_attributes`), `model` (`'reference'`, the default, or `'none'`), `codebook_entries` (16; 0 for the model alone), `codebook_lambda` (30), `samples` (64), `validate` (run the trained model through ONNX Runtime first; needs a build with `IRIS_SLIDE_ONNX_RUNTIME=ON`), `show_progress`. A trainer of the caller's own is C++'s for now ([why](docs/slide_model.md#options)). The lower-level calls are `create_encoder`, `dispatch_encoder`, `encoder_progress` and `interrupt_encoder`.
 
 ## JavaScript Detailed Examples
 
