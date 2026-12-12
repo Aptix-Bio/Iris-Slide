@@ -785,8 +785,8 @@ void Encoder_t::prepare_sample (std::size_t at) noexcept
 }
 
 namespace {
-/// The trainer @p cipher asks for: the caller's, or the reference model's on the CPU, whose model runs on the parent build's
-/// device where the device hook is built (DeviceInference_45.27).
+/// The trainer @p cipher asks for: the caller's, or the reference model's, on the parent build's device where the device
+/// hooks are built (DeviceTrainer_45.28) and on the CPU otherwise.
 ModelTrainer trainer_of (const EncoderCipher& cipher)
 {
     switch (cipher.model) {
@@ -1461,7 +1461,7 @@ std::string Encoder_t::trainer_name () const
     if (_model.onnx.empty()) return "none";
     switch (_cipher.model) {
         case EncoderModel::MODEL_NONE:      return "none";
-        case EncoderModel::MODEL_REFERENCE: return "cpu";
+        case EncoderModel::MODEL_REFERENCE: return is_device_hooks_built() ? "device" : "cpu";
         case EncoderModel::MODEL_CALLER:    return "caller";
     }
     return "none";   // unreachable: check_cipher refuses a value the enumeration does not hold

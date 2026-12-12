@@ -198,32 +198,26 @@ AdamStep adam_step (const Recipe& recipe, std::uint32_t step, AdamPowers& powers
 }
 
 namespace {
-/// The training tiles as tensors, decoded and source, each tile's tile_bytes(length) floats one after another: made
-/// once, so a step's batch of N tiles is N tensors already made, [N, 48, cells, cells].
-struct TrainingTensors {
-    std::vector<float> decoded, source;
-};
-
 /// One chunk's gradient: the cells [first, last) of step @p step's batch, every cell of its tiles in tile and cell
 /// order, summed in order.
-void chunk_gradient (const TrainDesc& desc, const TrainingTensors& tensors, const Weights& w, std::uint32_t step, std::uint32_t first,
+void chunk_gradient (const TrainDesc& desc, const TrainingPlan& plan, const Weights& w, std::uint32_t step, std::uint32_t first,
                      std::uint32_t last, Weights& gradient) noexcept
 {
     const std::uint32_t length = desc.tile_length, tile_cells = cells_of(length), cells = cells_across(length);
     const std::size_t bytes = tile_bytes(length);
-    const float scale = loss_scale(desc);
+    const float scale = plan.loss_scale;
     std::array<float, INPUTS> input {};
     std::array<float, HIDDEN> hidden {};
     std::array<float, OUTPUTS> output {}, decoded {}, source {}, d_output {};
     std::array<float, HIDDEN> d_hidden {};
     gradient = Weights {};
     for (std::uint32_t sample = first; sample < last; ++sample) {
-        const std::size_t tile = tile_of(desc, step, sample / tile_cells);
+        const std::size_t tile = plan.step_tiles[std::size_t{step} * desc.recipe.tiles + sample / tile_cells];
         const std::uint32_t cell = sample % tile_cells;
-        const auto decoded_tensor = std::span<const float>(tensors.decoded).subspan(tile * bytes, bytes);
+        const auto decoded_tensor = std::span<const float>(plan.decoded).subspan(tile * bytes, bytes);
         features_of(decoded_tensor, cells, cell, input.data());
         cell_values(decoded_tensor, cells, cell, decoded.data());
-        cell_values(std::span<const float>(tensors.source).subspan(tile * bytes, bytes), cells, cell, source.data());
+        cell_values(std::span<const float>(plan.source).subspan(tile * bytes, bytes), cells, cell, source.data());
         forward(w, input.data(), hidden.data(), output.data());
         for (std::uint32_t k = 0; k < OUTPUTS; ++k) d_output[k] = scale * (decoded[k] + output[k] / CELL_FEATURE_SCALE - source[k]);
         for (std::uint32_t k = 0; k < OUTPUTS; ++k) gradient.second_bias[k] += d_output[k];
@@ -416,33 +410,52 @@ void quantize (Weights& weights) noexcept
     for (float& b : weights.second_bias) b = Iris::File::half_to_float(Iris::File::float_to_half(b));
 }
 
-TrainResult train (const TrainDesc& desc)
+TrainingPlan training_plan (const TrainDesc& desc)
 {
     check_train(desc);
     const Recipe& recipe = desc.recipe;
-    Weights w = initial_weights(recipe.seed);
-
     // RTM Encode_19 (TileBatched_45.17): every training tile as its tensor, once; a step's batch is every cell of
     // recipe.tiles of them, [tiles, 48, cells, cells].
     const std::size_t bytes = tile_bytes(desc.tile_length);
-    TrainingTensors tensors {.decoded = std::vector<float>(desc.train.size() * bytes), .source = std::vector<float>(desc.train.size() * bytes)};
+    TrainingPlan plan {.decoded = std::vector<float>(desc.train.size() * bytes), .source = std::vector<float>(desc.train.size() * bytes),
+                       .step_tiles = std::vector<std::uint32_t>(std::size_t{recipe.steps} * recipe.tiles),
+                       .adam = std::vector<AdamStep>(recipe.steps), .loss_scale = loss_scale(desc), .start = initial_weights(recipe.seed)};
     for (std::size_t tile = 0; tile < desc.train.size(); ++tile) {
-        to_tensor(desc.train[tile].decoded, desc.tile_length, std::span(tensors.decoded).subspan(tile * bytes, bytes));
-        to_tensor(desc.train[tile].source, desc.tile_length, std::span(tensors.source).subspan(tile * bytes, bytes));
+        to_tensor(desc.train[tile].decoded, desc.tile_length, std::span(plan.decoded).subspan(tile * bytes, bytes));
+        to_tensor(desc.train[tile].source, desc.tile_length, std::span(plan.source).subspan(tile * bytes, bytes));
     }
+    AdamPowers powers;
+    for (std::uint32_t step = 0; step < recipe.steps; ++step) {
+        for (std::uint32_t slot = 0; slot < recipe.tiles; ++slot)
+            plan.step_tiles[std::size_t{step} * recipe.tiles + slot] = static_cast<std::uint32_t>(tile_of(desc, step, slot));
+        plan.adam[step] = adam_step(recipe, step, powers);
+    }
+    return plan;
+}
+
+TrainResult finished (const TrainDesc& desc, Weights weights)
+{
+    quantize(weights);
+    return scored(desc, weights);
+}
+
+TrainResult train (const TrainDesc& desc)
+{
+    const TrainingPlan plan = training_plan(desc);
+    const Recipe& recipe = desc.recipe;
+    Weights w = plan.start;
     const std::uint64_t batch = std::uint64_t{recipe.tiles} * cells_of(desc.tile_length);
     Weights mean {}, variance {}, total {};
     std::vector<Weights> chunks(BATCH_CHUNKS);
     const Workers workers(std::clamp<std::uint32_t>(desc.threads, 1, BATCH_CHUNKS));
-    AdamPowers powers;
     for (std::uint32_t step = 0; step < recipe.steps; ++step) {
         // The chunks' gradients, each by whichever worker claims it; the sums do not depend on which.
         std::atomic<std::uint32_t> next {0};
-        const auto work = [&next, batch, &desc, &tensors, &w, &chunks, step]() noexcept {
+        const auto work = [&next, batch, &desc, &plan, &w, &chunks, step]() noexcept {
             for (std::uint32_t chunk = next.fetch_add(1); chunk < BATCH_CHUNKS; chunk = next.fetch_add(1)) {
                 const auto first = static_cast<std::uint32_t>(batch * chunk / BATCH_CHUNKS);
                 const auto last  = static_cast<std::uint32_t>(batch * (chunk + 1) / BATCH_CHUNKS);
-                chunk_gradient(desc, tensors, w, step, first, last, chunks[chunk]);
+                chunk_gradient(desc, plan, w, step, first, last, chunks[chunk]);
             }
         };
         workers.run(work);
@@ -452,7 +465,7 @@ TrainResult train (const TrainDesc& desc)
                 for (std::size_t at = 0; at < sum.size(); ++at) sum[at] += part[at];
             });
         // Adam at the step's cosine rate.
-        const auto [step_size, root_correction2] = adam_step(recipe, step, powers);
+        const auto [step_size, root_correction2] = plan.adam[step];
         const float b1 = recipe.beta1, b2 = recipe.beta2, eps = recipe.epsilon;
         std::array<std::span<float>, 4> params {w.first, w.first_bias, w.second, w.second_bias};
         std::array<std::span<float>, 4> means {mean.first, mean.first_bias, mean.second, mean.second_bias};
@@ -468,8 +481,7 @@ TrainResult train (const TrainDesc& desc)
             }
         }
     }
-    quantize(w);
-    return scored(desc, w);
+    return finished(desc, w);
 }
 
 TrainResult scored (const TrainDesc& desc, const Weights& w)

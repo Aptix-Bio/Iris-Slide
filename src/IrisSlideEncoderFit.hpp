@@ -51,9 +51,9 @@ double tissue_score (std::span<const std::uint8_t> rgba, std::uint32_t length) n
 /// The RGB8 of @p rgba, its alpha dropped.
 std::vector<std::uint8_t> rgb_of (std::span<const std::uint8_t> rgba);
 
-/// Iris-Slide's reference model as a ModelTrainer: trains on the samples (IrisSlideModel.hpp's
-/// recipe, `info.concurrency` threads), and completes with its ONNX model and its inference, before it
-/// returns.
+/// Iris-Slide's reference model as a ModelTrainer: trains on the samples to IrisSlideModel.hpp's recipe, on the CPU
+/// (`info.concurrency` threads) before it returns, or on the parent build's device where the device hooks are built
+/// (DeviceTrainer_45.28), completing from the device's completion; then completes with its ONNX model and its inference.
 ModelTrainer reference_trainer (ModelPrecision precision);
 
 /// Trained reference-model weights as the model a slide carries: the folded graph as ONNX, and its

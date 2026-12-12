@@ -1,7 +1,7 @@
 /**
  * @file IrisSlideDeviceHooks.hpp
  * @brief The slide's model run on the contract's tensors, by ONNX Runtime or a parent build's GPU device, and the
- * device hook a parent build defines (DeviceHooks_45.4, DeviceInference_45.27).
+ * device hooks a parent build defines (DeviceHooks_45.4, DeviceInference_45.27, DeviceTrainer_45.28).
  *
  * RTM Encode_29
  *
@@ -13,8 +13,13 @@
  * [B, 48, cells, cells] binary16, each value / 255, packed by Iris-Slide's Iris::SIMD kernels, and its corrections the
  * same shape, unpacked by them (decided 2026-12-11 by the maintainer: one shared path, in batches). The device's hook
  * names the batch its dispatch runs fastest at, and the encoder hands it the finest tiles that many a call; its
- * corrections are held to D40's tolerance of the CPU's (MODEL_AGREEMENT). The reference model trains on the CPU (D40)
- * in every build until the device's trainer joins the same tensors.
+ * corrections are held to D40's tolerance of the CPU's (MODEL_AGREEMENT).
+ *
+ * The reference model trains there too, from the CPU trainer's own plan (Model::TrainingPlan): the training tiles as the
+ * same [T, 48, cells, cells] tensors, each step's tiles and Adam scalars, the loss's scale and the starting weights,
+ * made by the code the CPU trainer steps on, so only the arithmetic moves to the device; the weights it hands back are
+ * quantized, scored, folded and written by the CPU trainer's own code. They are held to D40's tolerance, the CPU's
+ * keeping its bits.
  *
  * The Iris Slide Encoder is licensed under the MIT software license.
  */
@@ -24,6 +29,7 @@
 #include <functional>
 #include <span>
 #include "IrisSlideEncoderCipher.hpp"
+#include "IrisSlideModel.hpp"
 
 namespace IrisSlide {
 /// One run of the slide's model on the contract's tensors: `tiles` tiles `tile_length` a side, `input` the contract's
@@ -64,6 +70,16 @@ struct DeviceModel {
 /// the parent build's device for tiles @p tile_length a side; throws std::exception naming what the device refuses (a
 /// graph its kernels cannot run). Defined by the parent build; any thread.
 DeviceModel model_inference (std::span<const std::uint8_t> onnx, std::uint32_t tile_length);
+
+/// A device trainer's completion: call it once, from any thread, before the trainer returns or after, with the Result
+/// first and the trained weights, not yet quantized.
+using WeightsTrained = std::function<void(Result result, const Model::Weights& weights)>;
+
+/// Trains the reference model on the parent build's device to @p recipe from @p plan, for tiles @p tile_length a side:
+/// from plan.start, each step s over every cell of the tiles plan.step_tiles names, [recipe.tiles, 48, cells, cells],
+/// the CPU trainer's forward pass, its loss scaled by plan.loss_scale and Adam at plan.adam[s]; then calls @p done. The
+/// plan lasts until @p done is called. Defined by the parent build; any thread.
+void train_model (const Model::Recipe& recipe, std::uint32_t tile_length, const Model::TrainingPlan& plan, WeightsTrained done);
 } // namespace IrisSlide::device_hooks
 #endif
 

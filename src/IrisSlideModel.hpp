@@ -145,6 +145,24 @@ AdamStep adam_step (const Recipe& recipe, std::uint32_t step, AdamPowers& powers
 /// @p weights, quantized as they ship, scored on @p desc's held-out tiles.
 TrainResult scored (const TrainDesc& desc, const Weights& weights);
 
+// RTM Encode_19, Encode_29 (DeviceTrainer_45.28)
+/// What every step of the recipe reads, made once from a TrainDesc, the same for the CPU trainer and a device's: the
+/// training tiles as tensors (to_tensor), decoded and source, [T, 48, cells, cells] float32 one tile after another;
+/// each step's tiles, recipe.tiles a step (tile_of), so step s's batch is [recipe.tiles, 48, cells, cells]; each step's
+/// Adam scalars (adam_step); the loss's scale (loss_scale); and the weights the first step starts from.
+struct TrainingPlan {
+    std::vector<float>         decoded, source;
+    std::vector<std::uint32_t> step_tiles;
+    std::vector<AdamStep>      adam;
+    float                      loss_scale = 0.F;
+    Weights                    start {};
+};
+/// @p desc's plan, from initial_weights(recipe.seed); refuses @p desc as train() does.
+TrainingPlan training_plan (const TrainDesc& desc);
+/// Trained @p weights quantized as they ship and scored on @p desc's held-out tiles: how every trainer of the reference
+/// model ends, the CPU's and a device's.
+TrainResult finished (const TrainDesc& desc, Weights weights);
+
 /// @p weights quantized in place as they ship: each output column's weights to the int8 levels of
 /// an fp16 scale (the column's largest magnitude / 127), each bias to fp16.
 void quantize (Weights& weights) noexcept;

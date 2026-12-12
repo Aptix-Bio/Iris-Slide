@@ -275,34 +275,86 @@ TrainedModel model_of (const Model::QuantizedGraph& graph, std::uint32_t tile_le
     return onnx_model_of(model_bytes, tile_length);
 }
 
+namespace {
+/// The model a slide carries from the reference model's trained weights, quantized as they ship: for MODEL_UINT8 the
+/// folded graph quantized (D41), its scales set on the training samples as a viewer decodes them, else the fp16 graph;
+/// how both the CPU's and a device's training end (DeviceTrainer_45.28).
+TrainedModel reference_model_of (const Model::Weights& weights, ModelPrecision precision, std::span<const ModelSample> train,
+                                 std::uint32_t tile_length, std::uint32_t concurrency)
+{
+    if (precision != ModelPrecision::MODEL_UINT8) return model_of(weights, tile_length);
+    std::vector<std::span<const std::uint8_t>> calibration;
+    for (const ModelSample& s : train) calibration.push_back(s.decoded);
+    return model_of(Model::quantize(Model::fold(weights), calibration, tile_length, std::max(1U, concurrency)), tile_length);
+}
+
+std::vector<Model::TrainingTile> training_tiles (std::span<const ModelSample> samples)
+{
+    std::vector<Model::TrainingTile> tiles;
+    for (const ModelSample& s : samples) tiles.push_back({.decoded = s.decoded, .source = s.source});
+    return tiles;
+}
+} // namespace
+
 ModelTrainer reference_trainer (ModelPrecision precision)
 {
+#if IRIS_SLIDE_DEVICE_HOOKS
+    // RTM Encode_29 (DeviceTrainer_45.28): the parent build's device trains to the CPU trainer's own plan; the weights it
+    // hands back end as the CPU's do. What the device's completion reads is kept until it is called: the samples' bytes
+    // last that long (ModelTrainingInfo), and the lists of them and the plan are copied here.
+    return [precision](const ModelTrainingInfo& info, ModelTrained trained) {
+        struct Kept {
+            std::vector<ModelSample>         train, held_out;
+            std::vector<Model::TrainingTile> train_tiles, held_tiles;
+            Model::TrainDesc                 desc;
+            Model::TrainingPlan              plan;
+            std::uint32_t                    concurrency = 1;
+        };
+        const auto kept = std::make_shared<Kept>();
+        try {
+            kept->train.assign(info.train.begin(), info.train.end());
+            kept->held_out.assign(info.held_out.begin(), info.held_out.end());
+            kept->train_tiles = training_tiles(kept->train);
+            kept->held_tiles = training_tiles(kept->held_out);
+            kept->desc = {.train = kept->train_tiles, .held_out = kept->held_tiles, .tile_length = info.tile_length};
+            kept->plan = Model::training_plan(kept->desc);
+            kept->concurrency = info.concurrency;
+            device_hooks::train_model(kept->desc.recipe, info.tile_length, kept->plan,
+                                      [kept, precision, trained](Result result, const Model::Weights& weights) {
+                                          if (result.failed()) {
+                                              trained(std::move(result), {});
+                                              return;
+                                          }
+                                          TrainedModel model;
+                                          try {
+                                              const Model::TrainResult ended = Model::finished(kept->desc, weights);
+                                              model = reference_model_of(ended.weights, precision, kept->train, kept->desc.tile_length,
+                                                                         kept->concurrency);
+                                          } catch (const std::exception& e) {
+                                              trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the device's model did not end: ") + e.what()), {});
+                                              return;
+                                          }
+                                          trained(Result::success(), std::move(model));
+                                      });
+        } catch (const std::exception& e) {
+            trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the reference model did not train on the device: ") + e.what()), {});
+        }
+    };
+#else
     return [precision](const ModelTrainingInfo& info, ModelTrained trained) {
         TrainedModel model;
         try {
-            const auto to_tiles = [](std::span<const ModelSample> samples) {
-                std::vector<Model::TrainingTile> tiles;
-                for (const ModelSample& s : samples) tiles.push_back({.decoded = s.decoded, .source = s.source});
-                return tiles;
-            };
-            const auto train = to_tiles(info.train), held = to_tiles(info.held_out);
+            const auto train = training_tiles(info.train), held = training_tiles(info.held_out);
             const Model::TrainResult result = Model::train({.train = train, .held_out = held, .tile_length = info.tile_length,
                                                                 .threads = std::max(1U, info.concurrency)});
-            if (precision == ModelPrecision::MODEL_UINT8) {
-                // D41: the folded graph quantized, its scales set on the training samples as a viewer decodes them.
-                std::vector<std::span<const std::uint8_t>> calibration;
-                for (const ModelSample& s : info.train) calibration.push_back(s.decoded);
-                model = model_of(Model::quantize(Model::fold(result.weights), calibration, info.tile_length, std::max(1U, info.concurrency)),
-                                 info.tile_length);
-            } else {
-                model = model_of(result.weights, info.tile_length);
-            }
+            model = reference_model_of(result.weights, precision, info.train, info.tile_length, info.concurrency);
         } catch (const std::exception& e) {
             trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the reference model did not train: ") + e.what()), {});
             return;
         }
         trained(Result::success(), std::move(model));
     };
+#endif
 }
 
 
