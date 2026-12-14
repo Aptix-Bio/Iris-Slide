@@ -41,6 +41,12 @@ set(DECODE_GOLDEN_ENCODES
     "Windows-AMD64-MSVC|iris/step4/grid_8x8.av1.iris|56e1361c38fb3d07c88e8c58d8e57fffa5acda903d27d1a0e6d479b14c2d0a87"
     "Windows-AMD64-Clang|iris/grid_8x8.av1.iris|68b3860c6530181f4f7e9fe8c7458aa8bf4dae177d611be58ef153d2d78d83c7"
     "Windows-AMD64-Clang|iris/step4/grid_8x8.av1.iris|56e1361c38fb3d07c88e8c58d8e57fffa5acda903d27d1a0e6d479b14c2d0a87"
+    # The Z-stacks', recorded from that run's successor, 2026-12-14 at e21ba78 (Windows 11 x64, Ryzen 7 5800X): MSVC's
+    # and clang-cl's the same bytes, and the single-plane rows above confirmed by both.
+    "Windows-AMD64-MSVC|iris/grid_8x8_z5.av1.iris|910451e01446c44264c7e564be5c64627c35e3b022558f8b6b8a551420c32ee1"
+    "Windows-AMD64-MSVC|iris/step4/grid_8x8_z5.av1.iris|39db3f2f3b441422ea14333b8631dfcea0d2a1cdddbf30edd24120046e1122c2"
+    "Windows-AMD64-Clang|iris/grid_8x8_z5.av1.iris|910451e01446c44264c7e564be5c64627c35e3b022558f8b6b8a551420c32ee1"
+    "Windows-AMD64-Clang|iris/step4/grid_8x8_z5.av1.iris|39db3f2f3b441422ea14333b8631dfcea0d2a1cdddbf30edd24120046e1122c2"
 )
 
 # This build's AV1 tile streams of the sampled full-resolution source tiles (tiles 0, 27, 36 and 63),
@@ -123,9 +129,11 @@ set(DECODE_GOLDEN_PIXELS
 # and its decoded score exactly. encode/grid_8x8.av1.uint8 is the same source encoded as AV1 with the default
 # quantized model, whose integer inference gives the same bits on every machine, pinned exactly (2026-12-11,
 # macOS arm64; no hosted file: the encode is the golden). All three made again 2026-12-11 with the trainer's batches of
-# whole tiles (TileBatched_45.17); the final SSIM is the SSIM graph's (ScoreOnce_45.5), asked for with --ssim on.
+# whole tiles (TileBatched_45.17); the final SSIM is the SSIM graph's (ScoreOnce_45.5), asked for with --ssim on. All
+# three made again 2026-12-14 with the model and codebook fitted to each value's tissue weight (TissueWeighted_47.7), on
+# Windows 11 x64 (clang-cl; the earlier set's encode there gave its scores exactly).
 set(DECODE_GOLDEN_CIPHER_SCORES
-    "cipher/grid_8x8.jpeg.cpu.iris|37.5077|0.964394|37.4547|35.7714"
-    "cipher/grid_8x8.av1.cpu.iris|38.6393|0.971828|38.6330|36.8693"
-    "encode/grid_8x8.av1.uint8|38.6002|0.971606|38.1706|36.8693"
+    "cipher/grid_8x8.jpeg.cpu.iris|37.4354|0.964250|37.3722|35.7714"
+    "cipher/grid_8x8.av1.cpu.iris|38.5789|0.971713|38.5726|36.8693"
+    "encode/grid_8x8.av1.uint8|38.3759|0.970077|38.3645|36.8693"
 )

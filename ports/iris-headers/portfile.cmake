@@ -1,14 +1,15 @@
 # VcpkgCaching_2 (FirstPartyPorts_2.7; RTM Build_01): Iris-Headers at a commit, verified by the
 # archive's SHA-512, in place of FetchContent at the tip of a branch. The commit is the head of
-# Iris-Headers' paired branch feature/VisibleFirst_43 (EncoderTuningInSlide_5.14: EncoderDesc leaves the
-# encoder its tuning, CommandDefaults_45.34), pinned until that branch merges, then main's merge; it sits on
-# main's merge of Aptix-Bio/Iris-Headers#24 (PortMoved_46.2) (development/PIPELINE.md, rule 4).
+# Iris-Headers' paired branch feature/VisibleFirst_43: EncoderTuningInSlide_5.14, TileWriteOrder_5.15, and
+# EncoderApiMoved_3.8 with KernelsRemoved_10.10 (the encoder's API now Iris-Slide's, include/IrisSlideEncode.hpp; the
+# HTJ2K kernels Iris-HTJ2K's), pinned until it merges, then main's merge; it sits on main's merge of
+# Aptix-Bio/Iris-Headers#24 (PortMoved_46.2) (development/PIPELINE.md, rule 4).
 set(VCPKG_BUILD_TYPE release)   # headers and sources only: nothing is compiled here
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO Aptix-Bio/Iris-Headers
-    REF 51e2919d0671ac3b6329ae67908604f93d0faa4b
-    SHA512 26023280b23221b503c204d5454d5840516391150ae898a42cb9421f14f33659350cf3a07442656e2513da1cbe2565a99158e4c6c898652aa1e2df18ae1af055
+    REF 6d8f54d4cf01e9d619eb7f6e18f975e6f666b00e
+    SHA512 66aa9fc45b728c6f8b82433d6d1aaf9dcd66c7bb82c500c8002a16795f3ee102fdac5fdabc88f84d135d244974724f70438b072dc35752ff423abb393dee9579
     HEAD_REF feature/VisibleFirst_43
 )
 vcpkg_cmake_configure(SOURCE_PATH "${SOURCE_PATH}" OPTIONS -DIRIS_HEADERS_CHECK_STANDALONE=OFF)

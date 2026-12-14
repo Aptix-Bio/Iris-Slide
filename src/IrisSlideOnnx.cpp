@@ -16,6 +16,7 @@
 
 #include <array>
 #include <cstring>
+#include <type_traits>
 #include <initializer_list>
 #include <span>
 #include <filesystem>
@@ -81,6 +82,7 @@ public:
     /// An initializer of @p values' ONNX type (float, std::int32_t, std::uint8_t, std::int64_t or Ort::Float16_t) and
     /// shape @p dims.
     template <class Value>
+        requires std::is_arithmetic_v<Value>
     void initializer (std::string_view name, std::span<const std::int64_t> dims, std::span<const Value> values)
     {
         initializer(name, dims, Ort::TypeToTensorType<Value>::type,

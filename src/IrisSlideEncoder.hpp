@@ -4,7 +4,7 @@
 //
 //  The encoder (ARCHITECTURE D14). Its public surface (EncoderDesc, create_encoder,
 //  dispatch_encoder, encoder_progress, interrupt_encoder, encoder_output_name) is declared in
-//  Iris-Headers' IrisSlideCore.hpp, and the cipher's overload in IrisSlideEncoderCipher.hpp. One way
+//  include/IrisSlideEncode.hpp (moved from Iris-Headers, RTM Api_12), and the cipher's overload in IrisSlideEncoderCipher.hpp. One way
 //  in, one way out: the encoder reads a Source (open_source is the only code that knows file formats)
 //  and writes compressed tiles through IFE's Builder (compress_tile is the only code that knows tile
 //  encodings).

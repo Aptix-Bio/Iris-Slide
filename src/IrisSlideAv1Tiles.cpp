@@ -8,12 +8,12 @@
 //
 #include "IrisSlideAv1Tiles.hpp"
 
-#include <memory>
 #include <stdexcept>
 #include <string>
 
 #include <aom/aom_encoder.h>
 #include <aom/aomcx.h>
+#include <libyuv/convert.h>
 #include <libyuv/convert_from_argb.h>
 
 #include "IrisSlideEncoderOptions.hpp"
@@ -95,11 +95,33 @@ std::vector<std::uint8_t> encode_av1_tile (std::span<const std::span<const std::
     std::vector<std::vector<std::uint8_t>> i420;
     i420.reserve(planes.size());
     for (const auto plane : planes) i420.push_back(tile_to_i420(plane));
+    return encode_av1_tile_i420(i420, quality, effort);
+}
 
+// RTM Encode_35: a tile's RGB24 (R, G, B in memory, libyuv's RAW) as 8-bit 4:2:0, BT.601 full range, as tile_to_i420
+// makes it from RGBA.
+std::vector<std::uint8_t> tile_rgb24_to_i420 (std::span<const std::uint8_t> rgb)
+{
+    if (rgb.size() != TILE_PIXELS * 3)
+        throw std::invalid_argument("an RGB24 tile takes " + std::to_string(TILE_PIXELS * 3) + " bytes; this one has " + std::to_string(rgb.size()));
+    std::vector<std::uint8_t> i420(I420_TILE_BYTES);
+    std::uint8_t* y = i420.data();
+    std::uint8_t* u = y + TILE_PIXELS;
+    std::uint8_t* v = u + std::size_t{CHROMA_SIDE} * CHROMA_SIDE;
+    const int converted = libyuv::RAWToJ420(rgb.data(), int(RECUT_TILE * 3), y, int(RECUT_TILE), u, int(CHROMA_SIDE), v, int(CHROMA_SIDE),
+                                            int(RECUT_TILE), int(RECUT_TILE));
+    if (converted != 0) throw std::runtime_error("libyuv: RAWToJ420 failed (" + std::to_string(converted) + ")");
+    return i420;
+}
+
+std::vector<std::uint8_t> encode_av1_tile_i420 (std::span<const std::vector<std::uint8_t>> i420, std::uint32_t quality, Effort effort)
+{
+    if (i420.empty()) throw std::invalid_argument("an AV1 tile needs at least one focal plane");
+    const std::size_t planes = i420.size();
     aom_codec_iface_t* av1 = aom_codec_av1_cx();
     aom_codec_enc_cfg_t config {};
     EncoderContext context;
-    const Av1Settings settings = av1_settings(planes.size(), effort);
+    const Av1Settings settings = av1_settings(planes, effort);
     const unsigned usage = settings.usage == Av1Usage::ALL_INTRA ? AOM_USAGE_ALL_INTRA : AOM_USAGE_GOOD_QUALITY;
     check(context.codec, aom_codec_enc_config_default(av1, &config, usage), "aom_codec_enc_config_default");
     config.g_w = RECUT_TILE;
@@ -109,7 +131,7 @@ std::vector<std::uint8_t> encode_av1_tile (std::span<const std::span<const std::
     config.g_input_bit_depth = AV1_BIT_DEPTH;
     config.g_threads = 1;                    // one thread per tile: the same bytes at any concurrency (D24)
     config.g_lag_in_frames = 0;              // no look-ahead: each plane is emitted as it is given
-    config.g_limit = static_cast<unsigned int>(planes.size());   // one plane makes a still picture's header
+    config.g_limit = static_cast<unsigned int>(planes);   // one plane makes a still picture's header
     config.full_still_picture_hdr = 1;       // that header in full, which every decoder reads (D22)
     config.kf_max_dist = settings.key_frame_distance;   // a stack: one key frame, the first plane; one plane: all-intra's 0
     config.g_timebase = {1, TIMEBASE_DENOMINATOR};
@@ -135,7 +157,7 @@ std::vector<std::uint8_t> encode_av1_tile (std::span<const std::span<const std::
     std::vector<std::uint8_t> stream;
     for (std::size_t plane = 0; plane < i420.size(); ++plane) {
         aom_image_t image {};
-        if (aom_img_wrap(&image, AOM_IMG_FMT_I420, RECUT_TILE, RECUT_TILE, 1, i420[plane].data()) == nullptr)
+        if (aom_img_wrap(&image, AOM_IMG_FMT_I420, RECUT_TILE, RECUT_TILE, 1, const_cast<std::uint8_t*>(i420[plane].data())) == nullptr)
             throw std::runtime_error("libaom: aom_img_wrap refused plane " + std::to_string(plane));
         image.range = AOM_CR_FULL_RANGE;
         image.mc = AOM_CICP_MC_BT_601;
@@ -144,7 +166,7 @@ std::vector<std::uint8_t> encode_av1_tile (std::span<const std::span<const std::
     }
     check(context.codec, aom_codec_encode(&context.codec, nullptr, 0, FRAME_DURATION, 0), "aom_codec_encode (flush)");
     drain(context.codec, stream);
-    if (stream.empty()) throw std::runtime_error("libaom: the encode of " + std::to_string(planes.size()) + " AV1 plane(s) wrote no bytes");
+    if (stream.empty()) throw std::runtime_error("libaom: the encode of " + std::to_string(planes) + " AV1 plane(s) wrote no bytes");
     return stream;
 }
 } // namespace IrisSlide

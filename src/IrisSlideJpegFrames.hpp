@@ -17,6 +17,7 @@
 #include "IrisTypes.hpp"
 #include "IrisBuffer.hpp"
 #include "IrisSlideTypes.hpp"
+#include "IrisSlideEncode.hpp"   // Quality and Subsampling
 #include "IrisSlideGeometry.hpp"
 #include "IrisSlideSourceCodec.hpp"
 

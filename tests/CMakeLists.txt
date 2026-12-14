@@ -24,10 +24,10 @@ if (IRIS_BUILD_ENCODER)
                    retile_test.cpp reduce_test.cpp encoder_rewrite_test.cpp
                    dicom_frames_test.cpp dicom_source_test.cpp av1_tiles_test.cpp av1_decode_test.cpp tile_read_test.cpp memory_pressure_test.cpp
                    decode_goldens_test.cpp encoder_cipher_test.cpp fidelity_test.cpp
-                   model_test.cpp codebook_test.cpp phantom_test.cpp simd_tensor_test.cpp
-                   # RTM Decode_15: Iris-Headers' HTJ2K kernels against OpenJPEG (AgainstOpenJpeg_46.1)
-                   ${irisheaders_SOURCE_DIR}/src/IrisSIMDHtj2k.cpp htj2k_openjpeg_test.cpp)
-    set(test_dependencies ${IrisSlideEncoderDependencies})
+                   model_test.cpp codebook_test.cpp phantom_test.cpp simd_tensor_test.cpp encode_header_test.cpp encode_tier_test.cpp
+                   # RTM Decode_15: Iris-HTJ2K's kernels, from its package, against OpenJPEG (AgainstOpenJpeg_46.1)
+                   htj2k_openjpeg_test.cpp)
+    set(test_dependencies ${IrisSlideEncoderDependencies} Iris::Htj2k)
     # OneUnitAbi_45.33: the one test translation unit that includes ONNX Runtime's headers.
     if (IRIS_SLIDE_ONNX_RUNTIME)
         target_sources(IrisSlideTests PRIVATE onnx_test_support.cpp)
@@ -55,6 +55,27 @@ if (IRIS_BUILD_ENCODER)
         PRIVATE ${IrisSlideEncoderDependencies} Catch2::Catch2WithMain)
     catch_discover_tests(IrisSlideDeviceHookTests PROPERTIES TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
 endif()
+# RTM Encode_36, Encode_37: the open build's one device, the AV1 encode queue it lends, and Iris-HTJ2K's GPU stages
+# on it, each held to its CPU kernel, under the Khronos validation layer: the Vulkan SDK's, added to the loader's search
+# where VULKAN_SDK names one.
+if (IRIS_BUILD_ENCODER AND IRIS_SLIDE_VULKAN_VIDEO AND IRIS_SLIDE_USE_IRIS_HTJ2K)
+    add_executable(IrisSlideGpuDeviceTests ${SLIDE_SOURCE_DIR}/IrisSlideGpuDevice.cpp gpu_device_test.cpp)
+    iris_slide_compile_settings(IrisSlideGpuDeviceTests)
+    target_include_directories(IrisSlideGpuDeviceTests PRIVATE ${SLIDE_SOURCE_DIR})
+    target_link_libraries(IrisSlideGpuDeviceTests PRIVATE Iris::Htj2k Iris::IrisHeaders Vulkan::Headers Catch2::Catch2WithMain)
+    set(gpu_test_environment "")
+    if (DEFINED ENV{VULKAN_SDK})
+        file(TO_CMAKE_PATH "$ENV{VULKAN_SDK}" vulkan_sdk)
+        set(gpu_test_environment "VK_ADD_LAYER_PATH=$<IF:$<PLATFORM_ID:Windows>,${vulkan_sdk}/Bin,${vulkan_sdk}/share/vulkan/explicit_layer.d>")
+    endif()
+    catch_discover_tests(IrisSlideGpuDeviceTests PROPERTIES ENVIRONMENT "${gpu_test_environment}" TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
+    # The case with no driver, hidden from discovery, run with the loader pointed at a driver manifest that does not exist.
+    set(no_driver "${CMAKE_CURRENT_BINARY_DIR}/no_such_driver.json")
+    add_test(NAME "With no Vulkan driver the device is not made and a warning says why"
+             COMMAND IrisSlideGpuDeviceTests "With no Vulkan driver the device is not made and a warning says why")
+    set_tests_properties("With no Vulkan driver the device is not made and a warning says why" PROPERTIES
+        ENVIRONMENT "VK_DRIVER_FILES=${no_driver};VK_ICD_FILENAMES=${no_driver}" TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
+endif()
 # RTM Encode_09
 # CommandLine_24.13: the command line refuses what it cannot convert by name, before any encode:
 # exit code 2 for an argument, 1 for an encode that fails, 0 for --help; each case checks the
@@ -71,6 +92,7 @@ if (IRIS_BUILD_ENCODER)
         "av1_default_chroma|-s,absent.dcm,-e,av1|1|absent.dcm is not a file"
         "effort_out_of_range|-s,absent.dcm,-e,av1,--effort,7|1|effort 7 is outside 0-6"
         "jpeg_effort_refused|-s,absent.dcm,-e,jpeg,--effort,3|1|effort 3 is refused for TILE_ENCODING_JPEG"
+        "write_order_unknown|-s,absent.dcm,--write-order,sideways|2|write order \"sideways\" is not row or completion"
         "argument_unknown|-s,absent.dcm,--colour,red|2|unknown argument \"--colour\""
         "source_missing|-q,90|2|a source slide is needed"
         "source_absent|-s,absent.dcm|1|absent.dcm is not a file"
@@ -164,6 +186,12 @@ if (IRIS_BUILD_ENCODER)
         set_tests_properties(decode_golden_${check} PROPERTIES FIXTURES_REQUIRED decode_goldens LABELS Testing_05)
     endforeach()
     set_tests_properties(decode_golden_av1_tiles decode_golden_z5_tiles PROPERTIES LABELS Encode_12)
+    # RTM Decode_15
+    # FramesThroughSimd_46.3: the golden sources' frames through Iris-HTJ2K against OpenJPEG, where the build has Iris-HTJ2K.
+    if (TARGET IrisSlideHtj2k)
+        add_test(NAME decode_golden_htj2k_frames COMMAND IrisSlideTests "[golden_htj2k_frames]")
+        set_tests_properties(decode_golden_htj2k_frames PROPERTIES FIXTURES_REQUIRED decode_goldens LABELS Decode_15)
+    endif()
     # The whole files: JPEG on every run, AV1 (real encoding time) on request, label `full`
     # (`ctest --preset goldens-full`); the sampled tiles above keep the AV1 encoder checked between.
     foreach(encodes jpeg av1)
@@ -216,8 +244,9 @@ add_test(NAME external_libraries_in_their_units
          COMMAND ${CMAKE_COMMAND} -DSOURCE=${PROJECT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/check_external_units.cmake)
 set_tests_properties(external_libraries_in_their_units PROPERTIES LABELS Build_10)
 # RTM Build_11 (ReleaseByDefault_47.2): a configure with no build type builds Release under a single-config
-# generator; one given is kept; a multi-config generator is left to choose at build time.
-foreach(case IN ITEMS "release|Unix Makefiles||Release" "kept|Unix Makefiles|-DCMAKE_BUILD_TYPE=Debug|Debug"
+# generator; one given is kept; a multi-config generator is left to choose at build time. Ninja is the single-config
+# generator, as every platform's tree has it (Windows has no Unix Makefiles), and Ninja Multi-Config the multi.
+foreach(case IN ITEMS "release|Ninja||Release" "kept|Ninja|-DCMAKE_BUILD_TYPE=Debug|Debug"
                       "multi_config|Ninja Multi-Config||")
     string(REPLACE "|" ";" case "${case}")
     list(GET case 0 name)

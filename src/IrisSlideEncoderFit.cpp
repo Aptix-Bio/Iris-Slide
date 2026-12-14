@@ -32,10 +32,21 @@ namespace IrisSlide {
 namespace {
 using Model::CELL_SIDE;
 using Model::EIGHT_BIT;
+/// A pixel's luminance (ITU-R BT.601's luma weights, in thousandths, so the sum stays in integers).
+std::uint32_t luminance_of (const std::uint8_t* rgb) noexcept
+{
+    constexpr std::uint32_t RED = 299U, GREEN = 587U, BLUE = 114U, THOUSANDTHS = 1000U;
+    return (RED * rgb[0] + GREEN * rgb[1] + BLUE * rgb[2]) / THOUSANDTHS;
+}
 /// A pixel at least this bright (luminance, 0 to 255) whose channels spread less than GLASS_SPREAD is bare glass,
 /// which a tissue score skips.
 constexpr std::uint32_t GLASS_LUMINANCE = 220;
 constexpr std::uint32_t GLASS_SPREAD    = 20;
+bool is_glass (const std::uint8_t* rgb) noexcept
+{
+    const std::uint8_t high = std::max({rgb[0], rgb[1], rgb[2]}), low = std::min({rgb[0], rgb[1], rgb[2]});
+    return luminance_of(rgb) >= GLASS_LUMINANCE && static_cast<std::uint32_t>(high - low) < GLASS_SPREAD;
+}
 
 /// The residual of each cell of a tile into @p residuals, cells row-major, a cell's 48 values its pixels in row order,
 /// RGB together: the source less the decoded value corrected by @p corrections, clamped to 0..255. The tile's values
@@ -53,6 +64,21 @@ void cell_residuals (std::span<const std::uint8_t> decoded, std::span<const std:
     }
 }
 
+/// Each value's tissue weight (Model::tissue_weight times TISSUE_WEIGHT_SCALE, its pixel's opacity), in cell_residuals'
+/// order, from @p source (TissueWeighted_47.7).
+void cell_weights (std::span<const std::uint8_t> source, std::uint32_t tile_length, float* weights) noexcept
+{
+    const std::size_t cells_across = Model::cells_across(tile_length);
+    for (std::size_t pixel = 0; pixel < std::size_t{tile_length} * tile_length; ++pixel) {
+        const std::size_t pixel_column = pixel % tile_length, pixel_row = pixel / tile_length;
+        const std::size_t cell = (pixel_row / CELL_SIDE) * cells_across + pixel_column / CELL_SIDE;
+        const std::size_t first_in_cell = ((pixel_row % CELL_SIDE) * CELL_SIDE + pixel_column % CELL_SIDE) * Model::CHANNELS;
+        const std::uint8_t* rgb = &source[pixel * Model::CHANNELS];
+        const float weight = static_cast<float>(Model::tissue_weight(rgb[0], rgb[1], rgb[2])) * Model::TISSUE_WEIGHT_SCALE;
+        for (std::size_t channel = 0; channel < Model::CHANNELS; ++channel) weights[cell * Codebook::VALUES + first_in_cell + channel] = weight;
+    }
+}
+
 /// The finest tiles a CPU run of the model takes, [N, 48, cells, cells] (OrtBatched_45.18): eight, from whole-slide encodes on
 /// an M5 Pro (2026-12-11): 1, 4, 8 and 16 took the same time before the Iris::SIMD kernels; after them a batch of one took
 /// slides of 11,817 and 17,628 finest tiles from 14.0 to 18.7 s and from 24.9 to 31.4 s, the encode's workers then handing
@@ -65,16 +91,32 @@ constexpr std::uint32_t ONNX_BATCH_TILES = 8;
 // to those a reader's ONNX Runtime computes (D39, D46). The uint8 graph's run in ONNX Runtime is ONNX's integer
 // arithmetic, exact, so its corrections are the same bits on every machine (D40, D41); a device's are held to
 // MODEL_AGREEMENT. A build with neither has no inference here, and check_cipher refuses the reference model in it.
-TrainedModel onnx_model_of (std::span<const std::uint8_t> onnx, std::uint32_t tile_length)
+TrainedModel onnx_model_of (std::span<const std::uint8_t> onnx, std::uint32_t tile_length, ModelRan* ran, CodeWith* pick)
 {
     TrainedModel model;
     model.onnx.assign(onnx.begin(), onnx.end());
 #if IRIS_SLIDE_DEVICE_HOOKS
-    device_hooks::DeviceModel device = device_hooks::model_inference(std::span(model.onnx), tile_length);
-    if (!device.run) throw std::runtime_error("the device hook made the slide's model with no run");
-    model.batch_tiles = device.batch_tiles;
-    model.correct = tensor_inference(std::move(device.run), tile_length);
-#elif IRIS_SLIDE_ONNX_RUNTIME
+    // The device's run where it makes the model; ONNX Runtime's where it refuses it or fails (no tier refuses to
+    // encode), the reason kept for the log.
+    try {
+        device_hooks::DeviceModel device = device_hooks::model_inference(std::span(model.onnx), tile_length);
+        if (!device.correct) throw std::runtime_error("the device hook made the slide's model with no run");
+        model.batch_tiles = device.batch_tiles;
+        model.correct = std::move(device.correct);
+        if (ran) {
+            ran->device_inference = true;
+            if (pick) *pick = std::move(device.code_with);
+        }
+        return model;
+    } catch (const std::exception& refused) {
+#if IRIS_SLIDE_ONNX_RUNTIME
+        if (ran) ran->fallback += std::string(ran->fallback.empty() ? "" : "; ") + "inference on ONNX Runtime: " + refused.what();
+#else
+        throw;
+#endif
+    }
+#endif
+#if IRIS_SLIDE_ONNX_RUNTIME
     const auto session = std::make_shared<const OnnxModel>(std::span(model.onnx), tile_length, OnnxDevice::CPU);
     model.batch_tiles = ONNX_BATCH_TILES;   // RTM Encode_29 (OrtBatched_45.18): [N, 48, cells, cells] a run
     model.correct = tensor_inference(
@@ -138,10 +180,10 @@ ModelInference tensor_inference (TensorInference run, std::uint32_t tile_length)
     };
 }
 
-TrainedModel model_of (const Model::Weights& weights, std::uint32_t tile_length)
+TrainedModel model_of (const Model::Weights& weights, std::uint32_t tile_length, ModelRan* ran, CodeWith* pick)
 {
     const auto model_bytes = Model::onnx_model(Model::fold(weights));
-    return onnx_model_of(model_bytes, tile_length);
+    return onnx_model_of(model_bytes, tile_length, ran, pick);
 }
 
 namespace {
@@ -244,24 +286,14 @@ bool is_validation_built () noexcept
 
 double tissue_score (std::span<const std::uint8_t> rgba, std::uint32_t length) noexcept
 {
-    const auto luminance = [rgba](std::size_t pixel) {
-        const std::uint8_t* rgb = &rgba[pixel * RGBA_BYTES];
-        // ITU-R BT.601's luma weights, in thousandths, so the sum stays in integers
-        constexpr std::uint32_t RED = 299U, GREEN = 587U, BLUE = 114U, THOUSANDTHS = 1000U;
-        return (RED * rgb[0] + GREEN * rgb[1] + BLUE * rgb[2]) / THOUSANDTHS;
-    };
-    const auto is_glass = [rgba, luminance](std::size_t pixel) {
-        const std::uint8_t* rgb = &rgba[pixel * RGBA_BYTES];
-        const std::uint8_t high = std::max({rgb[0], rgb[1], rgb[2]}), low = std::min({rgb[0], rgb[1], rgb[2]});
-        return luminance(pixel) >= GLASS_LUMINANCE && static_cast<std::uint32_t>(high - low) < GLASS_SPREAD;
-    };
+    const auto luminance = [rgba](std::size_t pixel) { return luminance_of(&rgba[pixel * RGBA_BYTES]); };
     // Each pixel that is not glass adds its luminance steps to its right and lower neighbours; the last row and column
     // have no such neighbours and add nothing.
     std::uint64_t luminance_steps = 0;
     for (std::uint32_t pixel_row = 0; pixel_row + 1 < length; ++pixel_row)
         for (std::uint32_t pixel_column = 0; pixel_column + 1 < length; ++pixel_column) {
             const std::size_t pixel = std::size_t{pixel_row} * length + pixel_column;
-            if (is_glass(pixel)) continue;
+            if (is_glass(&rgba[pixel * RGBA_BYTES])) continue;
             const auto here = static_cast<std::int64_t>(luminance(pixel));
             luminance_steps += static_cast<std::uint64_t>(std::abs(here - static_cast<std::int64_t>(luminance(pixel + 1))) +
                                                           std::abs(here - static_cast<std::int64_t>(luminance(pixel + length))));
@@ -277,23 +309,29 @@ std::vector<std::uint8_t> rgb_of (std::span<const std::uint8_t> rgba)
     return rgb;
 }
 
-TrainedModel model_of (const Model::QuantizedGraph& graph, std::uint32_t tile_length)
+TrainedModel model_of (const Model::QuantizedGraph& graph, std::uint32_t tile_length, ModelRan* ran, CodeWith* pick)
 {
     const auto model_bytes = Model::onnx_model(graph);
-    return onnx_model_of(model_bytes, tile_length);
+    return onnx_model_of(model_bytes, tile_length, ran, pick);
 }
 
 namespace {
 /// The model a slide carries from the reference model's trained weights, quantized as they ship: for MODEL_UINT8 the
 /// folded graph quantized (D41), its scales set on the training samples as a viewer decodes them, else the fp16 graph;
 /// how both the CPU's and a device's training end (DeviceTrainer_45.28).
-TrainedModel reference_model_of (const Model::Weights& weights, ModelPrecision precision, std::span<const ModelSample> train,
-                                 std::uint32_t tile_length, std::uint32_t concurrency)
+ReferenceModel reference_model_of (const Model::Weights& weights, ModelPrecision precision, std::span<const ModelSample> train,
+                                   std::uint32_t tile_length, std::uint32_t concurrency, ModelRan* ran)
 {
-    if (precision != ModelPrecision::MODEL_UINT8) return model_of(weights, tile_length);
+    ReferenceModel made;
+    if (precision != ModelPrecision::MODEL_UINT8) {
+        made.model = model_of(weights, tile_length, ran, &made.code_with);
+        return made;
+    }
     std::vector<std::span<const std::uint8_t>> calibration;
     for (const ModelSample& sample : train) calibration.push_back(sample.decoded);
-    return model_of(Model::quantize(Model::fold(weights), calibration, tile_length, std::max(1U, concurrency)), tile_length);
+    made.model = model_of(Model::quantize(Model::fold(weights), calibration, tile_length, std::max(1U, concurrency)), tile_length, ran,
+                          &made.code_with);
+    return made;
 }
 
 std::vector<Model::TrainingTile> training_tiles (std::span<const ModelSample> samples)
@@ -302,66 +340,86 @@ std::vector<Model::TrainingTile> training_tiles (std::span<const ModelSample> sa
     for (const ModelSample& sample : samples) tiles.push_back({.decoded = sample.decoded, .source = sample.source});
     return tiles;
 }
+
+/// The reference model trained on the CPU (`concurrency` threads) and completed with its model.
+void train_on_cpu (const ModelTrainingInfo& info, ModelPrecision precision, const ReferenceTrained& trained, ModelRan* ran)
+{
+    ReferenceModel model;
+    try {
+        const auto train = training_tiles(info.train);
+        const Model::TrainResult result = Model::train({.train = train, .tile_length = info.tile_length,
+                                                            .threads = std::max(1U, info.concurrency)});
+        model = reference_model_of(result.weights, precision, info.train.first(std::min<std::size_t>(info.train.size(), CODEBOOK_FIT_SAMPLES)),
+                                   info.tile_length, info.concurrency, ran);
+    } catch (const std::exception& error) {
+        trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the reference model did not train: ") + error.what()), {});
+        return;
+    }
+    trained(Result::success(), std::move(model));
+}
 } // namespace
 
-ModelTrainer reference_trainer (ModelPrecision precision)
+ReferenceTrainer reference_trainer (ModelPrecision precision, std::shared_ptr<ModelRan> ran)
 {
 #if IRIS_SLIDE_DEVICE_HOOKS
-    // RTM Encode_29 (DeviceTrainer_45.28): the parent build's device trains to the CPU trainer's own plan; the weights it
-    // hands back end as the CPU's do. What the device's completion reads is kept until it is called: the samples' bytes
-    // last that long (ModelTrainingInfo), and the lists of them and the plan are copied here.
-    return [precision](const ModelTrainingInfo& info, ModelTrained trained) {
+    // RTM Encode_29 (DeviceTrainer_45.28): the parent build's device trains to the CPU trainer's own schedule, on the
+    // samples' RGB8 as they are (no float tensors: TissueWeighted_47.7), DEVICE_TILES_PER_STEP tiles a step; the weights it
+    // hands back end as the CPU's do. Where the device
+    // fails, the CPU trains instead (no tier refuses to encode), the reason kept for the log. What the device's
+    // completion reads is kept until it is called.
+    return [precision, ran](const ModelTrainingInfo& info, ReferenceTrained trained) {
         struct Kept {
-            std::vector<ModelSample>         train, held_out;
-            std::vector<Model::TrainingTile> train_tiles, held_tiles;
+            ModelTrainingInfo                info;
+            std::vector<ModelSample>         train;
+            std::vector<Model::TrainingTile> train_tiles;
             Model::TrainDesc                 desc;
-            Model::TrainingPlan              plan;
-            std::uint32_t                    concurrency = 1;
+            Model::TrainingPlan              schedule;
+            std::vector<std::uint8_t>        decoded, source;   // the training tiles back to back, RGB8
         };
         const auto kept = std::make_shared<Kept>();
+        const auto on_cpu = [kept, precision, trained, ran](const std::string& why) {
+            if (ran) ran->fallback += std::string(ran->fallback.empty() ? "" : "; ") + "training on the CPU: " + why;
+            train_on_cpu(kept->info, precision, trained, ran.get());
+        };
         try {
             kept->train.assign(info.train.begin(), info.train.end());
-            kept->held_out.assign(info.held_out.begin(), info.held_out.end());
+            kept->info = info;
+            kept->info.train = kept->train;
             kept->train_tiles = training_tiles(kept->train);
-            kept->held_tiles = training_tiles(kept->held_out);
-            kept->desc = {.train = kept->train_tiles, .held_out = kept->held_tiles, .tile_length = info.tile_length};
-            kept->plan = Model::training_plan(kept->desc);
-            kept->concurrency = info.concurrency;
-            device_hooks::train_model(kept->desc.recipe, info.tile_length, kept->plan,
-                                      [kept, precision, trained](Result result, const Model::Weights& weights) {
+            kept->desc = {.train = kept->train_tiles, .tile_length = info.tile_length};
+            kept->desc.recipe.tiles = DEVICE_TILES_PER_STEP;
+            kept->schedule = Model::training_schedule(kept->desc);
+            for (const ModelSample& sample : kept->train) {
+                kept->decoded.insert(kept->decoded.end(), sample.decoded.begin(), sample.decoded.end());
+                kept->source.insert(kept->source.end(), sample.source.begin(), sample.source.end());
+            }
+            device_hooks::train_model(kept->desc.recipe, info.tile_length, kept->decoded, kept->source, kept->schedule,
+                                      [kept, precision, trained, ran, on_cpu](Result result, const Model::Weights& weights) {
                                           if (result.failed()) {
-                                              trained(std::move(result), {});
+                                              on_cpu(result.message);
                                               return;
                                           }
-                                          TrainedModel model;
+                                          ReferenceModel model;
                                           try {
                                               const Model::TrainResult ended = Model::finished(kept->desc, weights);
-                                              model = reference_model_of(ended.weights, precision, kept->train, kept->desc.tile_length,
-                                                                         kept->concurrency);
+                                              model = reference_model_of(ended.weights, precision,
+                                                                         std::span<const ModelSample>(kept->train).first(
+                                                                             std::min<std::size_t>(kept->train.size(), CODEBOOK_FIT_SAMPLES)),
+                                                                         kept->desc.tile_length,
+                                                                         kept->info.concurrency, ran.get());
                                           } catch (const std::exception& error) {
                                               trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the device's model did not end: ") + error.what()), {});
                                               return;
                                           }
+                                          if (ran) ran->device_trained = true;
                                           trained(Result::success(), std::move(model));
                                       });
         } catch (const std::exception& error) {
-            trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the reference model did not train on the device: ") + error.what()), {});
+            on_cpu(error.what());
         }
     };
 #else
-    return [precision](const ModelTrainingInfo& info, ModelTrained trained) {
-        TrainedModel model;
-        try {
-            const auto train = training_tiles(info.train), held = training_tiles(info.held_out);
-            const Model::TrainResult result = Model::train({.train = train, .held_out = held, .tile_length = info.tile_length,
-                                                                .threads = std::max(1U, info.concurrency)});
-            model = reference_model_of(result.weights, precision, info.train, info.tile_length, info.concurrency);
-        } catch (const std::exception& error) {
-            trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the reference model did not train: ") + error.what()), {});
-            return;
-        }
-        trained(Result::success(), std::move(model));
-    };
+    return [precision, ran](const ModelTrainingInfo& info, ReferenceTrained trained) { train_on_cpu(info, precision, trained, ran.get()); };
 #endif
 }
 
@@ -375,7 +433,10 @@ CipherCodebook fit_cipher_codebook (std::span<const ModelSample> train, std::spa
     std::vector<float> residuals(train.size() * cells * Codebook::VALUES);
     for (std::size_t sample = 0; sample < train.size(); ++sample)
         cell_residuals(train[sample].decoded, train[sample].source, corrections[sample], tile_length, &residuals[sample * cells * Codebook::VALUES]);
-    Codebook::Fitted fitted = Codebook::fit(residuals, entries, lambda, Codebook::SEED, threads);
+    std::vector<float> weights(residuals.size());   // TissueWeighted_47.7: the fit weighs each value by its pixel's opacity
+    for (std::size_t sample = 0; sample < train.size(); ++sample)
+        cell_weights(train[sample].source, tile_length, &weights[sample * cells * Codebook::VALUES]);
+    Codebook::Fitted fitted = Codebook::fit(residuals, entries, lambda, Codebook::SEED, threads, weights);
     RansTable table(fitted.precision, fitted.frequencies);
     return {.fitted = std::move(fitted), .table = std::move(table)};
 }
@@ -387,9 +448,19 @@ CodedTile code_tile (const CipherCodebook& codebook, std::span<const float> corr
     const std::size_t cells = Model::cells_of(tile_length);
     std::vector<float> residuals(cells * Codebook::VALUES);
     cell_residuals(decoded, source, corrections, tile_length, residuals.data());
+    std::vector<float> weights(residuals.size());   // TissueWeighted_47.7, as the fit
+    cell_weights(source, tile_length, weights.data());
+    std::vector<std::uint16_t> indices(cells);
+    Codebook::choose(codebook.fitted, residuals, lambda, indices, weights);
+    return code_indices(codebook, std::move(indices), lanes);
+}
+
+CodedTile code_indices (const CipherCodebook& codebook, std::vector<std::uint16_t> indices, std::uint8_t lanes)
+{
     CodedTile coded;
-    coded.indices.resize(cells);
-    if (Codebook::choose(codebook.fitted, residuals, lambda, coded.indices) == 0) return coded;
+    coded.indices = std::move(indices);
+    const std::size_t cells = coded.indices.size();
+    if (std::ranges::all_of(coded.indices, [](std::uint16_t index) { return index == 0; })) return coded;
     // 2. The indices coded into rANS lanes, in scratch sized for the worst case, a refill a cell.
     std::vector<std::uint8_t> scratch(rans_scratch_bytes(cells, lanes));
     coded.lanes.resize(lanes);

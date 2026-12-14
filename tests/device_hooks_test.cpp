@@ -19,6 +19,7 @@
 #include "IrisSlideEncoder.hpp"
 #include "IrisSlideEncoderCipher.hpp"
 #include "IrisSlideDeviceHooks.hpp"
+#include "IrisSlideEncoderFit.hpp"   // DEVICE_TILES_PER_STEP
 #include "IrisSlideCell.hpp"
 #include "encoder_log.hpp"
 #include "encoder_test_support.hpp"
@@ -37,9 +38,9 @@ struct PlayedDevice {
     std::vector<std::size_t>   models;   // the bytes of each model's graph
     std::vector<std::uint32_t> lengths;
     std::vector<std::uint32_t> calls;
-    bool                       is_contract_sized = true;
+    bool                       is_batch_sized = true;
     std::uint32_t              trainings = 0;
-    bool                       is_plan_whole = true;   // every step's tiles, Adam scalars and tensors there, from the recipe's start
+    bool                       is_plan_whole = true;   // every step's tiles and Adam scalars, the tiles as RGB8, from the recipe's start
     std::vector<std::uint8_t>  model;                  // the last model made on the device, its graph's bytes
     std::vector<std::thread>   threads;
     ~PlayedDevice()
@@ -54,7 +55,7 @@ PlayedDevice& device()
 }
 } // namespace
 
-// The hook, as a parent build defines it: every run writes binary16 zeros, no correction at all.
+// The hook, as a parent build defines it: every run writes zeros, no correction at all.
 namespace IrisSlide::device_hooks {
 DeviceModel model_inference(std::span<const std::uint8_t> onnx, std::uint32_t tile_length)
 {
@@ -64,13 +65,14 @@ DeviceModel model_inference(std::span<const std::uint8_t> onnx, std::uint32_t ti
         device().model.assign(onnx.begin(), onnx.end());
         device().lengths.push_back(tile_length);
     }
-    return {.run = [](const TensorBatch& batch, InferenceDone done) {
+    return {.correct = [](const InferenceBatch& batch, InferenceDone done) {
                 const std::lock_guard lock(device().mutex);
                 device().calls.push_back(batch.tiles);
+                const std::size_t pixels = std::size_t{batch.tiles} * batch.tile_length * batch.tile_length;
                 const std::size_t values = std::size_t{batch.tiles} * 48 * Model::cells_of(batch.tile_length);
-                device().is_contract_sized = device().is_contract_sized && batch.input.size() == values && batch.corrections.size() == values;
+                device().is_batch_sized = device().is_batch_sized && batch.decoded.size() == pixels * 3 && batch.corrections.size() == values;
                 device().threads.emplace_back([batch, done = std::move(done)] {
-                    std::fill(batch.corrections.begin(), batch.corrections.end(), std::uint16_t {0});
+                    std::fill(batch.corrections.begin(), batch.corrections.end(), 0.0F);
                     done(Iris::Result::success());
                 });
             },
@@ -87,16 +89,27 @@ Model::Weights played_weights(const Model::Weights& start)
     return weights;
 }
 
-void train_model(const Model::Recipe& recipe, std::uint32_t tile_length, const Model::TrainingPlan& plan, WeightsTrained done)
+void train_model(const Model::Recipe& recipe, std::uint32_t tile_length, std::span<const std::uint8_t> decoded,
+                 std::span<const std::uint8_t> source, const Model::TrainingPlan& schedule, WeightsTrained done)
 {
     const std::lock_guard lock(device().mutex);
     ++device().trainings;
-    const std::size_t steps = recipe.steps, values = plan.decoded.size();
+    // The schedule the CPU trainer makes, at the device's tiles a step, and the training tiles as their RGB8 (TissueWeighted_47.7):
+    // whole tiles, as many decoded as source, and no float tensors in the schedule.
+    const std::size_t steps = recipe.steps, bytes = decoded.size();
     const Model::Weights start = Model::initial_weights(recipe.seed);
-    device().is_plan_whole = plan.step_tiles.size() == steps * recipe.tiles && plan.adam.size() == steps && values > 0 &&
-                             values % Model::tile_bytes(tile_length) == 0 && plan.source.size() == values && plan.loss_scale > 0.F &&
-                             plan.start.first == start.first && plan.start.second == start.second;
-    device().threads.emplace_back([&plan, done = std::move(done)] { done(Iris::Result::success(), played_weights(plan.start)); });
+    device().is_plan_whole = recipe.tiles == DEVICE_TILES_PER_STEP && schedule.step_tiles.size() == steps * recipe.tiles &&
+                             schedule.adam.size() == steps && bytes > 0 && bytes % Model::tile_bytes(tile_length) == 0 && source.size() == bytes &&
+                             schedule.decoded.empty() && schedule.source.empty() && schedule.loss_scale > 0.F &&
+                             schedule.start.first == start.first && schedule.start.second == start.second;
+    device().threads.emplace_back([&schedule, done = std::move(done)] { done(Iris::Result::success(), played_weights(schedule.start)); });
+}
+
+// RTM Encode_34: the played device holds no tiles, so the encoder keeps them on the CPU, as a device without AV1
+// encode refuses them.
+DeviceTiles device_tiles(std::uint32_t /*tile_length*/)
+{
+    throw std::runtime_error("the played device holds no tiles");
 }
 } // namespace IrisSlide::device_hooks
 
@@ -122,14 +135,16 @@ TEST_CASE("Where a parent build defines the device hook, the reference model run
         CHECK(device().lengths == std::vector<std::uint32_t> {TILE});
         // 8 samples in one batch, then 24 finest tiles in three: every call the device's batch, [8, 48, 64, 64].
         CHECK(device().calls == std::vector<std::uint32_t>(4, DEVICE_BATCH));
-        CHECK(device().is_contract_sized);
+        CHECK(device().is_batch_sized);
     }
     const encoder_test::LogLines lines = encoder_test::read_log(folder.path / "tissue.av1.log");
     CHECK(encoder_test::value_of(lines, "trainer") == "device");
     CHECK(encoder_test::value_of(lines, "inference") == "device");
     CHECK(encoder_test::value_of(lines, "model_precision") == "uint8");   // a slide of one focal plane's default
-    // The device's corrections, none at all, are the ones the encoder used: the model leaves the held-out tiles as decoded.
-    CHECK(encoder_test::value_of(lines, "held_out_network_psnr_db") == encoder_test::value_of(lines, "held_out_decoded_psnr_db"));
+    // The device's corrections, none at all, are the ones the encoder used: the model leaves every tile as decoded, as the
+    // log's tissue-weighted PSNR says too (every sample trains, so none is held out to score).
+    CHECK(encoder_test::value_of(lines, "network_psnr_db") == encoder_test::value_of(lines, "decoded_psnr_db"));
+    CHECK(encoder_test::value_of(lines, "network_tissue_psnr_db") == encoder_test::value_of(lines, "decoded_tissue_psnr_db"));
 }
 
 TEST_CASE("Where a parent build defines the device hooks, the reference model trains on its device to the CPU trainer's plan, and the slide carries its weights", "[Encode_29]")
@@ -159,4 +174,45 @@ TEST_CASE("Where a parent build defines the device hooks, the reference model tr
     CHECK(device().trainings == trainings_before + 1);
     CHECK(device().is_plan_whole);
     CHECK(device().model == M::onnx_model(M::fold(expected)));
+}
+
+// RTM Encode_35 (EncodeTiers_47.11): the parent's tier where its hooks are built. A tier that does not apply is refused
+// by name; one that cannot start is passed over, the reason in the encode's log.
+TEST_CASE("Where a parent build's hooks are built, its tier is refused for JPEG tiles, a Z-stack or a source not stored as frames", "[Encode_35]")
+{
+    encoder_test::ScratchFolder folder;
+    IrisSlide::Encoder encoder;
+    const IrisSlide::LayerSize size {.width = 6 * TILE, .height = 4 * TILE};
+    IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path, .encoding = IrisSlide::TILE_ENCODING_JPEG,
+                                 .quality = 80, .concurrency = 4, .tier = IrisSlide::EncodeTier::PARENT};
+    const Iris::Result jpeg = IrisSlide::create_encoder(desc, {.samples = 8}, std::make_unique<TissueSource>(size, TissueSource::Stored {.frame_side = TILE}), encoder);
+    CHECK(jpeg.message.find("the parent tier is refused for TILE_ENCODING_JPEG tiles") != std::string::npos);
+    desc.encoding = IrisSlide::TILE_ENCODING_AV1;
+    desc.subsampling = IrisSlide::SUBSAMPLE_420;
+    const Iris::Result stack = IrisSlide::create_encoder(desc, {.samples = 8}, std::make_unique<TissueSource>(size, TissueSource::Stored {.frame_side = TILE, .planes = 3}), encoder);
+    CHECK(stack.message.find("the parent tier is refused for a Z-stack of 3 focal planes") != std::string::npos);
+    const Iris::Result unframed = IrisSlide::create_encoder(desc, {.samples = 8}, std::make_unique<TissueSource>(size), encoder);
+    CHECK(unframed.message.find("the parent tier is refused: the source is not stored as frames") != std::string::npos);
+    CHECK_FALSE(encoder);
+}
+
+TEST_CASE("Where the parent's device does not start, the encode takes the next tier and its log says why", "[Encode_35]")
+{
+    for (const IrisSlide::EncodeTier tier : {IrisSlide::EncodeTier::FIRST_THAT_STARTS, IrisSlide::EncodeTier::PARENT}) {
+        encoder_test::ScratchFolder folder;
+        IrisSlide::Encoder encoder;
+        const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path, .encoding = IrisSlide::TILE_ENCODING_AV1,
+                                           .quality = 80, .subsampling = IrisSlide::SUBSAMPLE_420, .concurrency = 4, .tier = tier};
+        const Iris::Result created = IrisSlide::create_encoder(desc, {.model = IrisSlide::EncoderModel::MODEL_NONE},
+            std::make_unique<TissueSource>(IrisSlide::LayerSize {.width = 6 * TILE, .height = 4 * TILE}, TissueSource::Stored {.frame_side = TILE}), encoder);
+        INFO(created.message);
+        REQUIRE(created.succeeded());
+        REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
+        const IrisSlide::EncoderProgress progress = encoder_test::wait_for(encoder);
+        INFO(progress.error);
+        REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+        const encoder_test::LogLines lines = encoder_test::read_log(folder.path / "tissue.av1.log");
+        CHECK(encoder_test::value_of(lines, "tier") == "cpu");
+        CHECK(encoder_test::value_of(lines, "tier_fallback") == "parent: the played device holds no tiles");
+    }
 }

@@ -70,6 +70,7 @@ class EncoderArguments(unittest.TestCase):
             "-s", str(folder / "src" / "grid_8x8" / "grid_8x8.dcm"),
             "-o", str(folder / "iris" / "step4"),
             "-e", "av1",
+            "-q", "90",
             "--layer-step", "4",
             "--model", "none",
         ])

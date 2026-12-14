@@ -2,7 +2,7 @@
 //  IrisEncoderPython.cpp
 //  Iris
 //
-//  Iris.Encoder's native module: the encoder's public API (IrisSlideCore.hpp), every failing
+//  Iris.Encoder's native module: the encoder's public API (IrisSlideEncode.hpp), every failing
 //  Result raised as RuntimeError with its message, so a script cannot miss a refusal.
 //
 #include "IrisSlideEncoderCipher.hpp"
@@ -41,7 +41,8 @@ EncoderHandle create (const std::string& source, const std::string& destination,
                       std::uint64_t layer_step, const std::map<std::string, std::string>& i2s_attributes,
                       std::uint64_t i2s_version, const std::string& encoding, std::uint64_t effort,
                       const std::string& model, std::uint64_t codebook_entries, double codebook_lambda, std::uint64_t samples,
-                      bool validate, const std::string& precision, bool ssim)
+                      bool validate, const std::string& precision, bool ssim, const std::string& tier,
+                      const std::string& write_order)
 {
     // Python's int is unbounded: each is range-checked before it narrows (raised as ValueError),
     // so a large number is refused instead of wrapped.
@@ -56,7 +57,9 @@ EncoderHandle create (const std::string& source, const std::string& destination,
                                  .memory_budget = memory_budget,
                                  .concurrency   = IrisSlide::narrowed<std::uint32_t>(concurrency, "concurrency"),
                                  .layer_step    = IrisSlide::narrowed<std::uint32_t>(layer_step, "layer step"),
-                                 .effort        = IrisSlide::narrowed<IrisSlide::Effort>(effort, "effort")};
+                                 .effort        = IrisSlide::narrowed<IrisSlide::Effort>(effort, "effort"),
+                                 .write_order   = IrisSlide::write_order_of(write_order),   // RTM Encode_12 (TileWriteOrder_5.15)
+                                 .tier          = IrisSlide::tier_of(tier)};                 // RTM Encode_35
     // RTM Encode_22, Encode_24 (PythonEncodeTrains_32.7): the slide's model, the reference model or
     // none, and whether ONNX Runtime checks it first. A trainer of the caller's own stays C++'s: the
     // encoder calls its inference on every worker at once, which a Python callable would serialise on
@@ -131,7 +134,13 @@ PYBIND11_MODULE(encoder, m)
           py::arg("precision") = std::string(),
           // RTM Encode_25 (ScoreOnce_45.5): appended likewise. Score the finest layer's SSIM through ONNX Runtime and
           // write it in the log; refused by the core in a build configured without IRIS_SLIDE_ONNX_RUNTIME.
-          py::arg("ssim") = CIPHER_DEFAULTS.log_ssim);
+          py::arg("ssim") = CIPHER_DEFAULTS.log_ssim,
+          // RTM Encode_35 (EncodeTiers_47.11): appended likewise. Where one-plane AV1 tiles are made: 'first' (the
+          // fastest the build carries that starts), 'parent', 'vulkan' or 'cpu', as the command line's --tier.
+          py::arg("tier") = std::string(IrisSlide::tier_name(DEFAULTS.tier)),
+          // RTM Encode_12 (TileWriteOrder_5.15): appended likewise. The tiles' order in the file, 'row' (the same
+          // bytes every run) or 'completion', as the command line's --write-order.
+          py::arg("write_order") = std::string("row"));
     m.def("dispatch_encoder", [](const EncoderHandle& e) { raise_if_failed(IrisSlide::dispatch_encoder(e.encoder)); },
           "Starts the encode and returns; raises when the encoder was already dispatched", py::arg("encoder"));
     m.def("encoder_progress", [](const EncoderHandle& e) {

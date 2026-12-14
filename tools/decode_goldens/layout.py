@@ -36,6 +36,10 @@ class Encoding(StrEnum):
 
 
 # The two sources: one focal plane, and the five-plane Z-stack made from the same window.
+# The quality every golden is encoded at, named, since the command's own default is 80 (CommandDefaults_45.34), as
+# tests/encode_goldens_case.cmake and the golden tests name it.
+GOLDEN_QUALITY = 90
+
 SINGLE_PLANE = "grid_8x8"
 Z_STACK = "grid_8x8_z5"
 SOURCES = (SINGLE_PLANE, Z_STACK)

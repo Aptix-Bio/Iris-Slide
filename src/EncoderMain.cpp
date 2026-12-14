@@ -76,6 +76,10 @@ std::string help ()
         "      --subsampling S      chroma subsampling: 444, 422 or 420 (default {} for jpeg; av1 is 420 alone)\n"
         "      --layer-step N       the scale between written layers, a power of two from 2 (default {})\n"
         "      --effort N           how hard to work on each tile, 0 (fastest) to 6 (slowest, usually smallest); av1 only (default {})\n"
+        "      --tier NAME          where one-plane AV1 tiles are made: first (the fastest this build carries that starts),\n"
+        "                           parent, vulkan or cpu (default first)\n"
+        "      --write-order NAME   the tiles' order in the file: row, the same bytes every run and a row one range of the file,\n"
+        "                           or completion, each tile as it is made (default row)\n"
         "      --memory-budget GIB  memory held at once at most, less under memory pressure (default: half of physical memory)\n"
         "  -c, --concurrency N      worker threads (default: every core, {} here)\n"
         "      --model NAME         the slide's model, trained on its own tiles and written in its cipher: reference or none (default reference)\n"
@@ -83,7 +87,7 @@ std::string help ()
         "                           focal plane, fp16 for a Z-stack)\n"
         "      --codebook N         the codebook's entries, added after the model; 0 for none (default {})\n"
         "      --lambda X           the codebook's rate weight: a cell's entry costs its squared error plus X times its bits (default {})\n"
-        "      --samples N          the tiles the model trains on, a quarter held out (default {})\n"
+        "      --samples N          the tiles the model trains on, none held out (default {})\n"
         "      --validate on|off    run the trained model through ONNX Runtime before embedding it (default off; needs a build with IRIS_SLIDE_ONNX_RUNTIME=ON)\n"
         "      --ssim on|off        score the finest layer's SSIM through ONNX Runtime and write it in the log; PSNR is always\n"
         "                           scored (default off; needs a build with IRIS_SLIDE_ONNX_RUNTIME=ON)\n"
@@ -241,6 +245,8 @@ Request request_of (int argc, char const* argv[])
             desc.quality = IrisSlide::narrowed<IrisSlide::Quality>(number_of(flag, value), "quality");
         else if (flag == "--effort")   // RTM Encode_16
             desc.effort = IrisSlide::narrowed<IrisSlide::Effort>(number_of(flag, value), "effort");
+        else if (flag == "--write-order") desc.write_order = IrisSlide::write_order_of(value);   // RTM Encode_12 (TileWriteOrder_5.15)
+        else if (flag == "--tier") desc.tier = IrisSlide::tier_of(value);   // RTM Encode_35 (EncodeTiers_47.11)
         else if (flag == "--layer-step")
             desc.layer_step = IrisSlide::narrowed<std::uint32_t>(number_of(flag, value), "layer step");
         else if (flag == "-c" || flag == "--concurrency")

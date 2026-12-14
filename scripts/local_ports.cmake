@@ -1,5 +1,5 @@
 # VcpkgCaching_2 (DownstreamThroughPorts_2.10; RTM Build_05): build Iris-Slide against a local
-# checkout of Iris-Headers or Iris-File-Extension, in place of the commit its port pins. Iris-Headers'
+# checkout of Iris-Headers, Iris-File-Extension or Iris-HTJ2K, in place of the commit its port pins. Iris-Headers'
 # and IFE's own CI build Iris-Slide against the change under review this way (Iris-Headers'
 # downstream.yml), which FETCHCONTENT_SOURCE_DIR_<NAME> did before the ports.
 #
@@ -9,7 +9,7 @@
 # the source: a cached package built from other source is never restored for it. Configure with
 # -DVCPKG_OVERLAY_PORTS=<OUT>, which vcpkg reads before vcpkg-configuration.json's overlays.
 #
-# Usage: cmake -DOUT=<dir> [-DIRIS_HEADERS=<checkout>] [-DIRIS_FILE_EXTENSION=<checkout>]
+# Usage: cmake -DOUT=<dir> [-DIRIS_HEADERS=<checkout>] [-DIRIS_FILE_EXTENSION=<checkout>] [-DIRIS_HTJ2K=<checkout>]
 #              -P scripts/local_ports.cmake
 cmake_minimum_required(VERSION 3.27)
 cmake_path(GET CMAKE_CURRENT_LIST_DIR PARENT_PATH root)
@@ -49,6 +49,9 @@ endif()
 if(IRIS_FILE_EXTENSION)
     local_port(iris-file-extension "${IRIS_FILE_EXTENSION}")
 endif()
-if(NOT IRIS_HEADERS AND NOT IRIS_FILE_EXTENSION)
-    message(FATAL_ERROR "local_ports: name a checkout, -DIRIS_HEADERS=<dir> or -DIRIS_FILE_EXTENSION=<dir>")
+if(IRIS_HTJ2K)
+    local_port(iris-htj2k "${IRIS_HTJ2K}")
+endif()
+if(NOT IRIS_HEADERS AND NOT IRIS_FILE_EXTENSION AND NOT IRIS_HTJ2K)
+    message(FATAL_ERROR "local_ports: name a checkout, -DIRIS_HEADERS=<dir>, -DIRIS_FILE_EXTENSION=<dir> or -DIRIS_HTJ2K=<dir>")
 endif()

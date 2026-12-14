@@ -30,10 +30,6 @@ else()
     set(iris_slide_onnx_default OFF)
 endif()
 option(IRIS_SLIDE_ONNX_RUNTIME "Run a slide's model through ONNX Runtime: read_tile's cipher and the encoder's check (vcpkg.json's onnxruntime feature)" ${iris_slide_onnx_default})
-# RTM Encode_29 (DeviceHooks_45.4, ARCHITECTURE D42 amended 2026-12-11): the encoder trains and infers the
-# reference model through a trainer a parent build defines for its GPU device (src/IrisSlideDeviceHooks.hpp).
-# A parent build that sets it links that definition into every target that compiles the encoder; the open
-# build leaves it off and calls no hook.
 # RTM Testing_01 (TestsCapped_45.30): the most any test runs, in seconds. A test that hangs fails by this timeout
 # instead of holding a run for ctest's default of 1,500 seconds; iris_slide_cap_tests gives every test of a folder
 # this TIMEOUT, and tests/check_test_timeouts.cmake checks it. 180 by default, since an encode is held to 3 minutes a
@@ -45,10 +41,17 @@ function(iris_slide_cap_tests)
         set_tests_properties(${tests} PROPERTIES TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
     endif()
 endfunction()
-option(IRIS_SLIDE_DEVICE_HOOKS "Train and infer the encoder's reference model through the device hook a parent build defines" OFF)
-# RTM Encode_29 (DeviceInference_45.27, DeviceTrainer_45.28): the parent build's library that defines the device hooks, which
-# the encoder links where IRIS_SLIDE_DEVICE_HOOKS is set; a target the parent may define after Iris-Slide is added.
-set(IRIS_SLIDE_DEVICE_HOOKS_LIBRARY "" CACHE STRING "The parent build's library defining the device hooks, linked into the encoder")
+# RTM Build_12, Encode_29 (DeviceHooks_45.4, ARCHITECTURE D42 amended 2026-12-11): one setting names a parent build's
+# device, IRIS_SLIDE_DEVICE_CMAKE, a CMake file of the parent's that defines the library of the device hooks
+# (src/IrisSlideDeviceHooks.hpp) and names it in IRIS_SLIDE_DEVICE_HOOKS_LIBRARY; it is included once the encoder's
+# targets are made, and the encoder then trains, infers and holds its tiles through those hooks (IRIS_SLIDE_DEVICE_HOOKS,
+# derived from it). The parent brings its library's own dependencies. Without one, the encoder's model infers through
+# ONNX Runtime and its tiles take the open build's tiers.
+set(IRIS_SLIDE_DEVICE_CMAKE "" CACHE FILEPATH "A parent build's CMake file defining the library of its device hooks")
+set(IRIS_SLIDE_DEVICE_HOOKS OFF)
+if (IRIS_SLIDE_DEVICE_CMAKE AND IRIS_BUILD_ENCODER)
+    set(IRIS_SLIDE_DEVICE_HOOKS ON)
+endif()
 
 # VcpkgCaching_2 (RTM Build_01, Build_05): every dependency, first-party and third-party, comes
 # from vcpkg.json through cmake/toolchains/vcpkg.cmake, prebuilt from vcpkg's binary cache,
@@ -70,6 +73,19 @@ if (IRIS_SLIDE_BUILD_TESTS)
 endif()
 if (IRIS_SLIDE_ONNX_RUNTIME)
     list(APPEND VCPKG_MANIFEST_FEATURES onnxruntime)
+endif()
+# RTM Decode_15, Encode_36, Encode_37, Encode_38: Iris-HTJ2K, from its port (ports/iris-htj2k), decodes HTJ2K source
+# frames on the CPU, OpenJPEG decoding any frame it refuses and every JPEG 2000 frame. With IRIS_SLIDE_VULKAN_VIDEO its GPU
+# stages are built too, and run on the open build's one Vulkan device, which also encodes AV1 tiles where the platform
+# offers Vulkan video encode; the device is loaded at run time, so the build links no Vulkan loader.
+option(IRIS_SLIDE_USE_IRIS_HTJ2K "Decode HTJ2K source frames with Iris-HTJ2K (vcpkg.json's iris-htj2k feature)" OFF)
+option(IRIS_SLIDE_VULKAN_VIDEO "With IRIS_SLIDE_USE_IRIS_HTJ2K: the open build's Vulkan device, its HTJ2K frame decode and AV1 tile encode" ON)
+if (IRIS_BUILD_ENCODER AND IRIS_SLIDE_USE_IRIS_HTJ2K)
+    if (IRIS_SLIDE_VULKAN_VIDEO)
+        list(APPEND VCPKG_MANIFEST_FEATURES iris-htj2k-gpu)
+    else()
+        list(APPEND VCPKG_MANIFEST_FEATURES iris-htj2k)
+    endif()
 endif()
 
 function(get_codec_version)
@@ -189,6 +205,20 @@ if (IRIS_BUILD_ENCODER)
     # RTM Dicom_05: OpenJPEG decodes JPEG 2000 and HTJ2K source frames (ARCHITECTURE D17).
     find_package(OpenJPEG CONFIG REQUIRED)
     list(APPEND IrisSlideEncoderDependencies openjp2)
+    # The tests hold Iris-HTJ2K's kernels to OpenJPEG whether or not the encoder decodes with them (RTM Decode_15).
+    if (IRIS_SLIDE_USE_IRIS_HTJ2K OR IRIS_SLIDE_BUILD_TESTS)
+        find_package(IrisHtj2k CONFIG REQUIRED)
+    endif()
+    if (IRIS_SLIDE_USE_IRIS_HTJ2K)
+        add_library(IrisSlideHtj2k INTERFACE)
+        target_link_libraries(IrisSlideHtj2k INTERFACE Iris::Htj2k)
+        target_compile_definitions(IrisSlideHtj2k INTERFACE IRIS_SLIDE_IRIS_HTJ2K=1)
+        list(APPEND IrisSlideEncoderDependencies IrisSlideHtj2k)
+        if (IRIS_SLIDE_VULKAN_VIDEO AND NOT IrisHtj2k_GPU)
+            message(FATAL_ERROR "IRIS_SLIDE_VULKAN_VIDEO needs Iris-HTJ2K's GPU stages, which the IrisHtj2k package found "
+                                "(${IrisHtj2k_DIR}) does not carry: its port's gpu feature builds them")
+        endif()
+    endif()
     # RTM Encode_13: libaom encodes AV1 tiles and libyuv converts them to 4:2:0 (ARCHITECTURE D22).
     find_package(AOM CONFIG REQUIRED)
     find_package(libyuv CONFIG REQUIRED)
@@ -314,7 +344,7 @@ function(iris_slide_compile_settings target)
     endif()
 endfunction()
 # RTM Encode_29: the settings a target compiling the encoder's sources takes beside those: whether it calls
-# the device hook (IRIS_SLIDE_DEVICE_HOOKS), which the parent build that sets the option defines.
+# the device hooks (IRIS_SLIDE_DEVICE_HOOKS, set where IRIS_SLIDE_DEVICE_CMAKE names the parent's file, which defines them).
 function(iris_slide_encoder_settings target)
     target_compile_definitions(${target} PRIVATE IRIS_SLIDE_DEVICE_HOOKS=$<BOOL:${IRIS_SLIDE_DEVICE_HOOKS}>)
 endfunction()
@@ -325,7 +355,7 @@ add_library(
 iris_slide_compile_settings(IrisSlideLib)
 # RTM Api_04, Api_09, Phantom_01: Iris-Slide's own public headers, installed beside Iris-Headers'.
 target_sources(IrisSlideLib PUBLIC FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/include
-               FILES ${PROJECT_SOURCE_DIR}/include/IrisSlideTiles.hpp ${PROJECT_SOURCE_DIR}/include/IrisSlideEncoderCipher.hpp
+               FILES ${PROJECT_SOURCE_DIR}/include/IrisSlideTiles.hpp ${PROJECT_SOURCE_DIR}/include/IrisSlideEncode.hpp ${PROJECT_SOURCE_DIR}/include/IrisSlideEncoderCipher.hpp
                      ${PROJECT_SOURCE_DIR}/include/IrisSlideCipherAppend.hpp ${PROJECT_SOURCE_DIR}/include/IrisSlideRemote.hpp)
 set_target_properties(
     IrisSlideLib 
@@ -392,12 +422,21 @@ if (IRIS_BUILD_ENCODER AND (IRIS_BUILD_SHARED OR IRIS_BUILD_STATIC))
         PRIVATE ${IrisSlideEncoderDependencies}
     )
     if (IRIS_SLIDE_DEVICE_HOOKS)
+        include(${IRIS_SLIDE_DEVICE_CMAKE})   # the parent's device library, named in IRIS_SLIDE_DEVICE_HOOKS_LIBRARY
         if (NOT IRIS_SLIDE_DEVICE_HOOKS_LIBRARY)
-            message(FATAL_ERROR "IRIS_SLIDE_DEVICE_HOOKS is set with no IRIS_SLIDE_DEVICE_HOOKS_LIBRARY: the encoder needs the parent's library that defines the hooks")
+            message(FATAL_ERROR "IRIS_SLIDE_DEVICE_CMAKE (${IRIS_SLIDE_DEVICE_CMAKE}) set no IRIS_SLIDE_DEVICE_HOOKS_LIBRARY: the encoder needs the parent's library that defines the hooks")
         endif()
         target_link_libraries(IrisSlideEncoder PRIVATE ${IRIS_SLIDE_DEVICE_HOOKS_LIBRARY})
     endif()
     set(IrisSlideTargets ${IrisSlideTargets} IrisSlideEncoder)
+    # RTM Encode_36, Encode_37, Encode_38: the open build's one Vulkan device, loaded at run time (no link to a Vulkan
+    # loader), its HTJ2K frame decode and its AV1 tile encode, used where no parent build's device holds the tiles.
+    if (IRIS_SLIDE_VULKAN_VIDEO AND IRIS_SLIDE_USE_IRIS_HTJ2K)
+        target_sources(IrisSlideEncoder PRIVATE ${SLIDE_SOURCE_DIR}/IrisSlideVulkanVideo.cpp ${SLIDE_SOURCE_DIR}/IrisSlideGpuDevice.cpp
+                       ${SLIDE_SOURCE_DIR}/IrisSlideGpuFrames.cpp)
+        target_link_libraries(IrisSlideEncoder PRIVATE Iris::Htj2k Vulkan::Headers)
+        target_compile_definitions(IrisSlideEncoder PRIVATE IRIS_SLIDE_VULKAN_VIDEO=1)
+    endif()
     # ClinicalStreamAppend_6.9: a slide's clinical stream appended to a copy of it.
     add_executable (
         IrisSlideClinical

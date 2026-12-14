@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "IrisSlideCore.hpp"
+#include "IrisSlideEncode.hpp"
 
 namespace IrisSlide {
 
@@ -41,8 +42,7 @@ struct ModelSample {
 /// completion is called, so a trainer that returns first keeps a copy of the struct.
 struct ModelTrainingInfo {
     std::uint32_t                  tile_length = 0;   ///< every sample's edge in pixels, a multiple of 4
-    std::span<const ModelSample>   train;             ///< the tiles to train on
-    std::span<const ModelSample>   held_out;          ///< the tiles held out of training, to score on; may be none
+    std::span<const ModelSample>   train;             ///< the tiles to train on, every one (none is held out, decided 2026-12-13)
     std::uint32_t                  concurrency = 1;   ///< the encode's worker threads, which the trainer may use
 };
 
@@ -130,12 +130,14 @@ enum class ModelPrecision : std::uint8_t {
                    ///< arithmetic gives the same corrections, and so the same slide, on every machine
 };
 
-/// The codebook size and rate an encode's cipher takes when the caller names none (decided
-/// 2026-12-02: 16 entries at lambda 30, about half a bit a cell on the test slide), and the tissue
-/// tiles it trains on, a quarter held out.
+/// The codebook size and rate an encode's cipher takes when the caller names none (16 entries, decided 2026-12-02; lambda
+/// 10 since 2026-12-13, the knee of a sweep of tissue-weighted PSNR against size on RMS2402 and RMS2272 once the pick
+/// weighed each value by its tissue weight, where 30 left the codebook almost unused), and the most the model trains on:
+/// every tile of the candidates' grid (24 x 24) with tissue, none held out (the model fitted to its own slide on purpose,
+/// decided 2026-12-13).
 constexpr std::uint32_t CODEBOOK_ENTRIES_DEFAULT = 16;
-constexpr float         CODEBOOK_LAMBDA_DEFAULT  = 30.F;
-constexpr std::uint32_t MODEL_SAMPLES_DEFAULT  = 64;
+constexpr float         CODEBOOK_LAMBDA_DEFAULT  = 10.F;
+constexpr std::uint32_t MODEL_SAMPLES_DEFAULT  = 576;
 
 /// The cipher an encode lays down in the slide before the tile table that points at it.
 struct EncoderCipher {
@@ -150,17 +152,17 @@ struct EncoderCipher {
     /// The rate's weight: a cell takes the entry least in squared error (8-bit units, over its 48
     /// values) plus lambda times the entry's bits.
     float            codebook_lambda  = CODEBOOK_LAMBDA_DEFAULT;
-    std::uint32_t    samples          = MODEL_SAMPLES_DEFAULT;     ///< tissue tiles chosen to train on, a quarter held out
+    std::uint32_t    samples          = MODEL_SAMPLES_DEFAULT;     ///< the grid's tissue tiles, best first, none held out
     ModelTrainer     trainer          = nullptr;                   ///< required with MODEL_CALLER, null otherwise
     /// Run the trained model through ONNX Runtime before it is embedded: it must load, take and give
-    /// the contract's tensors, and agree with its `correct` on the held-out samples. Needs a build
+    /// the contract's tensors, and agree with its `correct` on the samples the codebook is fitted to. Needs a build
     /// configured with IRIS_SLIDE_ONNX_RUNTIME=ON; refused otherwise.
     bool             validate         = false;
-    /// Score the finest layer's SSIM against the source too, as decoded, with the model and as drawn, and write it in
-    /// the encode's log (`decoded_ssim`, `network_ssim`, `codebook_ssim`, `final_ssim`); PSNR is always scored. Off by
-    /// default, since SSIM cost an encode more than its model's inference (decided 2026-12-11); computed by ONNX
-    /// Runtime, so it needs a build configured with IRIS_SLIDE_ONNX_RUNTIME=ON, and is refused otherwise. Read with
-    /// any model, MODEL_NONE included.
+    /// RTM Encode_25 (ScoreOnce_45.5): score the finest layer's SSIM against the source too, as decoded, with the model
+    /// and as drawn, and write it in the encode's log (`decoded_ssim`, `network_ssim`, `codebook_ssim`, `final_ssim`);
+    /// PSNR is always scored. Off by default, since SSIM cost an encode more than its model's inference (decided
+    /// 2026-12-11); computed by ONNX Runtime, so it needs a build configured with IRIS_SLIDE_ONNX_RUNTIME=ON, and is
+    /// refused otherwise. Read with any model, MODEL_NONE included.
     bool             log_ssim         = false;
 };
 

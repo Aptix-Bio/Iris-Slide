@@ -1,0 +1,18 @@
+{
+  "name": "iris-htj2k",
+  "version-date": "2026-12-14",
+  "description": "Iris-HTJ2K (Aptix-Bio): HTJ2K decoding through Iris::SIMD, and its GPU stages for a device the consumer supplies",
+  "homepage": "https://github.com/Aptix-Bio/Iris-HTJ2K",
+  "license": "MIT",
+  "dependencies": [
+    "highway",
+    "iris-headers",
+    { "name": "vcpkg-cmake", "host": true },
+    { "name": "vcpkg-cmake-config", "host": true }
+  ],
+  "features": {
+    "gpu": {
+      "description": "The GPU stages' shaders and recording functions (IRIS_HTJ2K_GPU); Slang's compiler, slangc, found through VULKAN_SDK or PATH"
+    }
+  }
+}

@@ -53,6 +53,33 @@ inline Encoding encoding_of (std::string_view text)
     throw std::invalid_argument("encoding \"" + std::string(text) + "\" is not jpeg or av1");
 }
 
+// RTM Encode_35: the tiers' names, as the command line, the Python binding and the encode's log give them.
+inline const char* tier_name (EncodeTier tier) noexcept
+{
+    switch (tier) {
+        case EncodeTier::FIRST_THAT_STARTS: return "first";
+        case EncodeTier::PARENT:            return "parent";
+        case EncodeTier::VULKAN:            return "vulkan";
+        case EncodeTier::CPU:               return "cpu";
+    }
+    return "unknown";
+}
+/// The tier @p text names; throws std::invalid_argument naming any other.
+inline EncodeTier tier_of (std::string_view text)
+{
+    for (const EncodeTier tier : {EncodeTier::FIRST_THAT_STARTS, EncodeTier::PARENT, EncodeTier::VULKAN, EncodeTier::CPU})
+        if (text == tier_name(tier)) return tier;
+    throw std::invalid_argument("tier \"" + std::string(text) + "\" is not first, parent, vulkan or cpu");
+}
+
+// RTM Encode_12 (TileWriteOrder_5.15): the write order's names, as the command line takes them.
+inline TileWriteOrder write_order_of (std::string_view text)
+{
+    if (text == "row") return TileWriteOrder::ROW_ORDER;
+    if (text == "completion") return TileWriteOrder::COMPLETION_ORDER;
+    throw std::invalid_argument("write order \"" + std::string(text) + "\" is not row or completion");
+}
+
 // RTM Encode_20
 /// The reference model's precision and the word callers type for it, which the encode's log also
 /// writes (D41).

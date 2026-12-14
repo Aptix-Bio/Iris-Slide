@@ -46,6 +46,10 @@ public:
     std::uint32_t planes () const noexcept override { return _planes; }
     void read_tile (std::uint32_t x, std::uint32_t y, std::span<std::uint8_t> rgba) override;
     std::uint64_t read_scratch_bytes () const noexcept override;
+    std::optional<FrameGrid> frame_grid () const noexcept override;
+    void decode_frame_rgb (std::uint32_t column, std::uint32_t row, std::uint32_t plane, std::span<std::uint8_t> rgb) override;
+    std::span<const std::uint8_t> frame_codestream (std::uint32_t column, std::uint32_t row, std::uint32_t plane,
+                                                    std::vector<std::uint8_t>& joined) override;
 
 private:
     /// Plane @p plane of tile (x, y): its frames read, decoded and re-cut.

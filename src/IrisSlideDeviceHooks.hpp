@@ -1,51 +1,141 @@
 /**
  * @file IrisSlideDeviceHooks.hpp
- * @brief The slide's model run on the contract's tensors, by ONNX Runtime or a parent build's GPU device, and the
- * device hooks a parent build defines (DeviceHooks_45.4, DeviceInference_45.27, DeviceTrainer_45.28).
+ * @brief The device hooks a parent build defines: the slide's model run, trained and coded on its GPU device, and the
+ * encoder's tiles held there (DeviceHooks_45.4, DeviceInference_45.27, DeviceTrainer_45.28).
  *
  * RTM Encode_29
  *
- * ARCHITECTURE D42, amended 2026-12-11: a build of Iris-Slide that sets IRIS_SLIDE_DEVICE_HOOKS (CMake's option of the
- * same name) runs the slide's model on the parent build's own GPU device, through the hook a parent build defines here,
- * in place of ONNX Runtime; the open build leaves the option off, compiles no call to it, and carries no GPU code.
+ * ARCHITECTURE D42, amended 2026-12-11: a build of Iris-Slide whose parent names its device library
+ * (IRIS_SLIDE_DEVICE_CMAKE, which sets IRIS_SLIDE_DEVICE_HOOKS) runs the slide's model on the parent build's own GPU
+ * device, through the hooks a parent build defines here, in place of ONNX Runtime; the open build compiles no call to
+ * them, and runs its own GPU work, where it has any, on its own device (OpenDevice_47.13).
  *
- * Both run the model on the contract's tensors alone (TensorInference): a batch of tiles is the contract's input,
- * [B, 48, cells, cells] binary16, each value / 255, packed by Iris-Slide's Iris::SIMD kernels, and its corrections the
- * same shape, unpacked by them (decided 2026-12-11 by the maintainer: one shared path, in batches). The device's hook
- * names the batch its dispatch runs fastest at, and the encoder hands it the finest tiles that many a call; its
- * corrections are held to D40's tolerance of the CPU's (MODEL_AGREEMENT).
+ * The device's hook corrects the encoder's batches as they are, RGB8 tiles in and float corrections out
+ * (DeviceModel::correct, a ModelInference), with no packing into the contract's tensors on the CPU (amended 2026-12-14 by
+ * the maintainer: the shared tensor path of 2026-12-11, which no parent used, is removed). The hook names the batch its
+ * dispatch runs fastest at, and the encoder hands it the finest tiles that many a call; its corrections are held to D40's
+ * tolerance of the CPU's (MODEL_AGREEMENT).
  *
- * The reference model trains there too, from the CPU trainer's own plan (Model::TrainingPlan): the training tiles as the
- * same [T, 48, cells, cells] tensors, each step's tiles and Adam scalars, the loss's scale and the starting weights,
- * made by the code the CPU trainer steps on, so only the arithmetic moves to the device; the weights it hands back are
- * quantized, scored, folded and written by the CPU trainer's own code. They are held to D40's tolerance, the CPU's
- * keeping its bits.
+ * The reference model trains there too, to the CPU trainer's own schedule (Model::training_schedule): the training tiles
+ * as their RGB8, each step's tiles and Adam scalars, the loss's scale and the starting weights, made by the code the CPU
+ * trainer steps on, so only the arithmetic moves to the device; the weights it hands back are quantized, scored, folded
+ * and written by the CPU trainer's own code.
  *
  * The Iris Slide Encoder is licensed under the MIT software license.
  */
 #ifndef IrisSlideDeviceHooks_hpp
 #define IrisSlideDeviceHooks_hpp
+#include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <span>
+#include <string>
+#include <vector>
 #include "IrisSlideEncoderCipher.hpp"
 #include "IrisSlideModel.hpp"
 
 namespace IrisSlide {
-/// One run of the slide's model on the contract's tensors: `tiles` tiles `tile_length` a side, `input` the contract's
-/// input [tiles, 48, cells, cells] binary16 bits (each value / 255, Model::to_contract's layout) and `corrections` as
-/// many binary16 values for the run to write, the contract's output. The spans stay valid until the run's completion
-/// is called; the struct itself only during the call.
-struct TensorBatch {
+/// RTM Encode_34: a tile held in the parent build's device memory, named by the device; NO_TILE_SLOT for none.
+using TileSlot = std::uint32_t;
+constexpr TileSlot NO_TILE_SLOT = ~0u;
+
+/// RTM Encode_39: a batch of finest tiles coded on the device after the model: `tiles` tiles as decoded
+/// and as the source holds them, each RGB8 row-major, back to back, or, where `slots` is given, each tile's slot holding
+/// both on the device (DeviceTiles_47.8); written before done: each 4 x 4 cell's codebook
+/// entry (cells row-major, tile after tile), each tile's squared error drawn with the model and with the codebook, and
+/// the same weighted by each value's tissue weight (Model::tissue_weight), with the weights' sum (TissueWeighted_47.7).
+struct CodeBatch {
     std::uint32_t                  tiles = 0;
-    std::uint32_t                  tile_length = 0;
-    std::span<const std::uint16_t> input;
-    std::span<std::uint16_t>       corrections;
+    std::span<const TileSlot>      slots;
+    std::span<const std::uint8_t>  decoded;
+    std::span<const std::uint8_t>  source;
+    std::span<std::uint16_t>       indices;
+    std::span<std::uint64_t>       model_squared;
+    std::span<std::uint64_t>       drawn_squared;
+    std::span<double>              model_tissue_squared;
+    std::span<double>              drawn_tissue_squared;
+    std::span<std::uint64_t>       tissue_weight;
+};
+/// A run of the model and the codebook's pick on a CodeBatch, completed as a ModelInference is.
+using ModelCode = std::function<void(const CodeBatch& batch, InferenceDone done)>;
+/// The pick made with a fitted codebook: each entry's 48 applied values, then each entry's bits, at `lambda`.
+using CodeWith = std::function<ModelCode(std::span<const float> applied, std::span<const float> bits, float lambda)>;
+
+/// RTM Encode_34: pixels where the device left them, valid while `holder` is kept. The device reuses their memory
+/// once every holder of it is let go, so a consumer copies what it keeps, off the device's thread, and lets go.
+struct HeldPixels {
+    std::shared_ptr<const void>   holder;
+    std::span<const std::uint8_t> pixels;
 };
 
-/// A run of the slide's model on a TensorBatch: it calls @p done once, from any thread, before it returns or after, as
-/// a ModelInference does; one that throws has not called it. Called on the encoder's workers, several at once.
-using TensorInference = std::function<void(const TensorBatch& batch, InferenceDone done)>;
+/// RTM Encode_34: a rectangle of a source frame written into a base tile: frame pixels (frame_x, frame_y),
+/// `width` x `height`, to (tile_x, tile_y) of the tile the caller names `tile` (its own key, the same for every piece of
+/// one tile). The device whitens a tile's slot the first time a piece names it, so what no frame covers is white.
+struct FramePiece {
+    std::uint32_t tile = 0;
+    std::uint32_t frame_x = 0, frame_y = 0;
+    std::uint32_t tile_x = 0, tile_y = 0;
+    std::uint32_t width = 0, height = 0;
+};
+/// One frame for the device's tiles: its HTJ2K codestream, decoded on the device, or its pixels decoded already
+/// (interleaved RGB8, the batch's columns x rows), and the pieces it writes. The spans stay valid until the batch's
+/// completion is called.
+struct FrameWrite {
+    std::span<const std::uint8_t> codestream;
+    std::span<const std::uint8_t> rgb;
+    std::span<const FramePiece>   pieces;
+};
+/// What a frame batch wrote: a flag a frame, 1 where its pieces are written and 0 where the device did not decode its
+/// codestream (a part of HTJ2K its stages do not take), whose pixels the caller writes again; and each piece's tile's
+/// slot, the batch's pieces in order.
+struct FramesWritten {
+    std::vector<std::uint8_t> written;
+    std::vector<TileSlot>     slots;
+};
+/// A tile above the base reduced on the device (D15's reduction, the same bytes as reduce_2x): the slots of its window
+/// below, rows and columns from (first_column, first_row), 4 x 4 row-major, NO_TILE_SLOT outside the layer below; the
+/// layer below's size and this layer's, and the tile's column and row.
+struct TileReduce {
+    std::array<TileSlot, 16> window {};
+    std::uint32_t            first_column = 0, first_row = 0;
+    std::uint32_t            below_width = 0, below_height = 0;
+    std::uint32_t            width = 0, height = 0;
+    std::uint32_t            column = 0, row = 0;
+};
+/// What a tile's encode on the device asks to have back beside its stream: nothing more; its reconstruction's squared
+/// error against its source, plain and tissue-weighted (TissueWeighted_47.7); or those and both its tiles on the host (its
+/// source, then its reconstruction, each RGB8), for a caller that scores them itself.
+enum class TileScore : std::uint8_t { NONE, SCORED, SCORED_WITH_PIXELS };
+/// A tile's encode: its stream, a whole AV1 temporal unit; the scores TileScore asked for; the error the device met,
+/// with no stream.
+struct TileEncoded {
+    std::vector<std::uint8_t> stream;
+    std::uint64_t             squared = 0;
+    double                    tissue_squared = 0.0;
+    std::uint64_t             tissue_weight = 0;
+    HeldPixels                pixels;
+    std::string               error;
+};
+/// RTM Encode_34: the encoder's tiles held by the parent build's device from the frame decode to the codebook's pick.
+/// Each call hands its work over and returns; its completion is called once, later, from the device's thread.
+/// Any thread, several at once.
+struct DeviceTiles {
+    /// Frames written into base tiles, at most `frames_max` a batch, each `columns` x `rows`.
+    std::function<void(std::uint32_t columns, std::uint32_t rows, std::span<const FrameWrite> frames,
+                       std::function<void(Result result, FramesWritten written)> done)> write_frames;
+    /// A tile above the base made from its window below, into a slot of its own.
+    std::function<void(const TileReduce& reduce, std::function<void(Result result, TileSlot slot)> done)> reduce;
+    /// A tile encoded as AV1 at q-index @p qindex (0-255) from its slot, its slot read in place.
+    std::function<void(TileSlot slot, std::uint32_t qindex, TileScore score, std::function<void(TileEncoded encoded)> done)> encode;
+    /// A slot let go: the caller's last use of it is complete.
+    std::function<void(TileSlot slot)> release;
+    std::uint32_t frames_max = 0;
+    std::uint32_t slots_max = 0;   ///< the most tiles the device holds at once, which the caller keeps its tiles within
+    /// The multiple of columns a source's frames must be for write_frames to take them; the encoder passes a source whose
+    /// frames are not over to the next tier.
+    std::uint32_t frame_columns_multiple = 1;
+};
 
 /// Whether this build runs the slide's model through the device hook.
 constexpr bool is_device_hooks_built () noexcept
@@ -62,8 +152,11 @@ constexpr bool is_device_hooks_built () noexcept
 namespace IrisSlide::device_hooks {
 /// A model on the parent build's device: its run and the tiles a call it runs fastest at, 1 to INFERENCE_BATCH_MAX.
 struct DeviceModel {
-    TensorInference run = nullptr;
+    /// RTM Encode_29: the model's run on the encoder's batches as they are, RGB8 tiles in and float corrections out.
+    ModelInference  correct = nullptr;
     std::uint32_t   batch_tiles = 1;
+    /// RTM Encode_39: where set, the codebook's pick on the device too, once a codebook is fitted.
+    CodeWith        code_with = nullptr;
 };
 
 /// The slide's model @p onnx, any trainer's, a MODEL_CONTRACT_RGB_CORRECTIONS graph read only during the call, made on
@@ -75,11 +168,18 @@ DeviceModel model_inference (std::span<const std::uint8_t> onnx, std::uint32_t t
 /// first and the trained weights, not yet quantized.
 using WeightsTrained = std::function<void(Result result, const Model::Weights& weights)>;
 
-/// Trains the reference model on the parent build's device to @p recipe from @p plan, for tiles @p tile_length a side:
-/// from plan.start, each step s over every cell of the tiles plan.step_tiles names, [recipe.tiles, 48, cells, cells],
-/// the CPU trainer's forward pass, its loss scaled by plan.loss_scale and Adam at plan.adam[s]; then calls @p done. The
-/// plan lasts until @p done is called. Defined by the parent build; any thread.
-void train_model (const Model::Recipe& recipe, std::uint32_t tile_length, const Model::TrainingPlan& plan, WeightsTrained done);
+/// Trains the reference model on the parent build's device to @p recipe, for tiles @p tile_length a side, on the training
+/// tiles @p decoded and @p source (RGB8 row-major, tile after tile, as decoded and as the source holds them): from
+/// schedule.start, each step s over every cell of the tiles schedule.step_tiles names, [recipe.tiles, 48, cells, cells],
+/// the CPU trainer's forward pass, its loss scaled by schedule.loss_scale and each pixel's by its tissue weight (Model::tissue_weight),
+/// and Adam at schedule.adam[s]; then calls @p done. The tiles and the schedule (Model::training_schedule, no tensors)
+/// last until @p done is called. Defined by the parent build; any thread.
+void train_model (const Model::Recipe& recipe, std::uint32_t tile_length, std::span<const std::uint8_t> decoded,
+                  std::span<const std::uint8_t> source, const Model::TrainingPlan& schedule, WeightsTrained done);
+
+/// RTM Encode_34: the encoder's tiles on the parent build's device for tiles @p tile_length a side; throws
+/// std::exception naming what the device lacks (no AV1 encode). Defined by the parent build; any thread.
+DeviceTiles device_tiles (std::uint32_t tile_length);
 } // namespace IrisSlide::device_hooks
 #endif
 

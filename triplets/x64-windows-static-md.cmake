@@ -16,7 +16,13 @@ set(VCPKG_TARGET_ARCHITECTURE x64)
 set(VCPKG_CRT_LINKAGE dynamic)
 set(VCPKG_LIBRARY_LINKAGE static)
 set(VCPKG_BUILD_TYPE release)
-if(PORT STREQUAL "aom")
+# - openjpeg is compiled by clang-cl too (2026-12-13): its SSE2 wavelet paths are gated on __SSE2__, which MSVC never
+#   defines for x64, so MSVC's build of it runs the scalar wavelet.
+# - Iris-HTJ2K's GPU stages are compiled by Slang's compiler, slangc, which its build finds through VULKAN_SDK.
+if(PORT STREQUAL "iris-htj2k")
+    set(VCPKG_ENV_PASSTHROUGH_UNTRACKED VULKAN_SDK)
+endif()
+if(PORT STREQUAL "aom" OR PORT STREQUAL "openjpeg")
     # aom's compiler, clang-cl, is named and checked in the chainloaded toolchain alone, so vcpkg
     # detects it and aom's package hash follows its binary (AomCompilerHash_27.20); a toolchain
     # file turns vcpkg's Visual Studio environment off by default, and clang-cl needs it.

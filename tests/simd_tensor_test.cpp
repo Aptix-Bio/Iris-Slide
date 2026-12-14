@@ -3,6 +3,7 @@
 // compiled and supported Highway target, at tile lengths whose cells are and are not a whole number of vectors, so the
 // kernels' scalar tails are checked too. The references are the formulas the scalar walks computed before the kernels.
 #include <cmath>
+#include <concepts>
 #include <cstdint>
 #include <random>
 #include <string>
@@ -39,6 +40,7 @@ std::vector<std::uint8_t> random_bytes(std::size_t count, std::mt19937& random)
 
 /// Runs @p each once on every compiled and supported target, the dispatch forced to it.
 template <class Each>
+    requires std::invocable<Each&>
 void on_every_target(Each&& each)
 {
     const std::vector<std::int64_t> targets = hwy::SupportedAndGeneratedTargets();
@@ -56,7 +58,7 @@ void on_every_target(Each&& each)
 TEST_CASE("A tile packs into the model's tensor as v / 255 in float32 and binary16, the scalar bits on every target", "[Encode_19][Encode_29]")
 {
     std::mt19937 random(SEED);
-    on_every_target([&] {
+    on_every_target([&random] {
         for (const std::uint32_t length : LENGTHS) {
             INFO(length << " pixels a side");
             const std::size_t bytes = std::size_t{length} * length * 3;
@@ -81,7 +83,7 @@ TEST_CASE("A tile's binary16 corrections unpack to float32 in RGB order, the sca
 {
     std::mt19937 random(SEED + 1);
     std::uniform_real_distribution<float> correction(-0.5F, 0.5F);
-    on_every_target([&] {
+    on_every_target([&random, &correction] {
         for (const std::uint32_t length : LENGTHS) {
             INFO(length << " pixels a side");
             const std::size_t bytes = std::size_t{length} * length * 3;
@@ -109,7 +111,7 @@ TEST_CASE("Drawn values and their squared error equal Model::drawn_value's on ev
     std::mt19937 random(SEED + 2);
     std::uniform_real_distribution<float> correction(-0.3F, 0.3F);
     std::uniform_real_distribution<double> entry(-20.0, 20.0);
-    on_every_target([&] {
+    on_every_target([&random, &correction, &entry] {
         for (const std::size_t count : {std::size_t{1}, std::size_t{7}, std::size_t{48}, std::size_t{767}, std::size_t{768}}) {
             INFO(count << " values");
             const std::vector<std::uint8_t> decoded = random_bytes(count, random), source = random_bytes(count, random);

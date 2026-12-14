@@ -45,6 +45,23 @@
         "protobuf"
       ]
     },
+    "iris-htj2k": {
+      "description": "Iris-HTJ2K decodes HTJ2K source frames on the CPU (IRIS_SLIDE_USE_IRIS_HTJ2K=ON)",
+      "dependencies": [
+        "iris-htj2k"
+      ]
+    },
+    "iris-htj2k-gpu": {
+      "description": "Iris-HTJ2K with its GPU stages, for the open build's Vulkan device (IRIS_SLIDE_USE_IRIS_HTJ2K=ON and IRIS_SLIDE_VULKAN_VIDEO=ON)",
+      "dependencies": [
+        {
+          "name": "iris-htj2k",
+          "features": [
+            "gpu"
+          ]
+        }
+      ]
+    },
     "python": {
       "description": "The Python modules (IRIS_BUILD_PYTHON=ON): pybind11, its headers and CMake files only (ports/pybind11)",
       "dependencies": [
@@ -61,8 +78,9 @@
       ]
     },
     "tests": {
-      "description": "The tests (TestHarness_1): Catch2",
+      "description": "The tests (TestHarness_1): Catch2, and Iris-HTJ2K, whose kernels Decode_15 holds to OpenJPEG",
       "dependencies": [
+        "iris-htj2k",
         "catch2"
       ]
     }

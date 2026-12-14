@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -24,6 +25,7 @@
 #include "IrisSlideEncoder.hpp"
 #include "IrisSlideEncoderOptions.hpp"
 #include "IrisSlideReduce.hpp"
+#include "encoder_log.hpp"
 #include "encoder_test_support.hpp"
 #include "IrisSlideClinical.hpp"
 #include "IrisSlideEncoderCipher.hpp"
@@ -97,12 +99,14 @@ std::size_t files_in(const std::filesystem::path& folder)
 /// Encodes a PatternSource of @p size into @p folder and waits for it to end.
 IrisSlide::EncoderProgress encode(IrisSlide::LayerSize size, const std::filesystem::path& folder,
                                 std::uint64_t budget = 0, std::uint32_t concurrency = std::thread::hardware_concurrency(),
-                                std::uint32_t layer_step = 2, IrisSlide::Encoding encoding = IrisSlide::TILE_ENCODING_JPEG)
+                                std::uint32_t layer_step = 2, IrisSlide::Encoding encoding = IrisSlide::TILE_ENCODING_JPEG,
+                                IrisSlide::TileWriteOrder write_order = IrisSlide::TileWriteOrder::ROW_ORDER)
 {
     IrisSlide::Encoder encoder;
     IrisSlide::EncoderDesc desc {.source = folder / "pattern.dcm", .destination = folder,
                                  .memory_budget = budget, .concurrency = concurrency, .layer_step = layer_step};
     desc.encoding = encoding;
+    desc.write_order = write_order;
     if (encoding == IrisSlide::TILE_ENCODING_AV1) desc.subsampling = IrisSlide::SUBSAMPLE_420;   // AV1 is 4:2:0 alone (D22)
     const auto created = IrisSlide::create_encoder(desc, NO_CIPHER, std::make_unique<PatternSource>(size), encoder);
     INFO(created.message);
@@ -156,9 +160,8 @@ TEST_CASE("A descriptor naming no encoding, quality or subsampling encodes AV1 t
     CHECK(info.encoding == IrisSlide::TILE_ENCODING_AV1);
     std::filesystem::path log_path = done.file;
     log_path.replace_extension(".log");
-    std::ifstream log(log_path);
-    const std::string text {std::istreambuf_iterator<char>(log), std::istreambuf_iterator<char>()};
-    CHECK_THAT(text, ContainsSubstring("quality = 80\n"));
+    // The log read through a mapping, as every file is (encoder_log.hpp).
+    CHECK(encoder_test::value_of(encoder_test::read_log(log_path), "quality") == "80");
 }
 
 TEST_CASE("Each subsampling name reads as its enumerator and back", "[Encode_09]")
@@ -380,6 +383,36 @@ TEST_CASE("A dispatch that cannot make its file fails, and the encoder can still
     CHECK(progress.state == IrisSlide::EncoderState::FAILED);
     CHECK(IrisSlide::interrupt_encoder(encoder).failed());   // refused by name: there is no active encode
     encoder.reset();
+}
+
+TEST_CASE("Completion order writes the tiles row order writes, in another order", "[Encode_12]")
+{
+    // TileWriteOrder_5.15 (decided 2026-12-13): each tile written as it is made, for an encode the write limits. The file
+    // is the same size and every tile of every layer reads back as row order's; only where each lies differs.
+    const ScratchFolder rows, completion;
+    const IrisSlide::LayerSize size {.width = 2300, .height = 2100};
+    const auto a = encode(size, rows.path);
+    const auto b = encode(size, completion.path, 0, std::thread::hardware_concurrency(), 2, IrisSlide::TILE_ENCODING_JPEG,
+                          IrisSlide::TileWriteOrder::COMPLETION_ORDER);
+    CHECK(std::filesystem::file_size(a.file) == std::filesystem::file_size(b.file));
+    const auto slide_a = IrisSlide::open_slide({.filePath = a.file.string()});
+    const auto slide_b = IrisSlide::open_slide({.filePath = b.file.string()});
+    REQUIRE(slide_a);
+    REQUIRE(slide_b);
+    IrisSlide::SlideInfo info;
+    REQUIRE(IrisSlide::get_slide_info(slide_a, info).succeeded());
+    std::size_t tiles = 0;
+    for (std::uint32_t layer = 0; layer < info.extent.layers.size(); ++layer)
+        for (std::uint32_t tile = 0; tile < info.extent.layers[layer].xTiles * info.extent.layers[layer].yTiles; ++tile) {
+            const auto read_a = IrisSlide::read_slide_tile({.slide = slide_a, .layerIndex = layer, .tileIndex = tile, .desiredFormat = Iris::FORMAT_R8G8B8A8});
+            const auto read_b = IrisSlide::read_slide_tile({.slide = slide_b, .layerIndex = layer, .tileIndex = tile, .desiredFormat = Iris::FORMAT_R8G8B8A8});
+            REQUIRE(read_a);
+            REQUIRE(read_b);
+            REQUIRE(read_a->size() == read_b->size());
+            CHECK(std::memcmp(read_a->data(), read_b->data(), read_a->size()) == 0);
+            ++tiles;
+        }
+    CHECK(tiles == 1 + 4 + 9 + 25 + 81);
 }
 
 TEST_CASE("One worker and every worker give the same bytes", "[Encode_12]")

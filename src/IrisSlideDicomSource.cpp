@@ -90,6 +90,29 @@ std::uint64_t DicomSource::read_scratch_bytes () const noexcept
     return (across * down + 1) * std::uint64_t{_grid.frame.columns} * _grid.frame.rows * RGB_BYTES;
 }
 
+
+// RTM Encode_13
+std::optional<Source::FrameGrid> DicomSource::frame_grid () const noexcept
+{
+    return FrameGrid {.frame_columns = _grid.frame.columns, .frame_rows = _grid.frame.rows, .frames_across = _frames_across,
+                      .frames_down = static_cast<std::uint32_t>(_frames_per_plane / _frames_across)};
+}
+
+void DicomSource::decode_frame_rgb (std::uint32_t column, std::uint32_t row, std::uint32_t plane, std::span<std::uint8_t> rgb)
+{
+    std::vector<std::uint8_t> joined;   // a frame in several fragments is joined here
+    decode_frame(_codec, _color, _index.frame(static_cast<std::uint32_t>(plane * _frames_per_plane + std::uint64_t{row} * _frames_across + column), joined),
+                 _grid.frame, rgb);
+}
+
+// RTM Encode_36
+std::span<const std::uint8_t> DicomSource::frame_codestream (std::uint32_t column, std::uint32_t row, std::uint32_t plane,
+                                                           std::vector<std::uint8_t>& joined)
+{
+    if (_codec != SourceCodec::HTJ2K || _color != FrameColor::YCBCR) return {};
+    return _index.frame(static_cast<std::uint32_t>(plane * _frames_per_plane + std::uint64_t{row} * _frames_across + column), joined);
+}
+
 void DicomSource::read_tile (std::uint32_t x, std::uint32_t y, std::span<std::uint8_t> rgba)
 {
     // RTM Encode_13: one plane after another, each from its own run of frames, into its own slice.

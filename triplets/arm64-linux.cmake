@@ -6,3 +6,7 @@ set(VCPKG_CRT_LINKAGE dynamic)
 set(VCPKG_LIBRARY_LINKAGE static)
 set(VCPKG_BUILD_TYPE release)
 set(VCPKG_CMAKE_SYSTEM_NAME Linux)
+# Iris-HTJ2K's GPU stages are compiled by Slang's compiler, slangc, which its build finds through VULKAN_SDK.
+if(PORT STREQUAL "iris-htj2k")
+    set(VCPKG_ENV_PASSTHROUGH_UNTRACKED VULKAN_SDK)
+endif()

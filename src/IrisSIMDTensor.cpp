@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <concepts>
 #include <vector>
 
 #include "IFE_Bytes.hpp"       // Iris::File::float_to_half and half_to_float, the scalar tails' binary16
@@ -52,6 +53,7 @@ using detail::plane_of;
 /// One tile row @p y of @p tile into the tensor, each value / 255 in float32, handed to @p store(plane offset, cell
 /// column, vector of float32 values) for whole vectors and to @p store_one for the columns past them.
 template <class Store, class StoreOne>
+    requires std::invocable<StoreOne&, std::size_t, std::size_t, float>
 HWY_INLINE void pack_row (const std::uint8_t* tile, std::size_t length, std::size_t y, std::uint8_t* channels, Store&& store, StoreOne&& store_one)
 {
     const hn::ScalableTag<float> df;
@@ -77,7 +79,7 @@ HWY_INLINE void pack_row (const std::uint8_t* tile, std::size_t length, std::siz
         blue[x] = row[x * CHANNELS + 2];
     }
     // Each channel row into its four column phases, a cell column a lane.
-    const auto unit = [&](hn::Vec<decltype(d8)> values) { return hn::Div(hn::ConvertTo(df, hn::PromoteTo(d32, values)), hn::Set(df, detail::EIGHT_BIT)); };
+    const auto unit = [df, d32](hn::Vec<decltype(d8)> values) { return hn::Div(hn::ConvertTo(df, hn::PromoteTo(d32, values)), hn::Set(df, detail::EIGHT_BIT)); };
     const std::size_t row_phase = y % CELL_SIDE, offset = (y / CELL_SIDE) * cells;
     for (std::size_t ch = 0; ch < CHANNELS; ++ch) {
         const std::uint8_t* channel = channels + ch * length;
@@ -105,8 +107,8 @@ void tile_to_tensor_f16 (const std::uint8_t* tile, std::uint32_t length, std::ui
     std::vector<std::uint8_t> channels(std::size_t{length} * CHANNELS);
     for (std::size_t y = 0; y < length; ++y)
         pack_row(tile, length, y, channels.data(),
-                 [&](std::size_t p, std::size_t at, hn::Vec<decltype(df)> v) { hn::StoreU(hn::DemoteTo(dh, v), dh, halves + p * plane + at); },
-                 [&](std::size_t p, std::size_t at, float v) { tensor[p * plane + at] = Iris::File::float_to_half(v); });
+                 [dh, halves, plane](std::size_t p, std::size_t at, hn::Vec<decltype(df)> v) { hn::StoreU(hn::DemoteTo(dh, v), dh, halves + p * plane + at); },
+                 [tensor, plane](std::size_t p, std::size_t at, float v) { tensor[p * plane + at] = Iris::File::float_to_half(v); });
 }
 
 void tile_to_tensor_f32 (const std::uint8_t* tile, std::uint32_t length, float* tensor)
@@ -116,37 +118,51 @@ void tile_to_tensor_f32 (const std::uint8_t* tile, std::uint32_t length, float* 
     std::vector<std::uint8_t> channels(std::size_t{length} * CHANNELS);
     for (std::size_t y = 0; y < length; ++y)
         pack_row(tile, length, y, channels.data(),
-                 [&](std::size_t p, std::size_t at, hn::Vec<decltype(df)> v) { hn::StoreU(v, df, tensor + p * plane + at); },
-                 [&](std::size_t p, std::size_t at, float v) { tensor[p * plane + at] = v; });
+                 [df, tensor, plane](std::size_t p, std::size_t at, hn::Vec<decltype(df)> v) { hn::StoreU(v, df, tensor + p * plane + at); },
+                 [tensor, plane](std::size_t p, std::size_t at, float v) { tensor[p * plane + at] = v; });
+}
+
+/// Channel @p ch of a tile row's cells, its four column phases at @p offset of their planes (`plane` values each, row phase
+/// @p row_phase) of @p tensor, into @p channel, `cells` x CELL_SIDE values; whether every value is finite.
+HWY_INLINE bool unpack_channel (const std::uint16_t* tensor, std::size_t plane, std::size_t cells, std::size_t row_phase, std::size_t offset,
+                                std::size_t ch, float* channel)
+{
+    const hn::ScalableTag<float> df;
+    const hn::Rebind<hwy::float16_t, decltype(df)> dh;
+    const hn::Rebind<std::uint16_t, decltype(df)> du;
+    // A binary16 with every exponent bit set is infinite or NaN. Its bits are tested, since a target with no conversion
+    // instructions (SSE2) promotes those to finite values.
+    constexpr std::uint16_t HALF_EXPONENT_BITS = 0x7C00;
+    const auto exponent = hn::Set(du, HALF_EXPONENT_BITS);
+    const std::size_t lanes = hn::Lanes(df);
+    bool finite = true;
+    const auto load = [&finite, tensor, plane, row_phase, offset, ch, df, dh, du, exponent](std::size_t phase, std::size_t i) {
+        const auto bits = hn::LoadU(du, tensor + plane_of(row_phase, phase, ch) * plane + offset + i);
+        finite = finite && hn::AllFalse(du, hn::Eq(hn::And(bits, exponent), exponent));
+        return hn::PromoteTo(df, hn::BitCast(dh, bits));
+    };
+    std::size_t i = 0;
+    for (; i + lanes <= cells; i += lanes) hn::StoreInterleaved4(load(0, i), load(1, i), load(2, i), load(3, i), df, channel + i * CELL_SIDE);
+    for (; i < cells; ++i)
+        for (std::size_t phase = 0; phase < CELL_SIDE; ++phase) {
+            const float v = Iris::File::half_to_float(tensor[plane_of(row_phase, phase, ch) * plane + offset + i]);
+            finite = finite && std::isfinite(v);
+            channel[i * CELL_SIDE + phase] = v;
+        }
+    return finite;
 }
 
 bool tensor_f16_to_tile (const std::uint16_t* tensor, std::uint32_t length, float* tile)
 {
     const hn::ScalableTag<float> df;
-    const hn::Rebind<hwy::float16_t, decltype(df)> dh;
     const std::size_t lanes = hn::Lanes(df), cells = length / CELL_SIDE, plane = cells * cells;
-    const auto* halves = reinterpret_cast<const hwy::float16_t*>(tensor);
     std::vector<float> channels(std::size_t{length} * CHANNELS);
     bool finite = true;
     for (std::size_t y = 0; y < length; ++y) {
         const std::size_t row_phase = y % CELL_SIDE, offset = (y / CELL_SIDE) * cells;
         // The four column phases of each channel into its channel row.
-        for (std::size_t ch = 0; ch < CHANNELS; ++ch) {
-            float* channel = channels.data() + ch * length;
-            const auto load = [&](std::size_t phase, std::size_t i) {
-                const auto v = hn::PromoteTo(df, hn::LoadU(dh, halves + plane_of(row_phase, phase, ch) * plane + offset + i));
-                finite = finite && hn::AllTrue(df, hn::IsFinite(v));
-                return v;
-            };
-            std::size_t i = 0;
-            for (; i + lanes <= cells; i += lanes) hn::StoreInterleaved4(load(0, i), load(1, i), load(2, i), load(3, i), df, channel + i * CELL_SIDE);
-            for (; i < cells; ++i)
-                for (std::size_t phase = 0; phase < CELL_SIDE; ++phase) {
-                    const float v = Iris::File::half_to_float(tensor[plane_of(row_phase, phase, ch) * plane + offset + i]);
-                    finite = finite && std::isfinite(v);
-                    channel[i * CELL_SIDE + phase] = v;
-                }
-        }
+        for (std::size_t ch = 0; ch < CHANNELS; ++ch)
+            finite = unpack_channel(tensor, plane, cells, row_phase, offset, ch, channels.data() + ch * length) && finite;
         // The channel rows into the tile's RGB row.
         float* row = tile + y * length * CHANNELS;
         std::size_t x = 0;

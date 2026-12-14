@@ -102,7 +102,7 @@ IrisSlide::Encoder start(std::unique_ptr<IrisSlide::Source> source, const std::f
 /// the codebook is then fitted to the decode's own error.
 struct Seen {
     std::uint32_t tile_length = 0;
-    std::size_t   train = 0, held_out = 0;
+    std::size_t   train = 0;
     bool          sample_sizes = true;
 };
 IrisSlide::TrainedModel stub_model()
@@ -138,7 +138,6 @@ TEST_CASE("A caller's trainer is handed the tissue samples and completes later f
         .trainer = [seen, &trainer_thread](const IrisSlide::ModelTrainingInfo& info, IrisSlide::ModelTrained trained) {
             seen->tile_length = info.tile_length;
             seen->train = info.train.size();
-            seen->held_out = info.held_out.size();
             for (const auto& sample : info.train)
                 seen->sample_sizes = seen->sample_sizes && sample.decoded.size() == std::size_t{TILE} * TILE * 3 && sample.source.size() == sample.decoded.size();
             // As an asynchronous operation completes: later, from another thread, the initiating call
@@ -154,8 +153,7 @@ TEST_CASE("A caller's trainer is handed the tissue samples and completes later f
     INFO(progress.error);
     REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
     CHECK(seen->tile_length == TILE);
-    CHECK(seen->train == 6);        // 8 samples: every fourth, 2, held out
-    CHECK(seen->held_out == 2);
+    CHECK(seen->train == 8);        // 8 samples, every one trained on (decided 2026-12-13: none held out)
     CHECK(seen->sample_sizes);
 
     const IrisSlide::Slide slide = open_written(folder.path);
@@ -376,7 +374,7 @@ TEST_CASE("A model's run takes each batch as the contract's binary16 tensors, B 
     std::vector<float> corrections(VALUES, -1.F);
     std::atomic<int> completions = 0;
     std::string message;
-    inference({.tile_length = LENGTH, .tiles = TILES, .decoded = decoded, .corrections = corrections}, [&](const Iris::Result& result) {
+    inference({.tile_length = LENGTH, .tiles = TILES, .decoded = decoded, .corrections = corrections}, [&message, &completions](const Iris::Result& result) {
         message = result.message;
         CHECK(result.succeeded());
         ++completions;
@@ -404,7 +402,7 @@ TEST_CASE("A model's run takes each batch as the contract's binary16 tensors, B 
         Iris::Result last = Iris::Result::success();
         IrisSlide::tensor_inference(run, LENGTH)({.tile_length = tile_length, .tiles = tiles,
                                                   .decoded = std::span(decoded).first(out.size()), .corrections = out},
-                                                 [&](Iris::Result result) { ++calls; last = std::move(result); });
+                                                 [&calls, &last](Iris::Result result) { ++calls; last = std::move(result); });
         INFO(names);
         CHECK(calls == 1);
         CHECK(last.failed());
@@ -708,10 +706,11 @@ TEST_CASE("A Z-stack's model is trained on its in-focus plane, the one Iris-Slid
     const LogLines lines = read_log(folder.path / "tissue.av1.log");
     CHECK(value_of(lines, "trainer") == "cpu");
     CHECK(value_of(lines, "model_precision") == "fp16");   // a Z-stack's default (OrtInference_45.14)
-    const double held_decoded = std::stod(value_of(lines, "held_out_decoded_psnr_db"));
-    INFO("held-out decoded PSNR " << held_decoded << " dB");
-    CHECK(held_decoded < FLAT_PLANE_PSNR_DB);   // the tissue's samples, where a flat plane's are all but lossless
+    // A model at all: samples taken from the first plane, which holds no tissue, would have left the slide without one.
     CHECK(std::stod(value_of(lines, "network_psnr_db")) > 0.0);
+    const double tissue_decoded = std::stod(value_of(lines, "decoded_tissue_psnr_db"));
+    INFO("tissue-weighted decoded PSNR " << tissue_decoded << " dB");
+    CHECK(tissue_decoded < FLAT_PLANE_PSNR_DB);   // the in-focus plane's tissue, where a flat plane's is all but lossless
 }
 
 TEST_CASE("A trainer that fails fails the encode with its message, and no slide is left", "[Encode_22]")
@@ -881,7 +880,8 @@ IrisSlide::ModelTrainer batched_trainer(std::uint32_t batch_tiles, std::shared_p
 {
     return [batch_tiles, device](const IrisSlide::ModelTrainingInfo& info, IrisSlide::ModelTrained trained) {
         IrisSlide::reference_trainer(IrisSlide::ModelPrecision::MODEL_FP16)(
-            info, [batch_tiles, device, trained](Iris::Result result, IrisSlide::TrainedModel model) {
+            info, [batch_tiles, device, trained](Iris::Result result, IrisSlide::ReferenceModel made) {
+                IrisSlide::TrainedModel model = std::move(made.model);
                 model.batch_tiles = batch_tiles;
                 if (device)
                     model.correct = [device, inference = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
@@ -976,8 +976,15 @@ TEST_CASE("A trainer's inference of 0 tiles a batch, or more than INFERENCE_BATC
 {
     const std::uint32_t batch_tiles = GENERATE(0U, IrisSlide::INFERENCE_BATCH_MAX + 1);
     ScratchFolder folder;
+    // The batch is refused as the model is handed back, whatever the model: a stub, so the case trains nothing (on a
+    // 4-core arm runner the reference model's two trainings took past the tests' 180 s cap, 2026-12-14).
+    const auto trainer = [batch_tiles](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
+        IrisSlide::TrainedModel model = stub_model();
+        model.batch_tiles = batch_tiles;
+        trained(Iris::Result::success(), std::move(model));
+    };
     IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path,
-                                       {.model = EncoderModel::MODEL_CALLER, .samples = 8, .trainer = batched_trainer(batch_tiles, nullptr)});
+                                       {.model = EncoderModel::MODEL_CALLER, .samples = 8, .trainer = trainer});
     const IrisSlide::EncoderProgress progress = wait_for(encoder);
     REQUIRE(progress.state == IrisSlide::EncoderState::FAILED);
     CHECK_THAT(progress.error, ContainsSubstring("an inference of " + std::to_string(batch_tiles) + " tiles a batch"));
@@ -1040,7 +1047,8 @@ TEST_CASE("The seal lets go of an inference only once every call into it has ret
             .samples = 8,
             .trainer = [watch](const IrisSlide::ModelTrainingInfo& info, IrisSlide::ModelTrained trained) {
                 IrisSlide::reference_trainer(IrisSlide::ModelPrecision::MODEL_FP16)(
-                    info, [watch, trained](Iris::Result result, IrisSlide::TrainedModel model) {
+                    info, [watch, trained](Iris::Result result, IrisSlide::ReferenceModel made) {
+                        IrisSlide::TrainedModel model = std::move(made.model);
                         const auto sentinel = std::make_shared<CallSentinel>(CallSentinel {.watch = watch});
                         model.batch_tiles = 8;
                         model.correct = [sentinel, inference = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,

@@ -56,6 +56,18 @@ constexpr std::uint32_t PATCH_INPUTS       = PATCH_SIDE * PATCH_SIDE * CHANNELS;
 constexpr std::uint32_t POSITION_INPUTS    = 8;                         ///< zero in the portable form
 constexpr std::uint32_t INPUTS             = PATCH_INPUTS + CHANNELS + POSITION_INPUTS;   ///< 203: the patch, the cell's mean and its position
 constexpr std::uint32_t HIDDEN             = 32;
+// RTM Encode_33
+/// The most a pixel's tissue weight is, an opaque black pixel's: one byte's range.
+constexpr std::uint32_t TISSUE_WEIGHT_MAX = 255U;
+/// A pixel's tissue weight (TissueWeighted_47.7, decided 2026-12-13): its opacity as the viewer draws the slide, white
+/// made transparent (alpha = 1 - min(r, g, b)), here in integer steps, TISSUE_WEIGHT_MAX - min(r, g, b): 0 for white
+/// glass, TISSUE_WEIGHT_MAX for black. The trainer weighs each pixel's error by it (times TISSUE_WEIGHT_SCALE), and the
+/// encode's log scores PSNR weighted by it. A parent build's device computes the same.
+constexpr std::uint32_t tissue_weight (std::uint8_t r, std::uint8_t g, std::uint8_t b) noexcept
+{
+    return TISSUE_WEIGHT_MAX - std::min({r, g, b});
+}
+constexpr float TISSUE_WEIGHT_SCALE = 1.0F / static_cast<float>(TISSUE_WEIGHT_MAX);
 constexpr float         CELL_FEATURE_SCALE = 4.0F;                      ///< the patch inputs' scale, and the outputs' divisor
 /// The chunks a batch's gradient is summed over, each in sample order, then added in chunk order:
 /// fixed, so the thread count never changes a sum.
@@ -159,6 +171,8 @@ struct TrainingPlan {
 };
 /// @p desc's plan, from initial_weights(recipe.seed); refuses @p desc as train() does.
 TrainingPlan training_plan (const TrainDesc& desc);
+/// @p desc's steps alone, as training_plan's but with no tensors: what a device that takes the tiles as RGB8 needs.
+TrainingPlan training_schedule (const TrainDesc& desc);
 /// Trained @p weights quantized as they ship and scored on @p desc's held-out tiles: how every trainer of the reference
 /// model ends, the CPU's and a device's.
 TrainResult finished (const TrainDesc& desc, Weights weights);

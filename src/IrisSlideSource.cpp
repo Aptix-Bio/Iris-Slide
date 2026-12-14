@@ -13,6 +13,9 @@
 #include "IrisSlideDicomSource.hpp"
 #include "IrisSlideFrameCodec.hpp"
 #include "IrisSlideJpegFrames.hpp"
+#if IRIS_SLIDE_IRIS_HTJ2K
+#include <IrisHtj2k.hpp>   // the one file that reaches Iris-HTJ2K's CPU codec
+#endif
 
 namespace IrisSlide {
 namespace {
@@ -41,12 +44,34 @@ std::unique_ptr<Source> open_source (const std::filesystem::path& path)
 }
 
 
+#if IRIS_SLIDE_IRIS_HTJ2K
+Iris::Result decode_htj2k_frame (std::span<const std::uint8_t> codestream, FrameShape shape, std::span<std::uint8_t> rgb) noexcept
+{
+    // Pre: rgb holds shape's pixels, three bytes each.
+    Iris::Htj2k::FrameInfo info;
+    const Iris::Result read = Iris::Htj2k::read_frame_info(codestream, info);
+    if (read.failed()) return read;
+    if (info.width != shape.columns || info.height != shape.rows || rgb.size() != std::size_t{info.width} * info.height * 3)
+        return Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED,
+                                     "an HTJ2K frame of " + std::to_string(info.width) + " x " + std::to_string(info.height) +
+                                         " where the source declares " + std::to_string(shape.columns) + " x " +
+                                         std::to_string(shape.rows) + " into " + std::to_string(rgb.size()) + " bytes");
+    return Iris::Htj2k::decode_frame(codestream, rgb, 3);
+}
+#endif
+
 void decode_frame (SourceCodec codec, FrameColor color, std::span<const std::uint8_t> bytes, FrameShape shape,
                    std::span<std::uint8_t> rgb)
 {
     switch (codec) {
-        case SourceCodec::JPEG_2000:
         case SourceCodec::HTJ2K:
+#if IRIS_SLIDE_IRIS_HTJ2K
+            // Iris-HTJ2K decodes the subset it reads, a frame whose colour transform its YCbCr photometric says is
+            // on; OpenJPEG decodes, or refuses, any other (FramesThroughSimd_46.3).
+            if (color == FrameColor::YCBCR && decode_htj2k_frame(bytes, shape, rgb).succeeded()) return;
+#endif
+            [[fallthrough]];
+        case SourceCodec::JPEG_2000:
             decode_jpeg2000_frame(bytes, color, shape, rgb);
             return;
         case SourceCodec::JPEG:

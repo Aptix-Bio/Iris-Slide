@@ -216,14 +216,15 @@ TEST_CASE("The model the encoder trains corrects held-out tiles toward their sou
 TEST_CASE("The trained weights are the same bits for any thread count, and on every platform", "[Encode_19]")
 {
     // Pinned from the first macOS arm64 run (Apple clang 21, 2026-12-02; again 2026-12-11, when a step became every
-    // cell of whole tiles, TileBatched_45.17); every other cell has to reproduce it, which only fixed-order arithmetic
-    // without fused multiply-add does.
+    // cell of whole tiles, TileBatched_45.17); again 2026-12-13 from Windows x64 (clang-cl 23), when each pixel's error
+    // became weighted by its opacity (TissueWeighted_47.7), for macOS and Linux to reproduce; every other cell has to
+    // reproduce it, which only fixed-order arithmetic without fused multiply-add does.
     const Tiles tiles(2, 0);
     const N::TrainResult one = N::train({.train = tiles.train, .recipe = {.steps = 40, .tiles = 1, .seed = 11}, .threads = 1});
     const N::TrainResult many = N::train({.train = tiles.train, .recipe = {.steps = 40, .tiles = 1, .seed = 11}, .threads = 7});
     CHECK(std::memcmp(&one.weights, &many.weights, sizeof(N::Weights)) == 0);
     INFO("FNV-1a of the weights: 0x" << std::hex << hash_of(one.weights));
-    CHECK(hash_of(one.weights) == 0x38B009366A448505ULL);
+    CHECK(hash_of(one.weights) == 0x93BC5FE94821C04FULL);
 }
 
 namespace {

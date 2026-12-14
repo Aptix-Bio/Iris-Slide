@@ -97,14 +97,15 @@ TEST_CASE("The SSIM graph gives SSIM's definition: flat tiles (2ab + C1) / (a^2 
     const IrisSlide::OnnxSsim ssim(LENGTH);
     constexpr std::uint64_t windows_a_side = LENGTH - Fidelity::SSIM_WINDOW + 1;
     CHECK(ssim.windows() == windows_a_side * windows_a_side * 3);
-    // A flat window has no variance and no covariance, so the contrast-structure term is C2 / C2.
+    // A flat window has no variance and no covariance, so the contrast-structure term is C2 / C2. The graph's float32
+    // lies within SSIM_AGREEMENT of the definition, as for any tile (ONNX Runtime's x64 kernels, 2.0e-6 on a flat tile).
     const double a = 120.0, b = 100.0, c1 = (0.01 * 255.0) * (0.01 * 255.0);
     std::array<double, 1> sum {};
     ssim.sums(filled(120), filled(100), sum);
-    CHECK(sum[0] / double(ssim.windows()) == Catch::Approx((2 * a * b + c1) / (a * a + b * b + c1)).epsilon(1e-6));
+    CHECK(sum[0] / double(ssim.windows()) == Catch::Approx((2 * a * b + c1) / (a * a + b * b + c1)).margin(Fidelity::SSIM_AGREEMENT));
     const std::vector<std::uint8_t> texture = textured(1);
     ssim.sums(texture, texture, sum);
-    CHECK(sum[0] / double(ssim.windows()) == Catch::Approx(1.0).epsilon(1e-6));
+    CHECK(sum[0] / double(ssim.windows()) == Catch::Approx(1.0).margin(Fidelity::SSIM_AGREEMENT));
 }
 
 TEST_CASE("The SSIM graph agrees with SSIM's definition in double precision within SSIM_AGREEMENT, each tile of a batch as alone",

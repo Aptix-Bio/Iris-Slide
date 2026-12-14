@@ -29,6 +29,7 @@
 #ifndef IrisSlideEncoderFit_hpp
 #define IrisSlideEncoderFit_hpp
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -41,8 +42,14 @@
 
 namespace IrisSlide {
 
-/// The candidates' grid on the finest layer, at most this many a side: 256 tiles scored.
-constexpr std::uint32_t CIPHER_CANDIDATES_ACROSS = 16;
+/// The candidates' grid on the finest layer, at most this many a side: 576 tiles scored, every one with tissue trained on
+/// (TissueWeighted_47.7, 2026-12-13: a single training pass over 256 to 1,024 grid tiles read up front was approved; 576
+/// within that range was chosen with it, and measured only together with that day's other changes).
+constexpr std::uint32_t CIPHER_CANDIDATES_ACROSS = 24;
+/// The training samples, the most detailed first, the model's uint8 scales and the codebook are fitted to: the earlier
+/// 64-sample fit, kept beside the larger training set (2026-12-13), whose cost grows with the samples; not measured on
+/// its own.
+constexpr std::size_t CODEBOOK_FIT_SAMPLES = 64;
 
 /// Refuses an EncoderCipher the encoder cannot honour, naming the value: a model or precision the enumeration
 /// does not hold; MODEL_CALLER with no trainer, or a trainer with another model; a precision with a model other
@@ -63,23 +70,63 @@ double tissue_score (std::span<const std::uint8_t> rgba, std::uint32_t length) n
 /// The RGB8 of @p rgba, its alpha dropped.
 std::vector<std::uint8_t> rgb_of (std::span<const std::uint8_t> rgba);
 
+/// What ran the reference model, for the encode's log (written by the trainer and the model it makes, read once the
+/// encode is done): the device or the CPU, and why the device was not used where it was built and refused or failed.
+struct ModelRan {
+    bool        device_trained = false;
+    bool        device_inference = false;
+    std::string fallback;   ///< empty where nothing fell back
+};
+
+/// RTM Encode_39: what the reference trainer hands its encoder, which holds it alone: the model, and the device's pick
+/// where the device's model offers one. A caller's trainer (MODEL_CALLER) hands back the model alone.
+struct ReferenceModel {
+    TrainedModel model;
+    CodeWith     code_with = nullptr;
+};
+/// The reference trainer's completion: called once, as a ModelTrained is.
+using ReferenceTrained = std::function<void(Result result, ReferenceModel model)>;
+/// The reference trainer: trains on the samples and completes once, as a ModelTrainer does.
+using ReferenceTrainer = std::function<void(const ModelTrainingInfo& info, ReferenceTrained trained)>;
+
 /// Iris-Slide's reference model as a ModelTrainer: trains on the samples to IrisSlideModel.hpp's recipe, on the CPU
 /// (`info.concurrency` threads) before it returns, or on the parent build's device where the device hooks are built
 /// (DeviceTrainer_45.28), completing from the device's completion; then completes with its ONNX model and its inference.
-ModelTrainer reference_trainer (ModelPrecision precision);
+ReferenceTrainer reference_trainer (ModelPrecision precision, std::shared_ptr<ModelRan> ran = nullptr);
+/// The tiles a step of the device's training takes (TissueWeighted_47.7, 2026-12-13), against the CPU recipe's 2, so the
+/// device sees each sample four times as often in the same steps (recorded for the maintainer's decision, WBS
+/// DeviceStepTiles_47.19).
+constexpr std::uint32_t DEVICE_TILES_PER_STEP = 8;
+
 
 /// Trained reference-model weights as the model a slide carries: the folded graph as ONNX, and its
 /// inference for tiles of @p tile_length: the parent build's device's run of that graph where the device hook is
 /// built, else ONNX Runtime's on its CPU provider (none in a build with neither). What any trainer of the reference
 /// model hands back, the reference trainer's and a caller's (MODEL_CALLER) alike. Throws naming what the device or
 /// ONNX Runtime refused.
-TrainedModel model_of (const Model::Weights& weights, std::uint32_t tile_length);
+/// Where @p pick is given, it is set to the device's pick when the device's model offers one.
+TrainedModel model_of (const Model::Weights& weights, std::uint32_t tile_length, ModelRan* ran = nullptr, CodeWith* pick = nullptr);
 /// The quantized graph as the slide carries it, with its run as model_of's above: in ONNX Runtime, ONNX's integer
 /// arithmetic, exact (D41).
-TrainedModel model_of (const Model::QuantizedGraph& graph, std::uint32_t tile_length);
+TrainedModel model_of (const Model::QuantizedGraph& graph, std::uint32_t tile_length, ModelRan* ran = nullptr, CodeWith* pick = nullptr);
+
+/// One run of the slide's model on the contract's tensors: `tiles` tiles `tile_length` a side, `input` the contract's
+/// input [tiles, 48, cells, cells] binary16 bits (each value / 255, Model::to_contract's layout) and `corrections` as
+/// many binary16 values for the run to write, the contract's output. The spans stay valid until the run's completion
+/// is called; the struct itself only during the call.
+struct TensorBatch {
+    std::uint32_t                  tiles = 0;
+    std::uint32_t                  tile_length = 0;
+    std::span<const std::uint16_t> input;
+    std::span<std::uint16_t>       corrections;
+};
+
+/// A run of the slide's model on a TensorBatch: it calls @p done once, from any thread, before it returns or after, as
+/// a ModelInference does; one that throws has not called it. Called on the encoder's workers, several at once.
+using TensorInference = std::function<void(const TensorBatch& batch, InferenceDone done)>;
 
 // RTM Encode_29 (DeviceInference_45.27)
-/// @p run, the model's run on the contract's tensors (ONNX Runtime's or a device's), as a ModelInference for tiles
+/// @p run, the model's run on the contract's tensors (ONNX Runtime's), as a ModelInference for tiles
 /// @p tile_length a side: each batch packed into the contract's input by Iris::SIMD's kernels, run, and its corrections
 /// unpacked, the completion called once. A batch of another tile length or size, a run that throws or fails, or a
 /// correction not finite completes the batch with ENCODER_FAILED naming it.
@@ -114,6 +161,10 @@ struct CodedTile {
 /// (@p source), each RGB8 @p tile_length a side.
 CodedTile code_tile (const CipherCodebook& codebook, std::span<const float> corrections, std::span<const std::uint8_t> decoded,
                      std::span<const std::uint8_t> source, std::uint32_t tile_length, double lambda, std::uint8_t lanes);
+
+/// RTM Encode_39: code_tile's coding alone, for entries picked on the device: @p indices coded into
+/// @p lanes rANS lanes under @p codebook's table; no lanes where every cell takes entry 0.
+CodedTile code_indices (const CipherCodebook& codebook, std::vector<std::uint16_t> indices, std::uint8_t lanes);
 
 // RTM Encode_25
 /// The tile a viewer draws before its slot format: each value of @p decoded plus 255 times its

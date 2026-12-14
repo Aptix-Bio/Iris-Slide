@@ -1,6 +1,6 @@
 {
   "name": "iris-headers",
-  "version-date": "2026-12-12",
+  "version-date": "2026-12-14",
   "description": "Iris-Headers (Aptix-Bio): the shared Iris types and codec API, and the sources Iris-Slide compiles from it",
   "homepage": "https://github.com/Aptix-Bio/Iris-Headers",
   "license": "MIT",

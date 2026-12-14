@@ -33,6 +33,24 @@ class EncoderBindingTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "effort 2 is refused for TILE_ENCODING_JPEG"):
                 create_encoder(str(Path(folder) / "absent.dcm"), folder, encoding="jpeg", effort=2)
 
+    # RTM Encode_35
+    def test_tier_is_a_named_one_and_one_that_does_not_apply_is_refused_by_the_core(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(ValueError, '"gpu"'):
+                create_encoder(str(Path(folder) / "absent.dcm"), folder, tier="gpu")
+            with self.assertRaisesRegex(RuntimeError, "the vulkan tier is refused"):
+                create_encoder(str(Path(folder) / "absent.dcm"), folder, encoding="jpeg", tier="vulkan")
+            with self.assertRaisesRegex(RuntimeError, "absent.dcm"):   # the CPU's applies to every encode
+                create_encoder(str(Path(folder) / "absent.dcm"), folder, encoding="jpeg", tier="cpu")
+
+    # RTM Encode_12
+    def test_write_order_is_row_or_completion(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(ValueError, '"sideways"'):
+                create_encoder(str(Path(folder) / "absent.dcm"), folder, write_order="sideways")
+            with self.assertRaisesRegex(RuntimeError, "absent.dcm"):
+                create_encoder(str(Path(folder) / "absent.dcm"), folder, write_order="completion")
+
     # RTM Encode_13
     def test_av1_without_a_named_subsampling_takes_420(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

@@ -56,6 +56,7 @@
 #include "IrisSlideCore.hpp"
 #include "IrisSlideEncoderCipher.hpp"
 #include "IrisSlideFidelity.hpp"
+#include "IrisSlideFrameCodec.hpp"
 #include "IrisSlideSource.hpp"
 #include "IrisSlideTiles.hpp"
 #include "dav1d_support.hpp"
@@ -443,6 +444,40 @@ TEST_CASE("The Z-stack source's pixels are its pinned hash", "[.goldens][golden_
 {
     check_source(SOURCE_Z5, STACK_PLANES);
 }
+#if IRIS_SLIDE_IRIS_HTJ2K
+// RTM Decode_15
+// FramesThroughSimd_46.3: every frame of both golden sources decodes through Iris-HTJ2K, refusing none, to the pixels
+// OpenJPEG decodes from the same codestream, so the pinned source hashes above hold with Iris-HTJ2K in OpenJPEG's place
+// (decode_frame falls back to OpenJPEG on a refusal, which those hashes alone would not see).
+TEST_CASE("Every golden source frame decodes through Iris-HTJ2K to OpenJPEG's pixels", "[.goldens][golden_htj2k_frames][Decode_15]")
+{
+    for (const auto& [path, planes] : {std::pair {SOURCE_SINGLE, std::uint32_t {1}}, std::pair {SOURCE_Z5, STACK_PLANES}}) {
+        const std::unique_ptr<IrisSlide::Source> source = IrisSlide::open_source(goldens_folder() / path);
+        const std::optional<IrisSlide::Source::FrameGrid> grid = source->frame_grid();
+        REQUIRE(grid.has_value());
+        const IrisSlide::FrameShape shape {grid->frame_columns, grid->frame_rows};
+        std::vector<std::uint8_t> joined, ours(std::size_t {shape.columns} * shape.rows * RGB), openjpeg(ours.size());
+        std::size_t frames = 0, refused = 0, differing = 0;
+        for (std::uint32_t plane = 0; plane < planes; ++plane)
+            for (std::uint32_t row = 0; row < grid->frames_down; ++row)
+                for (std::uint32_t column = 0; column < grid->frames_across; ++column) {
+                    const std::span<const std::uint8_t> codestream = source->frame_codestream(column, row, plane, joined);
+                    REQUIRE_FALSE(codestream.empty());
+                    ++frames;
+                    if (IrisSlide::decode_htj2k_frame(codestream, shape, ours).failed()) {
+                        ++refused;
+                        continue;
+                    }
+                    IrisSlide::decode_jpeg2000_frame(codestream, IrisSlide::FrameColor::YCBCR, shape, openjpeg);
+                    if (ours != openjpeg) ++differing;
+                }
+        INFO(path << ": " << frames << " frames, " << refused << " refused, " << differing << " differing from OpenJPEG");
+        CHECK(frames == std::size_t {grid->frames_across} * grid->frames_down * planes);
+        CHECK(refused == 0);
+        CHECK(differing == 0);
+    }
+}
+#endif
 TEST_CASE("The JPEG golden at layer step 2 decodes to its pinned hashes", "[.goldens][golden_jpeg_s2][Testing_05]")
 {
     check_slide(GOLDENS[JPEG_S2]);
@@ -582,6 +617,9 @@ RoundTrip round_trip(IrisSlide::Encoding encoding, IrisSlide::ModelPrecision pre
     desc.encoding = encoding;
     desc.quality = IrisSlide::QUALITY_DEFAULT;   // 90, the quality the pins were measured at, named since the encoder's own is 80
     if (encoding == IrisSlide::TILE_ENCODING_AV1) desc.subsampling = IrisSlide::SUBSAMPLE_420;   // AV1 tiles are 4:2:0 alone
+    // RTM Encode_35: the goldens are the CPU tier's encodes; a device's AV1 encoder, the default where the machine has
+    // one, writes other bytes.
+    desc.tier = IrisSlide::EncodeTier::CPU;
     IrisSlide::EncoderCipher cipher;
     cipher.precision = precision;
     cipher.log_ssim = true;   // the pins hold the final SSIM (ScoreOnce_45.5: an option, off by default)

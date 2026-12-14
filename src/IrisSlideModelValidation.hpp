@@ -7,7 +7,7 @@
  * ARCHITECTURE D39 (decided 2026-12-02): when a caller
  * asks (EncoderCipher::validate) in a build configured with IRIS_SLIDE_ONNX_RUNTIME=ON, the model a
  * trainer hands back, the reference model's or the caller's, is loaded by ONNX Runtime and run on
- * the held-out samples before the encoder fits the codebook to it and embeds it, so a slide never
+ * the samples the codebook is fitted to before the encoder fits it and embeds the model, so a slide never
  * carries a model a reader cannot run. ONNX Runtime, a widely deployed runtime, is the check's
  * reference, at the version ports/onnxruntime pins, so the check is the same on every build.
  * Compiled only into such a build.

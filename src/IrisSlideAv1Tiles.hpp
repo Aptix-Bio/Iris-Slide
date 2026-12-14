@@ -14,6 +14,7 @@
 
 #include "IrisSlideGeometry.hpp"
 #include "IrisSlideTypes.hpp"
+#include "IrisSlideEncode.hpp"
 
 namespace IrisSlide {
 // RTM Encode_13
@@ -38,7 +39,7 @@ static_assert(AV1_FASTEST_CPU_USED == EFFORT_MAX, "each effort is one of libaom'
 /// Picked 2026-12-12 from a sweep of whole encodes (av1, quality 80, the default cipher, M5 Pro, 18 threads)
 /// against good-quality speed 6: at 8, RMS2272 took 28.0 s against 83.7, RMS2252 22.4 s against 86.9 and
 /// RMS2279 17.3 s against 50.4, for 8.0%, 0.2% and 2.8% more bytes and a final PSNR 0.02, 0.05 and 0.17 dB
-/// lower; at 9, 15.8%, 5.3% and 7.1% more bytes (Iris-Planning EncodeSpeed_47's analysis).
+/// lower; at 9, 15.8%, 5.3% and 7.1% more bytes (the encode-speed analysis, 2026-12-12).
 constexpr int AV1_ALL_INTRA_FASTEST_CPU_USED = 8;
 static_assert(AV1_ALL_INTRA_FASTEST_CPU_USED >= EFFORT_MAX, "every effort is one of libaom's all-intra speeds");
 
@@ -74,5 +75,11 @@ std::vector<std::uint8_t> tile_to_i420 (std::span<const std::uint8_t> rgba);
 /// range, and std::runtime_error naming libaom's error when an encode fails.
 std::vector<std::uint8_t> encode_av1_tile (std::span<const std::span<const std::uint8_t>> planes, std::uint32_t quality,
                                            Effort effort = EFFORT_DEFAULT);
+/// RTM Encode_35: the same encode from a tile's focal planes already in 4:2:0, each I420_TILE_BYTES; throws as
+/// encode_av1_tile does.
+std::vector<std::uint8_t> encode_av1_tile_i420 (std::span<const std::vector<std::uint8_t>> i420, std::uint32_t quality, Effort effort);
+/// RTM Encode_35: a tile's RGB24 (R, G, B in memory) as 8-bit 4:2:0, BT.601 full range, as tile_to_i420 makes it from
+/// RGBA; throws std::invalid_argument for a span not TILE_PIXELS * 3 bytes.
+std::vector<std::uint8_t> tile_rgb24_to_i420 (std::span<const std::uint8_t> rgb);
 } // namespace IrisSlide
 #endif /* IrisSlideAv1Tiles_hpp */

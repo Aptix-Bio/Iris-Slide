@@ -219,7 +219,17 @@ void chunk_gradient (const TrainDesc& desc, const TrainingPlan& plan, const Weig
         cell_values(decoded_tensor, cells, cell, decoded.data());
         cell_values(std::span<const float>(plan.source).subspan(tile * bytes, bytes), cells, cell, source.data());
         forward(w, input.data(), hidden.data(), output.data());
-        for (std::uint32_t k = 0; k < OUTPUTS; ++k) d_output[k] = scale * (decoded[k] + output[k] / CELL_FEATURE_SCALE - source[k]);
+        // Each pixel's error weighed by its tissue weight, its opacity (TissueWeighted_47.7), from the source's bytes.
+        for (std::uint32_t pixel = 0; pixel < OUTPUTS / CHANNELS; ++pixel) {
+            const auto byte = [&source, pixel](std::uint32_t channel) {
+                return static_cast<std::uint8_t>(std::nearbyint(source[pixel * CHANNELS + channel] * EIGHT_BIT));
+            };
+            const float weight = static_cast<float>(tissue_weight(byte(0), byte(1), byte(2))) * TISSUE_WEIGHT_SCALE;
+            for (std::uint32_t channel = 0; channel < CHANNELS; ++channel) {
+                const std::uint32_t k = pixel * CHANNELS + channel;
+                d_output[k] = scale * weight * (decoded[k] + output[k] / CELL_FEATURE_SCALE - source[k]);
+            }
+        }
         for (std::uint32_t k = 0; k < OUTPUTS; ++k) gradient.second_bias[k] += d_output[k];
         for (std::uint32_t j = 0; j < HIDDEN; ++j) {
             float* row = &gradient.second[std::size_t{j} * OUTPUTS];
@@ -322,7 +332,7 @@ std::pair<double, double> calibrated_ranges (const ConvGraph& graph, std::span<c
     std::vector<std::pair<double, double>> largest(calibration.size());
     std::atomic<std::size_t> next {0};
     const std::uint32_t across = cells_across(tile_length);
-    const auto work = [&]() noexcept {
+    const auto work = [&next, &calibration, &largest, &graph, tile_length, across]() noexcept {
         Patch levels {};
         for (std::size_t tile = next.fetch_add(1); tile < calibration.size(); tile = next.fetch_add(1))
             for (std::uint32_t cell = 0; cell < cells_of(tile_length); ++cell) {
@@ -410,25 +420,32 @@ void quantize (Weights& weights) noexcept
     for (float& b : weights.second_bias) b = Iris::File::half_to_float(Iris::File::float_to_half(b));
 }
 
-TrainingPlan training_plan (const TrainDesc& desc)
+TrainingPlan training_schedule (const TrainDesc& desc)
 {
     check_train(desc);
     const Recipe& recipe = desc.recipe;
-    // RTM Encode_19 (TileBatched_45.17): every training tile as its tensor, once; a step's batch is every cell of
-    // recipe.tiles of them, [tiles, 48, cells, cells].
-    const std::size_t bytes = tile_bytes(desc.tile_length);
-    TrainingPlan plan {.decoded = std::vector<float>(desc.train.size() * bytes), .source = std::vector<float>(desc.train.size() * bytes),
-                       .step_tiles = std::vector<std::uint32_t>(std::size_t{recipe.steps} * recipe.tiles),
+    TrainingPlan plan {.step_tiles = std::vector<std::uint32_t>(std::size_t{recipe.steps} * recipe.tiles),
                        .adam = std::vector<AdamStep>(recipe.steps), .loss_scale = loss_scale(desc), .start = initial_weights(recipe.seed)};
-    for (std::size_t tile = 0; tile < desc.train.size(); ++tile) {
-        to_tensor(desc.train[tile].decoded, desc.tile_length, std::span(plan.decoded).subspan(tile * bytes, bytes));
-        to_tensor(desc.train[tile].source, desc.tile_length, std::span(plan.source).subspan(tile * bytes, bytes));
-    }
     AdamPowers powers;
     for (std::uint32_t step = 0; step < recipe.steps; ++step) {
         for (std::uint32_t slot = 0; slot < recipe.tiles; ++slot)
             plan.step_tiles[std::size_t{step} * recipe.tiles + slot] = static_cast<std::uint32_t>(tile_of(desc, step, slot));
         plan.adam[step] = adam_step(recipe, step, powers);
+    }
+    return plan;
+}
+
+TrainingPlan training_plan (const TrainDesc& desc)
+{
+    // RTM Encode_19 (TileBatched_45.17): every training tile as its tensor, once; a step's batch is every cell of
+    // recipe.tiles of them, [tiles, 48, cells, cells].
+    TrainingPlan plan = training_schedule(desc);
+    const std::size_t bytes = tile_bytes(desc.tile_length);
+    plan.decoded.resize(desc.train.size() * bytes);
+    plan.source.resize(desc.train.size() * bytes);
+    for (std::size_t tile = 0; tile < desc.train.size(); ++tile) {
+        to_tensor(desc.train[tile].decoded, desc.tile_length, std::span(plan.decoded).subspan(tile * bytes, bytes));
+        to_tensor(desc.train[tile].source, desc.tile_length, std::span(plan.source).subspan(tile * bytes, bytes));
     }
     return plan;
 }

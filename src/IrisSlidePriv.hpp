@@ -20,6 +20,7 @@
 #include <assert.h>
 #include "IrisCore.hpp"
 #include "IrisSlideCore.hpp"
+#include "IrisSlideEncode.hpp"   // Quality and Subsampling, which a tile's compression takes
 #include "IrisSlideTiles.hpp"
 #include "IrisSlideRemote.hpp"
 #include "IrisBuffer.hpp"

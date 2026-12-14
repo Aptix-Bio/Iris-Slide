@@ -17,7 +17,7 @@ import subprocess
 from pathlib import Path, PurePosixPath
 
 from decode_goldens import RecipeError
-from decode_goldens.layout import CIPHER_GOLDENS, CipherGolden
+from decode_goldens.layout import CIPHER_GOLDENS, GOLDEN_QUALITY, CipherGolden
 
 # The longest one encode may take, in seconds: an encode with its model takes about 13 s.
 CIPHER_TIMEOUT_S = 600
@@ -103,7 +103,7 @@ def cipher_arguments(executable: Path, folder: Path, golden: CipherGolden, work:
     (OrtInference_45.14), and the log's SSIM, which the pins hold and the encoder scores only when asked
     (ScoreOnce_45.5)."""
     arguments = [str(executable), "-s", str(folder / golden.source), "-o", str(work), "-e", str(golden.encoding),
-                 "--model", "reference", "--precision", "fp16", "--ssim", "on"]
+                 "-q", str(GOLDEN_QUALITY), "--model", "reference", "--precision", "fp16", "--ssim", "on"]
     for key, value in I2S_PAIRS:
         arguments += ["--i2s", f"{key}={value}"]
     return arguments + ["--i2s-version", I2S_VERSION]

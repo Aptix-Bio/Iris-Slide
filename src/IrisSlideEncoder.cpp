@@ -40,6 +40,7 @@
 #include <string_view>
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <stdexcept>
 #include <mutex>
@@ -58,12 +59,18 @@
 #include "IrisSlidePriv.hpp"
 #include "IFE_Builder.hpp"
 #include "IrisSlideReduce.hpp"
+#include "IrisSlideRetile.hpp"
 #include "IrisSlideEncoderOptions.hpp"
 #include "IrisSlideAv1Decode.hpp"
 #include "IrisSlideAv1Tiles.hpp"
 #include "IrisSlideCipherAppend.hpp"
 #include "IrisSlideEncoderFit.hpp"
 #include "IrisSlideDeviceHooks.hpp"
+#include "IrisSlideGpuFrames.hpp"   // FrameDecoder: the HTJ2K frames' GPU decode, in every build; none where none is built
+#if IRIS_SLIDE_VULKAN_VIDEO
+#include "IrisSlideGpuDevice.hpp"
+#include "IrisSlideVulkanVideo.hpp"
+#endif
 #include "IrisSlideFidelity.hpp"
 #include "IrisSlideModel.hpp"
 #if IRIS_SLIDE_ONNX_RUNTIME
@@ -73,6 +80,55 @@
 
 namespace IrisSlide {
 namespace {
+/// RTM Encode_35: one block of memory holding RGB24 tiles (every focal plane of a tile back to back), in fixed slots
+/// each claimed by one compare-and-swap (style guide, claim and move on), in host memory, on the tiers below a parent
+/// build's device.
+class TileArena {
+public:
+    TileArena (std::span<std::uint8_t> memory, std::size_t slot_bytes) :
+    _memory(memory), _slot_bytes(slot_bytes), _slots(static_cast<std::uint32_t>(memory.size() / slot_bytes)),
+    _states(std::make_unique<std::atomic<std::uint8_t>[]>(_slots)) {}
+    std::uint32_t slots () const noexcept { return _slots; }
+    std::size_t offset (std::uint32_t slot) const noexcept { return std::size_t{slot} * _slot_bytes; }
+    std::span<std::uint8_t> at (std::uint32_t slot) const noexcept { return _memory.subspan(offset(slot), _slot_bytes); }
+    /// A free slot, claimed: one pass from a moving start; throws when every slot is held (the arena is sized for the
+    /// rows the budget admits, so that is a sizing fault, said loudly).
+    std::uint32_t claim ()
+    {
+        const std::uint32_t start = _next.fetch_add(1, std::memory_order_relaxed);
+        for (std::uint32_t i = 0; i < _slots; ++i) {
+            const std::uint32_t slot = (start + i) % _slots;
+            std::uint8_t free = 0;
+            if (_states[slot].load(std::memory_order_relaxed) == 0 &&
+                _states[slot].compare_exchange_strong(free, 1, std::memory_order_acquire, std::memory_order_relaxed))
+                return slot;
+        }
+        throw std::runtime_error("the tile arena's " + std::to_string(_slots) + " slots are all held");
+    }
+    void release (std::uint32_t slot) noexcept { _states[slot].store(0, std::memory_order_release); }
+private:
+    std::span<std::uint8_t> _memory;
+    std::size_t _slot_bytes;
+    std::uint32_t _slots;
+    std::unique_ptr<std::atomic<std::uint8_t>[]> _states;
+    std::atomic<std::uint32_t> _next {0};
+};
+constexpr std::uint32_t NO_SLOT = ~0u;
+constexpr std::uint32_t NO_SAMPLE = ~0u;
+/// RTM Encode_34: the first name of a sample's tile on the device, past every base tile's (its index in its layer).
+constexpr std::uint32_t SAMPLE_TILES = 0x80000000u;
+
+/// The share of a parent's device's slots the admission counts as room, in tenths, DEVICE_SLOTS_ADMITTED_TENTHS / TENTHS:
+/// the rest is kept for the tiles a base row admitted claims later (EncodeTiers_47.11).
+constexpr std::uint64_t TENTHS = 10;
+/// AV1's largest q-index, and the q-index steps one of libaom's quantizer steps spans (its quantizer_to_qindex), for the
+/// devices' encoders, which take a q-index where libaom takes a quantizer.
+constexpr std::uint32_t AV1_QINDEX_MAX = 255;
+constexpr std::uint32_t AV1_QINDEX_PER_QUANTIZER = 4;
+constexpr std::uint64_t DEVICE_SLOTS_ADMITTED_TENTHS = 9;
+/// The base rows of RGB24 tiles the arena holds on the tiers below a parent's device: more than the rows the memory
+/// budget admits at once on the machines measured (2026-12-13), so a claim never finds the arena full.
+constexpr std::size_t ARENA_ROWS = 24;
 /// The default budget is this fraction of physical memory: a half (D26, amending Q20's quarter, 2026-11-27).
 constexpr std::uint64_t BUDGET_DIVISOR = 2;
 /// A tile above the base reads a window of up to 4 rows of the layer below (window_below); with the
@@ -123,7 +179,7 @@ std::string output_file_name (const std::filesystem::path& source, Encoding enco
 /// to back in Z order, compressed in the IFE tile encoding the file declares. An encoding is one
 /// case here (JPEG: libjpeg-turbo through the codec context, one plane; AV1: libaom, every plane
 /// in Z order, IrisSlideAv1Tiles.hpp).
-Buffer compress_tile (const Context& context, Encoding encoding, const std::vector<std::uint8_t>& rgba,
+Buffer compress_tile (const Context& context, Encoding encoding, std::span<const std::uint8_t> rgba,
                       std::uint32_t planes, Quality quality, Subsampling subsampling, Effort effort)
 {
     switch (encoding) {
@@ -138,7 +194,7 @@ Buffer compress_tile (const Context& context, Encoding encoding, const std::vect
             // RTM Encode_13: the planes in Z order, the first plane the key frame (Q24, resolved 2026-11-27).
             std::vector<std::span<const std::uint8_t>> planes_in_z_order;
             for (std::uint32_t plane = 0; plane < planes; ++plane)
-                planes_in_z_order.push_back(std::span<const std::uint8_t>(rgba).subspan(plane * TILE_BYTES, TILE_BYTES));
+                planes_in_z_order.push_back(rgba.subspan(plane * TILE_BYTES, TILE_BYTES));
             const std::vector<std::uint8_t> stream = encode_av1_tile(planes_in_z_order, quality, effort);
             return Iris::Copy_strong_buffer_from_data(stream.data(), stream.size());
         }
@@ -276,6 +332,9 @@ struct Row {
     std::vector<Buffer>                     streams;
     std::vector<std::atomic<std::uint32_t>> sources_left;
     std::vector<std::atomic<std::uint32_t>> holders;
+    std::vector<std::atomic<std::uint32_t>> frames_left;   // RTM Encode_13: a base tile's frames not yet written, + 1 for its row's start
+    std::vector<std::uint32_t>              rgb_slots;     // RTM Encode_35: each base tile's RGB24 slot, NO_SLOT once let go
+    std::vector<TileSlot>                   device_slots;  // RTM Encode_34: each tile's slot on the device, NO_TILE_SLOT once let go
     std::atomic<std::uint32_t>              tiles_to_make {0};   // the row's tiles not yet made; the last one made marks the row DONE
     std::atomic<Stage>                      stage {Stage::WAITING};
 };
@@ -375,15 +434,80 @@ private:
     void start_base_row (std::uint32_t base_row);
     /// A base tile's task: makes it, then every tile above that it, or a tile it made, completes (FreedOnReduce_45.29).
     void base_tile_task (std::uint32_t row, std::uint32_t column) noexcept;
+    // RTM Encode_13: each source frame decoded once and written into every base tile it overlaps.
+    void prepare_base_row (std::uint32_t base_row);
+    /// One frame decoded (or taken as @p decoded, interleaved RGB8, where the GPU decoded it) and written into each tile.
+    void frame_task (std::uint32_t frame_column, std::uint32_t frame_row, std::span<const std::uint8_t> decoded = {}) noexcept;
+    /// RTM Encode_36: a frame row handed to the GPU decode in batches; each batch's completion issues a
+    /// frame_task a frame (on_frames_decoded), with its pixels where the GPU decoded it.
+    struct FrameRowDecode;
+    void frame_row_task (std::uint32_t frame_row) noexcept;
+    /// Under the completion guard's lock: frames [first, first + count) of a row's batch decoded, or the batch failed.
+    void on_frames_decoded (std::uint32_t frame_row, std::uint32_t first, std::uint32_t count, Result result, DecodedFrames decoded) noexcept;
+    /// RTM Encode_13, Encode_34: the rectangles frame (frame_column, frame_row) covers in the base tiles, each
+    /// named by its tile's index in the base layer, row-major; none for a frame wholly beyond the slide.
+    std::vector<FramePiece> pieces_of (std::uint32_t frame_column, std::uint32_t frame_row) const;
+    /// One frame's tiles each counted one frame nearer whole; each it completes is made now, on this worker.
+    void count_frame (std::uint32_t frame_column, std::uint32_t frame_row) noexcept;
+    /// RTM Encode_34: frames written into the device's base tiles: a frame row's codestreams in batches, decoded on
+    /// the device; or one frame's pixels, decoded here where the device did not take its codestream.
+    struct FramesOnDevice;
+    void write_frame_row (std::uint32_t frame_row) noexcept;
+    void write_frame_pixels (std::uint32_t frame_column, std::uint32_t frame_row) noexcept;
+    /// A batch handed to the device's tiles; under the completion guard's lock, its frames written, or the batch failed.
+    void write_frames (const std::shared_ptr<FramesOnDevice>& batch);
+    /// Under the completion guard's lock: a batch of a frame row's frames, from `first`, written, or the batch failed.
+    void on_frames_written (const std::shared_ptr<FramesOnDevice>& batch, Result result, FramesWritten written) noexcept;
+    /// RTM Encode_34: a tile above the base reduced on the device from its window's slots; on_reduced goes on
+    /// with it once it is made, as make_tile goes on with a tile reduced on the CPU.
+    void reduce_on_device (const TilePlace& tile);
+    void on_reduced (const TilePlace& tile, TileSlot slot) noexcept;
+    /// What a tile's encode on the device hands back beside its stream: a sample's pixels, for training; a finest tile's
+    /// scores, and its pixels too where its model or SSIM are scored here; an upper tile's stream alone.
+    TileScore score_wanted (const TilePlace& tile, std::uint32_t sample) const noexcept;
+    /// Whether a finest tile on the device is scored and picked there, holding its slot until its pick: no model, or a
+    /// model whose codebook the device picks, and no SSIM, which is scored here.
+    bool is_picked_on_device () const noexcept;
+    /// A tile's encode: its stream; its decode (RGB8 of its in-focus plane) and squared error where the device made
+    /// them, its decode alone where a sample was decoded on the CPU; its tissue-weighted error and, where its caller
+    /// asked, its source, where the device's tiles scored it (DeviceTiles_47.8); the failure's text.
+    struct Encoded {
+        Buffer                         stream;
+        std::vector<std::uint8_t>      decoded;
+        std::optional<std::uint64_t>   squared;
+        std::optional<Fidelity::Score> tissue;
+        std::vector<std::uint8_t>      source;
+        std::string                    error;
+    };
+    /// A written tile's RGBA @p pixels as RGB24 in an arena slot of its own.
+    std::uint32_t slot_of (std::span<const std::uint8_t> pixels);
+    /// Step 4 of make_tile, the samples' too: @p tile encoded from its RGB24 @p slot (or its RGBA @p pixels on the CPU
+    /// without one), on the device or the CPU, the same way for both; its result to encoded().
+    void encode_tile (const TilePlace& tile, std::uint32_t slot, std::span<const std::uint8_t> pixels, std::uint32_t sample);
+    // RTM Encode_35: a written tile's RGB24 slot handed to the device's AV1 encoder; its completion goes on here.
+    void submit_device_tile (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample);
+    /// An encode's result to its sample (finish_sample) or its tile (finish_tile), on a worker.
+    void encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, Encoded&& result) noexcept;
+    /// RTM Encode_13: a written tile's stream copied into the Builder's claimed space the moment it exists
+    /// (append_tile claims by compare-and-swap and is safe from any thread), and the stream room its row reserved let go.
+    void append_stream (const TilePlace& tile, const Buffer& stream);
+    /// Steps 4 to 6 of make_tile once @p tile is encoded: its stream written, a base tile scored, its pixels let go and the
+    /// tiles above ticked, each it completes made on this worker.
+    void finish_tile (const TilePlace& tile, std::uint32_t slot, Encoded&& result) noexcept;
+    bool is_on_device () const noexcept { return _on_device; }
     /// Makes @p tile: reads a base tile or reduces one above the base from its window, encodes it where its layer is
     /// written, lets go of what it no longer needs, and adds to @p ready each tile above it now complete. False when
     /// the encode stopped or the tile failed, which fails the encode.
     bool make_tile (const TilePlace& tile, std::vector<TilePlace>& ready) noexcept;
+    /// Steps 4 to 6 of make_tile once @p tile's pixels are made, here or on the device: encoded where its layer is
+    /// written, else let go of and the tiles above ticked, each it completes added to @p ready.
+    void made_tile (const TilePlace& tile, std::vector<TilePlace>& ready);
     /// One holder of @p tile's pixels lets go; the last frees them and uncharges them.
     void let_go_of_pixels (const TilePlace& tile) noexcept;
     /// Calls @p each with every tile of the layer below that @p tile's reduction reads, its window: rows and columns
     /// 2i - 1 to 2i + 2 of its own row and column i (window_below), clamped to the layer. @p tile is above the base.
     template <class Each>
+        requires std::invocable<Each&, TilePlace>
     void for_each_source (const TilePlace& tile, Each&& each) const
     {
         const Layer& below = _layers[tile.depth - 1];
@@ -396,6 +520,7 @@ private:
     /// (for_each_source) holds it. A reader's index is within one of half the tile's, so along each axis the three
     /// candidates are checked against window_below itself. @p tile is below the last layer.
     template <class Each>
+        requires std::invocable<Each&, TilePlace>
     void for_each_reader (const TilePlace& tile, Each&& each) const
     {
         const Layer& here = _layers[tile.depth];
@@ -407,8 +532,8 @@ private:
                 if (index >= reads_from && index <= reads_to) on_reader(reader);
             }
         };
-        readers_of(tile.row, here.tiles_down, above.tiles_down, [&](std::uint32_t reader_row) {
-            readers_of(tile.column, here.tiles_across, above.tiles_across, [&](std::uint32_t reader_column) {
+        readers_of(tile.row, here.tiles_down, above.tiles_down, [&readers_of, &each, &tile, &here, &above](std::uint32_t reader_row) {
+            readers_of(tile.column, here.tiles_across, above.tiles_across, [&each, &tile, reader_row](std::uint32_t reader_column) {
                 each(TilePlace {tile.depth + 1, reader_row, reader_column});
             });
         });
@@ -451,19 +576,31 @@ private:
         const std::uint64_t stream_room = _layers[depth].is_written ? _tile_bytes : 0;
         return std::uint64_t{_layers[depth].tiles_across} * (_tile_bytes + stream_room);
     }
+    /// RTM Encode_34: the working set the device's tiles bound, counted as charge() counts a tile's pixels:
+    /// DEVICE_SLOTS_ADMITTED_TENTHS / TENTHS of its slots, so the tiles a base row admitted now claims later still find
+    /// room; no bound without them.
+    std::uint64_t device_tiles_bytes () const noexcept
+    {
+        return _device_tiles ? std::uint64_t{_device_tiles->slots_max} * _tile_bytes * DEVICE_SLOTS_ADMITTED_TENTHS / TENTHS
+                             : std::numeric_limits<std::uint64_t>::max();
+    }
     /// Queues @p body on the pool as one of this encoder's tasks; a pool that refuses it fails the encode.
     void issue (std::invocable auto&& body);
 
     // MARK: The cipher (RTM Encode_21, Encode_22, Encode_23): its stages, before the main encode (D34)
     void score_candidates ();
     void choose_samples () noexcept;
-    void prepare_sample (std::size_t sample) noexcept;
+    void prepare_sample (std::uint32_t sample) noexcept;
+    /// A sample's encode kept, decoded where the device did not decode it; the last one trains the model.
+    void finish_sample (std::uint32_t sample, std::uint32_t slot, Encoded&& result) noexcept;
     void train_model () noexcept;
     /// The trainer's completion, under the completion guard's lock: takes @p model when the encode is active.
     void on_model_trained (const Result& result, TrainedModel&& model) noexcept;
     void fit_codebook () noexcept;
-    /// Scores a finest-layer tile as decoded, and hands it on to the model's inference in its batch.
-    void score_finest_tile (std::uint32_t column, std::uint32_t row, std::span<const std::uint8_t> pixels, const Buffer& stream);
+    /// Scores a finest-layer tile as decoded (dav1d where @p result holds no decode, Fidelity::score where it holds no
+    /// squared error), and hands it on to the model's inference in its batch.
+    /// True where the tile went on to its batch's pick on the device, which holds its slot until the pick lets it go.
+    bool score_finest_tile (std::uint32_t column, std::uint32_t row, std::span<const std::uint8_t> pixels, Encoded& result);
     /// Each tile of @p images against the tile of @p sources at the same place, its SSIM added to the score
     /// @p scores names for it, when the encode asks for SSIM (ScoreOnce_45.5); nothing otherwise.
     void add_ssim (std::span<const std::uint8_t> images, std::span<const std::uint8_t> sources,
@@ -511,6 +648,34 @@ private:
     std::vector<ScheduledRow>    _schedule;
     // advance()'s cursors, under its claim: base rows started in row order, every row written in schedule order.
     std::uint32_t                _next_base_row = 0;
+    std::optional<Source::FrameGrid> _frames;               // RTM Encode_13: set when the source is a grid of frames
+    std::uint32_t                _next_frame_row = 0;       // step() alone: the first frame row not yet issued
+    std::uint32_t                _base_rows_prepared = 0;   // step() alone: base rows whose tiles are white and counted
+    std::unique_ptr<std::uint8_t[]> _arena_memory;          // RTM Encode_35: host memory, on the tiers below a parent's device
+    std::unique_ptr<TileArena>   _arena;
+    /// RTM Encode_34: a parent build's tier: every tile on its device from its frames' decode to its codebook's pick.
+    std::optional<DeviceTiles>   _device_tiles;
+#if IRIS_SLIDE_VULKAN_VIDEO
+    std::unique_ptr<VulkanVideo::Av1Encoder> _open_vulkan;   // RTM Encode_38: the open build's minimal path
+    // RTM Encode_37, Encode_36: the open build's own device and the HTJ2K frame decode on it, where no parent
+    // build's device is built in; none where neither is.
+    std::shared_ptr<GpuDevice_t> _gpu;
+#endif
+    /// RTM Encode_36: the HTJ2K frames' GPU decode: a parent build's device through its hook, or the open build's
+    /// own (GpuFrames); none, the CPU's decode alone, where neither is.
+    FrameDecoder                 _frame_decoder;
+    std::string                  _tier = "cpu";               // RTM Encode_35: the tier taken, parent, vulkan or cpu, for the log
+    std::string                  _tier_fallback;              // why a faster tier was passed over, for the log
+    bool                         _on_device = false;
+    // What ran the reference model, and why the device did not where it fell back: the log's, set by its trainer.
+    std::shared_ptr<ModelRan>    _model_ran = std::make_shared<ModelRan>();
+    // RTM Encode_39: the device's codebook pick, where the reference trainer's device model offers one; the encoder's alone.
+    CodeWith                     _device_pick = nullptr;
+    // EncoderDesc::write_order (TileWriteOrder_5.15): tiles written in schedule order (D24), the default, so a slide is the
+    // same bytes every run and a row of tiles one range of the file; or each as it completes, for an encode the write
+    // limits. On a 30,609-tile slide neither was faster (2026-12-13: 22.2 and 23.1 s against 23.1 and 22.6 s).
+    bool                         _ordered_write = true;
+    std::uint32_t                _qindex = 0;
     std::size_t                  _next_row_to_write = 0;   // an index into _schedule
     std::uint32_t                _base_rows_in_flight = 0;   // base rows started and not yet written
     std::uint64_t                _tiles_total = 0;   // the tiles of every written layer, the denominator of progress
@@ -537,8 +702,9 @@ private:
     std::vector<Candidate>       _candidates;
     std::atomic<std::uint32_t>   _cipher_tasks_left {0};   // the candidates to score, then the samples to prepare; the last of each goes on
     std::vector<std::uint32_t>   _chosen_candidates;   // indices into _candidates, best first
-    std::vector<std::vector<std::uint8_t>> _sample_decoded, _sample_source;   // RGB8, one a chosen tile
-    std::vector<ModelSample>   _train_samples, _held_out_samples;
+    std::vector<Encoded>         _sample_encoded;   // one a chosen tile, encoded as every tile is
+    std::vector<std::vector<std::uint8_t>> _sample_source;   // RGB8, one a chosen tile
+    std::vector<ModelSample>   _train_samples;
     TrainedModel                 _model;
     // RTM Encode_29: a batch handed to the model's inference (_model.correct): its tiles, whose spans the
     // inference reads and writes until it completes; the claim on the inference it holds, returned once
@@ -554,7 +720,16 @@ private:
         std::atomic_flag           completed = ATOMIC_FLAG_INIT;   // the completion called, or the call threw first
         std::atomic<std::uint32_t> claim_shares {2};  // the call's and the completion's
         std::atomic<std::uint32_t> tiles_unscored {0};   // the run's finest tiles not yet scored
+        // RTM Encode_39: a run coded on the device: its sources in, each cell's entry and each tile's
+        // squared errors out, in place of the corrections.
+        bool                       is_coded = false;
+        std::vector<TileSlot>      slots;   // RTM Encode_34: its tiles' slots, in place of `decoded` and `source`
+        std::vector<std::uint8_t>  source;
+        std::vector<std::uint16_t> indices;
+        std::vector<std::uint64_t> model_squared, drawn_squared, tissue_weight;
+        std::vector<double>        model_tissue_squared, drawn_tissue_squared;
     };
+    ModelCode                    _device_code;   // RTM Encode_39: the device's pick, once the codebook is fitted
     bool                         _has_inference = false;    // the model came with its inference: set before any tile is read
     std::uint32_t                _batch_tiles = 1;   // _model.batch_tiles, checked
     // Each finest tile's decoded and source RGB8 from its score until its run is made and it is scored, each
@@ -564,7 +739,7 @@ private:
     std::vector<std::vector<std::uint8_t>> _finest_decoded, _finest_source;
     std::unique_ptr<std::atomic<std::uint32_t>[]> _batch_tiles_left;
     std::atomic<std::uint64_t>   _finest_tiles_scoring {0};       // finest tiles handed on to the inference and not yet scored
-    std::vector<std::vector<float>> _sample_corrections;   // the training samples' then the held-out samples', charged while held
+    std::vector<std::vector<float>> _sample_corrections;   // the codebook's fit samples', charged while held
     std::int64_t                 _sample_corrections_charge = 0;
     std::atomic<std::uint32_t>   _sample_runs_left {0};   // the samples' runs not yet finished
     // RTM Encode_22: the tasks holding a claim on _model.correct, and whether it was let go
@@ -577,12 +752,10 @@ private:
     Iris::File::CipherRunPlacement _cipher_run {};   // where append_cipher laid the cipher down; empty without one (RTM Encode_27)
     // The encode's scores for its log (EncoderQualityLog_32.15): each finest-layer tile's shown plane as
     // decoded, with the model and as drawn with the codebook, written by the tile's own worker and
-    // summed in tile order once the slide is sealed, so the log is the same for any worker count; the
-    // held-out samples' before and after training; when the encode and the training started, and how
-    // long the training took.
-    struct TileScores { Fidelity::Score decoded, model, drawn; };
+    // summed in tile order once the slide is sealed, so the log is the same for any worker count; when the
+    // encode and the training started, and how long the training took.
+    struct TileScores { Fidelity::Score decoded, model, drawn, tissue_decoded, tissue_model, tissue_drawn; };   // tissue: TissueWeighted_47.7
     std::vector<TileScores>      _finest_scores;   // one a finest-layer tile, row-major
-    Fidelity::Score               _held_out_decoded, _held_out_model;
 #if IRIS_SLIDE_ONNX_RUNTIME
     std::unique_ptr<const OnnxSsim> _ssim;   // the log's SSIM, made when the encode asks for it (ScoreOnce_45.5)
 #endif
@@ -626,8 +799,9 @@ _pool           (std::make_unique<Iris::Async::Pool>(desc.concurrency))
     // 2. The layers, down to the one of a single tile.
     lay_out_layers();
     // 3. The memory a base row needs beside it: a row of every layer above the base and every worker's scratch, so
-    //    the tiles that free memory can always be made.
-    const std::uint64_t worker_scratch = std::uint64_t{_desc.concurrency} * std::max(_source->read_scratch_bytes(), REDUCE_SCRATCH_BYTES);
+    //    the tiles that free memory can always be made. A worker keeps its reduction's scratch once it has reduced a
+    //    tile (reduce_2x's, held by its thread), so that is counted for every worker, beside a read's scratch.
+    const std::uint64_t worker_scratch = std::uint64_t{_desc.concurrency} * (_source->read_scratch_bytes() + REDUCE_SCRATCH_BYTES);
     for (std::uint32_t depth = 1; depth < _layers.size(); ++depth) _reserved += row_charge(depth);
     _reserved += worker_scratch;
     // 4. RTM Encode_11: the smallest budget this slide can keep to, refused when the budget is below it: the pixels of
@@ -640,6 +814,91 @@ _pool           (std::make_unique<Iris::Async::Pool>(desc.concurrency))
     if (_budget < _least_needed)
         throw std::runtime_error("a memory budget of " + std::to_string(_budget) + " bytes is below the " +
                                  std::to_string(_least_needed) + " bytes this slide needs at once");
+    // RTM Encode_13 (FrameCache_47.6): a source stored as a grid of frames has each frame decoded once and written into
+    // every base tile it overlaps.
+    _frames = _source->frame_grid();
+    _ordered_write = _desc.write_order == TileWriteOrder::ROW_ORDER;
+    if (_frames) {
+        const std::size_t slot_bytes = (std::size_t{RECUT_TILE} * RECUT_TILE * RGB_BYTES * _planes + 255) / 256 * 256;
+        // The arena holds no more base tiles than the budget can hold at once, and a row beside them, ARENA_ROWS rows at
+        // most; it is charged to the budget for the whole encode (D26), below, where it is made.
+        const std::size_t slots = std::min<std::size_t>(std::size_t{_layers[0].tiles_across} * ARENA_ROWS,
+                                                        _budget / _tile_bytes + _layers[0].tiles_across);
+        std::span<std::uint8_t> memory;
+        // RTM Encode_35 (ARCHITECTURE D24 and D42, amended 2026-12-14): the first tier the build carries that starts, the
+        // parent build's device, then the open build's Vulkan video encoder, then the CPU, unless EncoderDesc::tier asks
+        // for one (check_tier refused one this encode cannot take). A tier that cannot start is passed over, the reason
+        // kept for the log (tier_fallback): none refuses to encode.
+        const EncodeTier wanted = _desc.tier;
+        const auto fell_back = [this](const char* tier, const std::string& why) {
+            _tier_fallback += std::string(_tier_fallback.empty() ? "" : "; ") + tier + ": " + why;
+        };
+        const bool is_av1_tile = _desc.encoding == TILE_ENCODING_AV1 && _planes == 1;
+        const std::uint32_t quantizer = (std::uint32_t(QUALITY_MAX) - std::uint32_t(_desc.quality)) * AV1_QUANTIZER_MAX / std::uint32_t(QUALITY_MAX - QUALITY_MIN);
+        _qindex = quantizer >= AV1_QUANTIZER_MAX ? AV1_QINDEX_MAX : quantizer * AV1_QINDEX_PER_QUANTIZER;   // libaom's quantizer_to_qindex
+#if IRIS_SLIDE_DEVICE_HOOKS
+        // RTM Encode_34: a parent's tier holds every tile on its device, where a base row and what it keeps beside
+        // it fit in the device's tiles at once (the working set below is counted in tiles' pixels, as the slots are).
+        if (is_av1_tile && (wanted == EncodeTier::FIRST_THAT_STARTS || wanted == EncodeTier::PARENT)) {
+            try {
+                _device_tiles = device_hooks::device_tiles(RECUT_TILE);
+                const std::uint32_t multiple = std::max(1U, _device_tiles->frame_columns_multiple);
+                if (_frames->frame_columns % multiple != 0)
+                    throw std::runtime_error("the source's frames are " + std::to_string(_frames->frame_columns) +
+                                             " columns wide; the device takes frames a multiple of " + std::to_string(multiple) + " wide");
+                if (row_charge(0) + _reserved > device_tiles_bytes())
+                    throw std::runtime_error("a base row and what it keeps beside it need " + std::to_string((row_charge(0) + _reserved) / _tile_bytes) +
+                                             " tiles; the device holds " + std::to_string(_device_tiles->slots_max));
+                _on_device = true;
+                _tier = "parent";
+            } catch (const std::exception& error) {
+                _device_tiles.reset();
+                fell_back("parent", error.what());
+            }
+        }
+#endif
+#if IRIS_SLIDE_VULKAN_VIDEO
+        if (!_on_device && is_av1_tile && (wanted == EncodeTier::FIRST_THAT_STARTS || wanted == EncodeTier::VULKAN)) {
+            try {
+                // RTM Encode_37: the open build's one device, made to encode AV1, which the encoder drives.
+                GpuDevice gpu;
+                const Iris::Result made = create_gpu_device({.encodes_av1 = true}, gpu);
+                if (!gpu) throw std::runtime_error(made.message.empty() ? std::string("no device") : made.message);
+                _gpu = gpu;
+                _open_vulkan = std::make_unique<VulkanVideo::Av1Encoder>(RECUT_TILE, std::move(gpu));
+                _on_device = true;
+                _tier = "vulkan";
+            } catch (const std::exception& error) {
+                _open_vulkan.reset();
+                fell_back("vulkan", error.what());
+            }
+        }
+#endif
+        // RTM Encode_36: the HTJ2K frames decoded on the program's one device: the parent build's through its hook, in
+        // its own batches, or the open build's own (GpuFrames); the CPU decodes them where neither can.
+#if IRIS_SLIDE_VULKAN_VIDEO
+        if (_planes == 1 && _gpu) {
+            try {
+                _frame_decoder = gpu_frame_decoder(_gpu);
+            } catch (const std::exception& error) {
+                fell_back("GPU frame decode", error.what());
+            }
+        }
+#endif
+        if (!_device_tiles) {   // the tiers below a parent's device: the tiles' RGB24 in host memory
+            _arena_memory = std::make_unique<std::uint8_t[]>(slots * slot_bytes);
+            memory = std::span<std::uint8_t>(_arena_memory.get(), slots * slot_bytes);
+            _arena = std::make_unique<TileArena>(memory, slot_bytes);
+            // RTM Encode_11 (D26): the arena is held for the whole encode, beside every base row, so the budget keeps to it.
+            const std::uint64_t arena_bytes = std::uint64_t{slots} * slot_bytes;
+            _reserved += arena_bytes;
+            _least_needed += arena_bytes;
+            if (_budget < _least_needed)
+                throw std::runtime_error("a memory budget of " + std::to_string(_budget) + " bytes is below the " +
+                                         std::to_string(_least_needed) + " bytes this slide needs at once, its tile arena's " +
+                                         std::to_string(arena_bytes) + " among them");
+        }
+    }
     // 5. The order rows are written in, and a score for each finest-layer tile.
     make_schedule();
     _finest_scores.resize(std::size_t{_layers.front().tiles_across} * _layers.front().tiles_down);
@@ -669,6 +928,7 @@ void Encoder_t::lay_out_layers ()
             row.streams.resize(layer.tiles_across);
             row.holders = std::vector<std::atomic<std::uint32_t>>(layer.tiles_across);
             for (auto& holders : row.holders) holders.store(1);   // the tile itself, until it is encoded
+            row.device_slots.assign(layer.tiles_across, NO_TILE_SLOT);
             row.tiles_to_make.store(layer.tiles_across);
             if (depth > 0) row.sources_left = std::vector<std::atomic<std::uint32_t>>(layer.tiles_across);
         }
@@ -899,31 +1159,74 @@ void Encoder_t::choose_samples () noexcept
             issue([this] { advance(); });
             return;
         }
-        // 2. A task a chosen sample; the last one prepared trains the model.
-        _sample_decoded.resize(_chosen_candidates.size());
+        // 2. A task a chosen sample; the last one encoded trains the model.
+        _sample_encoded.resize(_chosen_candidates.size());
         _sample_source.resize(_chosen_candidates.size());
         _cipher_tasks_left.store(static_cast<std::uint32_t>(_chosen_candidates.size()));
-        for (std::size_t sample = 0; sample < _chosen_candidates.size(); ++sample) issue([this, sample] { prepare_sample(sample); });
+        for (std::uint32_t sample = 0; sample < _chosen_candidates.size(); ++sample) issue([this, sample] { prepare_sample(sample); });
     } catch (const std::exception& error) {
         fail(std::string("the slide's model samples were not chosen: ") + error.what());
     }
 }
 
-// RTM Encode_22: a chosen tile read again, compressed as the main encode compresses it and its
-// in-focus plane decoded as a viewer decodes it.
-void Encoder_t::prepare_sample (std::size_t sample) noexcept
+/// RTM Encode_34: frames handed to the device's tiles, held until the batch's completion: each frame's codestream
+/// or pixels and its pieces, which the device reads until then, and the frames' columns in the row.
+struct Encoder_t::FramesOnDevice {
+    std::uint32_t                          frame_row = 0;
+    std::vector<std::uint32_t>             columns;
+    std::vector<std::vector<std::uint8_t>> owned;
+    std::vector<std::vector<FramePiece>>   pieces;
+    std::vector<FrameWrite>                frames;
+};
+
+// RTM Encode_22: a chosen tile read and encoded by encode_tile, as the main encode encodes every tile, the samples all
+// submitted at once; its in-focus plane decoded as the main encode decodes it.
+void Encoder_t::prepare_sample (std::uint32_t sample) noexcept
 {
     try {
         if (_phase.load() != Phase::ACTIVE) return;
         const Candidate& tile = _candidates[_chosen_candidates[sample]];
         std::vector<std::uint8_t> pixels(_tile_bytes);
         _source->read_tile(tile.column, tile.row, pixels);
-        const Buffer stream = compress_tile(_context, _desc.encoding, pixels, _planes, _desc.quality, *_desc.subsampling, _desc.effort);
-        if (!stream)
-            throw std::runtime_error("the sample at tile (" + std::to_string(tile.column) + ", " + std::to_string(tile.row) +
-                                     ") of the finest layer did not compress as " + tile_encoding_name(_desc.encoding));
-        _sample_decoded[sample] = decoded_focus(stream, "the sample at tile (" + std::to_string(tile.column) + ", " + std::to_string(tile.row) + ")");
         _sample_source[sample] = rgb_of(focus_pixels(pixels));
+        const TilePlace place {.depth = 0, .row = tile.row, .column = tile.column};
+        if (!_device_tiles) {
+            encode_tile(place, _arena ? slot_of(pixels) : NO_SLOT, pixels, sample);
+            return;
+        }
+        // RTM Encode_34: the sample's source written into a slot of its own as a frame of one tile, named past the
+        // base tiles' names, then encoded from there as every tile is.
+        auto upload = std::make_shared<FramesOnDevice>();
+        upload->pieces.push_back({FramePiece {.tile = SAMPLE_TILES + sample, .width = RECUT_TILE, .height = RECUT_TILE}});
+        upload->owned.push_back(_sample_source[sample]);   // the device reads it until the write completes, the encoder perhaps gone
+        upload->frames.push_back({.rgb = upload->owned.front(), .pieces = upload->pieces.front()});
+        _device_tiles->write_frames(RECUT_TILE, RECUT_TILE, upload->frames, [guard = _completion_guard, upload, place, sample](Result result, FramesWritten written) {
+            const std::lock_guard lock(guard->mutex);
+            Encoder_t* encoder = guard->encoder;
+            if (!encoder) return;
+            if (result.failed() || written.slots.empty() || written.slots.front() == NO_TILE_SLOT) {
+                encoder->fail("a sample for the slide's model did not reach the device's tiles: " + result.message);
+                return;
+            }
+            const TileSlot slot = written.slots.front();
+            encoder->issue([encoder, place, slot, sample] { encoder->encode_tile(place, slot, {}, sample); });
+        });
+    } catch (const std::exception& error) {
+        fail(std::string("a sample for the slide's model was not prepared: ") + error.what());
+    }
+}
+
+void Encoder_t::finish_sample (std::uint32_t sample, std::uint32_t slot, Encoded&& result) noexcept
+{
+    if (_device_tiles) _device_tiles->release(slot);
+    else if (slot != NO_SLOT) _arena->release(slot);
+    try {
+        if (_phase.load() != Phase::ACTIVE) return;
+        const Candidate& tile = _candidates[_chosen_candidates[sample]];
+        const std::string name = "the sample at tile (" + std::to_string(tile.column) + ", " + std::to_string(tile.row) + ")";
+        if (!result.error.empty()) throw std::runtime_error(name + " did not encode: " + result.error);
+        if (result.decoded.empty()) result.decoded = decoded_focus(result.stream, name);   // as a viewer decodes it
+        _sample_encoded[sample] = std::move(result);
     } catch (const std::exception& error) {
         fail(std::string("a sample for the slide's model was not prepared: ") + error.what());
         return;
@@ -933,52 +1236,45 @@ void Encoder_t::prepare_sample (std::size_t sample) noexcept
 }
 
 namespace {
-/// The trainer @p cipher asks for: the caller's, or the reference model's, on the parent build's device where the device
-/// hooks are built (DeviceTrainer_45.28) and on the CPU otherwise.
-ModelTrainer trainer_of (const EncoderCipher& cipher)
-{
-    switch (cipher.model) {
-        case EncoderModel::MODEL_CALLER: return cipher.trainer;
-        case EncoderModel::MODEL_NONE:
-        case EncoderModel::MODEL_REFERENCE: return reference_trainer(*cipher.precision);
-    }
-    return reference_trainer(*cipher.precision);   // unreachable: check_cipher refuses a value the enumeration does not hold
-}
 } // namespace
 
-// RTM Encode_22: the samples handed to the trainer, a quarter of them, every fourth by score, held
-// out; the encoder goes on from the trainer's completion.
+// RTM Encode_22: the samples handed to the trainer, every one trained on and none held out (the model is fitted to its
+// own slide, decided 2026-12-13); the encoder goes on from the trainer's completion.
 void Encoder_t::train_model () noexcept
 {
-    // 1. The samples split, best first: the last of each run of four held out to score the model on.
-    constexpr std::size_t HELD_OUT_EVERY = 4;
-    for (std::size_t sample_index = 0; sample_index < _chosen_candidates.size(); ++sample_index) {
-        const ModelSample sample {.decoded = _sample_decoded[sample_index], .source = _sample_source[sample_index]};
-        (sample_index % HELD_OUT_EVERY == HELD_OUT_EVERY - 1 ? _held_out_samples : _train_samples).push_back(sample);
-    }
-    // 2. The completion the trainer calls once, from any thread, through the completion guard.
-    const ModelTrainingInfo info {.tile_length = RECUT_TILE, .train = _train_samples, .held_out = _held_out_samples,
-                                    .concurrency = _desc.concurrency};
-    const ModelTrained trained = [guard = _completion_guard](Result result, TrainedModel model) {
+    // 1. Every sample, best first.
+    for (std::size_t sample_index = 0; sample_index < _chosen_candidates.size(); ++sample_index)
+        _train_samples.push_back({.decoded = _sample_encoded[sample_index].decoded, .source = _sample_source[sample_index]});
+    // 2. The completion the trainer calls once, from any thread, through the completion guard: a caller's trainer
+    //    (MODEL_CALLER) hands back its model, the reference trainer its model and the device's pick (RTM Encode_39), which
+    //    the encoder holds alone.
+    const ModelTrainingInfo info {.tile_length = RECUT_TILE, .train = _train_samples, .concurrency = _desc.concurrency};
+    const ReferenceTrained trained = [guard = _completion_guard](Result result, ReferenceModel model) {
         const bool was_called = guard->called.test_and_set();
         if (was_called) return;   // the completion is called once; a second call does nothing
         // RTM Encode_22: an encode still active takes `model`; otherwise it ends with this call's
         // parameters, after the lock below is released, since its inference may hold the encoder's
         // last handle, whose destruction takes the same lock.
         const std::lock_guard lock(guard->mutex);
-        if (guard->encoder) guard->encoder->on_model_trained(result, std::move(model));
+        if (!guard->encoder) return;
+        guard->encoder->_device_pick = std::move(model.code_with);
+        guard->encoder->on_model_trained(result, std::move(model.model));
     };
     // 3. The trainer taken and called.
     try {
         // RTM Encode_22: an encode that stopped first has let the trainer go, and trains nothing.
         const bool is_ours = take_trainer();
         if (!is_ours) return;
-        const ModelTrainer trainer = trainer_of(_cipher);
+        _training_started = std::chrono::steady_clock::now();
+        if (_cipher.model != EncoderModel::MODEL_CALLER) {   // the reference model, on the parent's device or the CPU
+            reference_trainer(*_cipher.precision, _model_ran)(info, trained);
+            return;
+        }
+        const ModelTrainer trainer = std::move(_cipher.trainer);
         // RTM Encode_22: the shared encoder lets go of a caller's trainer before calling it, so a
         // trainer that holds its own Encoder ends no later than this call (style guide, Resources).
         _cipher.trainer = nullptr;
-        _training_started = std::chrono::steady_clock::now();
-        trainer(info, trained);
+        trainer(info, [trained](Result result, TrainedModel model) { trained(result, {.model = std::move(model)}); });
     } catch (const std::exception& error) {
         fail(std::string("the slide's model trainer threw: ") + error.what());
     }
@@ -1030,11 +1326,12 @@ void Encoder_t::on_model_trained (const Result& result, TrainedModel&& model) no
     issue([this] { infer_samples(); });
 }
 
-// RTM Encode_29: the training samples, then the held-out ones, handed to the inference in batches of
+// RTM Encode_29: the samples the codebook is fitted to, handed to the inference in batches of
 // _batch_tiles; the last run to finish fits the codebook.
 void Encoder_t::infer_samples () noexcept
 {
-    const std::size_t train_count = _train_samples.size(), sample_count = train_count + _held_out_samples.size();
+    // The codebook is fitted to the first CODEBOOK_FIT_SAMPLES of the training samples, the most detailed (TissueWeighted_47.7).
+    const std::size_t sample_count = std::min<std::size_t>(_train_samples.size(), CODEBOOK_FIT_SAMPLES);
     const std::size_t runs = (sample_count + _batch_tiles - 1) / _batch_tiles;
     if (runs == 0) { fit_codebook(); return; }
     const std::size_t tile_values = Model::tile_bytes(RECUT_TILE);
@@ -1056,7 +1353,7 @@ void Encoder_t::infer_samples () noexcept
             run->tiles = static_cast<std::uint32_t>(std::min<std::size_t>(_batch_tiles, sample_count - first_sample));
             run->decoded.reserve(std::size_t{run->tiles} * tile_values);
             for (std::size_t sample_index = first_sample; sample_index < first_sample + run->tiles; ++sample_index) {
-                const ModelSample& sample = sample_index < train_count ? _train_samples[sample_index] : _held_out_samples[sample_index - train_count];
+                const ModelSample& sample = _train_samples[sample_index];
                 run->decoded.insert(run->decoded.end(), sample.decoded.begin(), sample.decoded.end());
             }
             issue([this, run] { issue_run(run); });
@@ -1075,8 +1372,21 @@ void Encoder_t::issue_run (const std::shared_ptr<InferenceRun>& run) noexcept
 {
     // 1. Room for the run's corrections, the run charged for both its tiles and their corrections.
     try {
-        run->corrections.resize(run->decoded.size());
-        run->charged_bytes = std::int64_t(run->decoded.size() + run->corrections.size() * sizeof(float));
+        if (!run->is_samples && _device_code) {   // RTM Encode_39: the sources go with it; no corrections come back
+            run->is_coded = true;
+            run->source.reserve(run->decoded.size());
+            for (std::size_t tile = run->first_index; tile < run->first_index + run->tiles && run->slots.empty(); ++tile)   // DeviceTiles_47.8: in their slots
+                run->source.insert(run->source.end(), _finest_source[tile].begin(), _finest_source[tile].end());
+            run->indices.resize(std::size_t{run->tiles} * Model::cells_of(RECUT_TILE));
+            run->model_squared.resize(run->tiles);
+            run->drawn_squared.resize(run->tiles);
+            run->model_tissue_squared.resize(run->tiles);
+            run->drawn_tissue_squared.resize(run->tiles);
+            run->tissue_weight.resize(run->tiles);
+        } else {
+            run->corrections.resize(run->decoded.size());
+        }
+        run->charged_bytes = std::int64_t(run->decoded.size() + run->source.size() + run->corrections.size() * sizeof(float));
         charge(run->charged_bytes);
     } catch (const std::exception& error) {
         fail(std::string("a batch for the slide's model was not made: ") + error.what());
@@ -1086,6 +1396,12 @@ void Encoder_t::issue_run (const std::shared_ptr<InferenceRun>& run) noexcept
     const bool is_claimed = claim_inference();
     if (!is_claimed) { charge(-run->charged_bytes); return; }   // the encode stopped
     const InferenceBatch batch {.tile_length = RECUT_TILE, .tiles = run->tiles, .decoded = run->decoded, .corrections = run->corrections};
+    CodeBatch code_batch {};
+    if (run->is_coded)
+        code_batch = {.tiles = run->tiles, .slots = run->slots, .decoded = run->decoded, .source = run->source, .indices = run->indices,
+                      .model_squared = run->model_squared, .drawn_squared = run->drawn_squared,
+                                     .model_tissue_squared = run->model_tissue_squared, .drawn_tissue_squared = run->drawn_tissue_squared,
+                                     .tissue_weight = run->tissue_weight};
     // 3. The completion returns its share of the run's claim itself, under the guard's lock, so a task the
     //    pool discards or refuses after an interrupt loses no share; what that lets go of, the inference
     //    and anything it holds, the encoder's last handle among them, ends after the lock is released.
@@ -1100,7 +1416,8 @@ void Encoder_t::issue_run (const std::shared_ptr<InferenceRun>& run) noexcept
     };
     // 4. The call. One that throws before its completion is called will see none, so the completion's share goes here.
     try {
-        _model.correct(batch, std::move(done));
+        if (run->is_coded) _device_code(code_batch, std::move(done));
+        else _model.correct(batch, std::move(done));
     } catch (const std::exception& error) {
         const bool was_completed = run->completed.test_and_set();
         fail(std::string("the slide's model inference threw: ") + error.what());
@@ -1159,40 +1476,42 @@ void Encoder_t::fit_codebook () noexcept
 {
     try {
         if (_phase.load() != Phase::ACTIVE) return;   // the encode stopped
-        // 1. RTM Encode_29: the model's inference of the samples, made by infer_samples' runs: the training
-        //    samples' first, then the held-out samples'; none for a caller's model with no inference.
+        // 1. RTM Encode_29: the model's inference of the samples the codebook is fitted to, made by infer_samples' runs;
+        //    none for a caller's model with no inference.
         const std::span<const std::vector<float>> inferred(_sample_corrections);
-        const std::span<const std::vector<float>> trained = _has_inference ? inferred.first(_train_samples.size()) : inferred;
-        const std::span<const std::vector<float>> held = _has_inference ? inferred.subspan(_train_samples.size()) : inferred;
+        const std::span<const ModelSample> fit_samples =
+            std::span<const ModelSample>(_train_samples).first(std::min<std::size_t>(_train_samples.size(), CODEBOOK_FIT_SAMPLES));
+        const std::span<const std::vector<float>> trained = _has_inference ? inferred.first(fit_samples.size()) : inferred;
 #if IRIS_SLIDE_ONNX_RUNTIME
-        // 2. RTM Encode_24: the model run through ONNX Runtime before anything is fitted to it or embedded.
-        if (_cipher.validate)
-            (void)validate_model(_model, _held_out_samples.empty() ? _train_samples : _held_out_samples, _held_out_samples.empty() ? trained : held,
-                                 RECUT_TILE);
+        // 2. RTM Encode_24: the model run through ONNX Runtime before anything is fitted to it or embedded, held to the
+        //    corrections the encode's inference made of the same samples.
+        if (_cipher.validate) (void)validate_model(_model, fit_samples, trained, RECUT_TILE);
 #endif
-        // 3. RTM Encode_25: the held-out samples scored before and after the model, for the log.
-        if (_has_inference) {   // a caller's model with no inference is not scored
-            for (std::size_t sample_index = 0; sample_index < _held_out_samples.size(); ++sample_index) {
-                const ModelSample& sample = _held_out_samples[sample_index];
-                Fidelity::add(_held_out_decoded, Fidelity::score(sample.decoded, sample.source, RECUT_TILE));
-                Fidelity::add(_held_out_model, drawn_score(sample.decoded, held[sample_index], nullptr, {}, sample.source, RECUT_TILE));
-            }
-        }
-        // 4. The codebook, for a slide of one plane whose model infers here, and a slot for each finest tile's indices.
+        // 3. The codebook, for a slide of one plane whose model infers here, and a slot for each finest tile's indices.
         if (_cipher.codebook_entries >= 2 && _planes == 1 && _has_inference) {
-            _codebook = fit_cipher_codebook(_train_samples, trained, RECUT_TILE, _cipher.codebook_entries, _cipher.codebook_lambda,
+            _codebook = fit_cipher_codebook(fit_samples, trained, RECUT_TILE, _cipher.codebook_entries, _cipher.codebook_lambda,
                                             _desc.concurrency);
             _coded_tiles.resize(std::size_t{_layers.front().tiles_across} * _layers.front().tiles_down);
+            // RTM Encode_39: the pick on the device beside the model, where it offers one; the CPU's
+            // code_tile otherwise, or where the log's SSIM needs the corrections themselves.
+            if (_device_pick && !_cipher.log_ssim) {
+                try {
+                    const std::vector<float> applied(_codebook->fitted.applied.begin(), _codebook->fitted.applied.end());
+                    const std::vector<float> bits(_codebook->fitted.bits.begin(), _codebook->fitted.bits.end());
+                    _device_code = _device_pick(applied, bits, _cipher.codebook_lambda);
+                } catch (const std::exception& refused) {
+                    _model_ran->fallback += std::string(_model_ran->fallback.empty() ? "" : "; ") + "codebook pick on the CPU: " + refused.what();
+                }
+            }
         }
     } catch (const std::exception& error) {
         fail(std::string("the slide's model was not taken: ") + error.what());
         return;
     }
-    // 5. The samples' pixels and corrections are not needed again, so they go now; then the main encode.
-    std::vector<std::vector<std::uint8_t>>().swap(_sample_decoded);
+    // 4. The samples' encodes, sources and corrections are not needed again, so they go now; then the main encode.
+    std::vector<Encoded>().swap(_sample_encoded);
     std::vector<std::vector<std::uint8_t>>().swap(_sample_source);
     _train_samples.clear();
-    _held_out_samples.clear();
     std::vector<std::vector<float>>().swap(_sample_corrections);
     charge(-_sample_corrections_charge);
     advance();
@@ -1215,42 +1534,78 @@ std::vector<std::uint8_t> Encoder_t::decoded_focus (const Buffer& stream, const 
 // inference, whose completion scores it with the model and the codebook (finish_finest_tile). A Z-stack's tile
 // is scored on its in-focus plane, the one Iris-Slide shows (shown_plane), as a viewer opens it (decided
 // 2026-12-03).
-void Encoder_t::score_finest_tile (std::uint32_t column, std::uint32_t row, std::span<const std::uint8_t> pixels, const Buffer& stream)
+namespace {
+/// TissueWeighted_47.7: the squared error of @p image against @p source, both RGB8 row-major, each value's weighted by its
+/// pixel's tissue weight (Model::tissue_weight, its opacity, from the source), and the weights' sum as the values, so
+/// Fidelity::psnr gives the tissue-weighted PSNR.
+Fidelity::Score tissue_error (std::span<const std::uint8_t> image, std::span<const std::uint8_t> source) noexcept
 {
-    // 1. The tile as decoded, scored against its source.
-    auto decoded_rgb = decoded_focus(stream, "finest-layer tile (" + std::to_string(column) + ", " + std::to_string(row) + ")");
-    auto source_rgb = rgb_of(focus_pixels(pixels));
+    Fidelity::Score score;
+    for (std::size_t at = 0; at + 2 < source.size() && at + 2 < image.size(); at += 3) {
+        const std::uint32_t weight = Model::tissue_weight(source[at], source[at + 1], source[at + 2]);
+        for (std::size_t channel = 0; channel < 3; ++channel) {
+            const double e = double(image[at + channel]) - double(source[at + channel]);
+            score.squared_error += double(weight) * e * e;
+        }
+        score.values += 3U * weight;
+    }
+    return score;
+}
+} // namespace
+
+bool Encoder_t::score_finest_tile (std::uint32_t column, std::uint32_t row, std::span<const std::uint8_t> pixels, Encoded& result)
+{
     const std::size_t tile_index = std::size_t{row} * _layers.front().tiles_across + column;
     TileScores& scores = _finest_scores[tile_index];
-    scores.decoded = Fidelity::score(decoded_rgb, source_rgb, RECUT_TILE);
-    const std::array<Fidelity::Score*, 1> decoded_score {&scores.decoded};
-    add_ssim(decoded_rgb, source_rgb, decoded_score);
-    if (_model.onnx.empty() || !_has_inference) return;   // no model, or a caller's model with no inference
-    // 2. RTM Encode_29: the tile kept in its own slot, charged, until its batch's run is made.
-    const std::int64_t held_bytes = std::int64_t(decoded_rgb.size() + source_rgb.size());
-    charge(held_bytes);
-    _finest_decoded[tile_index] = std::move(decoded_rgb);
-    _finest_source[tile_index] = std::move(source_rgb);
+    // RTM Encode_34: a tile scored on the device stays in its slot, where its batch's pick reads it.
+    const bool is_on_device = _device_tiles && score_wanted({.depth = 0, .row = row, .column = column}, NO_SAMPLE) == TileScore::SCORED;
+    std::vector<std::uint8_t> decoded_rgb, source_rgb;
+    if (is_on_device) {
+        scores.decoded = Fidelity::Score {.squared_error = double(*result.squared), .values = std::size_t{RECUT_TILE} * RECUT_TILE * RGB_BYTES};
+        scores.tissue_decoded = *result.tissue;
+    } else {
+        // 1. The tile as decoded, scored against its source. RTM Encode_34: the device's decode of the tile (its
+        //    encoder's reconstruction, equal to dav1d's) and its exact squared error where the device made them; dav1d
+        //    and Fidelity::score otherwise, the CPU fallback.
+        decoded_rgb = !result.decoded.empty() ? std::move(result.decoded)
+                                              : decoded_focus(result.stream, "finest-layer tile (" + std::to_string(column) + ", " + std::to_string(row) + ")");
+        source_rgb = !result.source.empty() ? std::move(result.source) : rgb_of(focus_pixels(pixels));
+        scores.decoded = result.squared ? Fidelity::Score {.squared_error = double(*result.squared), .values = decoded_rgb.size()}
+                                        : Fidelity::score(decoded_rgb, source_rgb, RECUT_TILE);
+        scores.tissue_decoded = tissue_error(decoded_rgb, source_rgb);
+        const std::array<Fidelity::Score*, 1> decoded_score {&scores.decoded};
+        add_ssim(decoded_rgb, source_rgb, decoded_score);
+    }
+    if (_model.onnx.empty() || !_has_inference) return false;   // no model, or a caller's model with no inference
+    // 2. RTM Encode_29: the tile kept in its own slot, charged, until its batch's run is made; on the device, its slot
+    //    holds it.
+    if (!is_on_device) {
+        charge(std::int64_t(decoded_rgb.size() + source_rgb.size()));
+        _finest_decoded[tile_index] = std::move(decoded_rgb);
+        _finest_source[tile_index] = std::move(source_rgb);
+    }
     _finest_tiles_scoring.fetch_add(1);
     const std::size_t batch = tile_index / _batch_tiles;
     const bool is_batch_complete = _batch_tiles_left[batch].fetch_sub(1) == 1;
-    if (!is_batch_complete) return;   // another tile of the batch is still to come
+    if (!is_batch_complete) return is_on_device;   // another tile of the batch is still to come
     // 3. The tile that completes its batch makes the batch's run: the batch's decoded tiles moved out of their slots
-    //    into one buffer back to back, each slot freed as it is copied, and the run handed to the inference.
+    //    into one buffer back to back, each slot freed as it is copied, and the run handed to the inference; on the
+    //    device, their slots.
     auto run = std::make_shared<InferenceRun>();
     run->first_index = batch * _batch_tiles;
     run->tiles = static_cast<std::uint32_t>(std::min<std::size_t>(_batch_tiles, _finest_scores.size() - run->first_index));
-    if (run->tiles == 1) {
-        run->decoded = std::move(_finest_decoded[tile_index]);
-    } else {
-        run->decoded.reserve(std::size_t{run->tiles} * Model::tile_bytes(RECUT_TILE));
-        for (std::size_t batch_tile = run->first_index; batch_tile < run->first_index + run->tiles; ++batch_tile) {
-            run->decoded.insert(run->decoded.end(), _finest_decoded[batch_tile].begin(), _finest_decoded[batch_tile].end());
-            std::vector<std::uint8_t>().swap(_finest_decoded[batch_tile]);
+    const std::uint32_t across = _layers.front().tiles_across;
+    for (std::size_t batch_tile = run->first_index; batch_tile < run->first_index + run->tiles; ++batch_tile) {
+        if (is_on_device) {   // each tile's slot, which holds it until the pick lets it go (finish_finest_tile)
+            run->slots.push_back(_layers[0].rows[batch_tile / across].device_slots[batch_tile % across]);
+            continue;
         }
+        run->decoded.insert(run->decoded.end(), _finest_decoded[batch_tile].begin(), _finest_decoded[batch_tile].end());
+        std::vector<std::uint8_t>().swap(_finest_decoded[batch_tile]);
     }
     charge(-std::int64_t(run->decoded.size()));   // the slots' decoded tiles, now the run's, which charges them again
     issue_run(run);
+    return is_on_device;
 }
 
 // RTM Encode_25 (ScoreOnce_45.5): SSIM through ONNX Runtime, the tiles of one stage or more in one run.
@@ -1284,9 +1639,12 @@ void Encoder_t::finish_finest_tile (const std::shared_ptr<InferenceRun>& run, st
     } catch (const std::exception& error) {
         fail(std::string("finest-layer tile ") + std::to_string(tile_index) + " was not scored: " + error.what());
     }
-    // 2. The tile's source is not needed again, and goes now; the run's last tile lets go of the run's charge.
+    // 2. The tile's source is not needed again, and goes now (on the device, the pick's hold on its slot); the run's
+    //    last tile lets go of the run's charge.
     charge(-std::int64_t(_finest_source[tile_index].size()));
     std::vector<std::uint8_t>().swap(_finest_source[tile_index]);
+    const std::uint32_t across = _layers.front().tiles_across;
+    if (!run->slots.empty()) let_go_of_pixels({.depth = 0, .row = static_cast<std::uint32_t>(tile_index / across), .column = static_cast<std::uint32_t>(tile_index % across)});
     const bool is_last_of_run = run->tiles_unscored.fetch_sub(1) == 1;
     if (is_last_of_run) charge(-run->charged_bytes);
     // 3. The last finest tile scored lets the encode seal, once every row is written (step).
@@ -1297,6 +1655,19 @@ void Encoder_t::finish_finest_tile (const std::shared_ptr<InferenceRun>& run, st
 void Encoder_t::score_with_model (const InferenceRun& run, std::uint32_t tile)
 {
     const std::size_t tile_index = run.first_index + tile, tile_values = Model::tile_bytes(RECUT_TILE);
+    if (run.is_coded) {   // RTM Encode_39: the scores as the device summed them, its entries coded here
+        TileScores& scores = _finest_scores[tile_index];
+        scores.model = Fidelity::Score {.squared_error = double(run.model_squared[tile]), .values = tile_values};
+        scores.drawn = Fidelity::Score {.squared_error = double(run.drawn_squared[tile]), .values = tile_values};
+        scores.tissue_model = Fidelity::Score {.squared_error = run.model_tissue_squared[tile], .values = run.tissue_weight[tile]};
+        scores.tissue_drawn = Fidelity::Score {.squared_error = run.drawn_tissue_squared[tile], .values = run.tissue_weight[tile]};
+        const std::size_t cells = Model::cells_of(RECUT_TILE);
+        const auto first = run.indices.begin() + static_cast<std::ptrdiff_t>(tile * cells);
+        CodedTile coded = code_indices(*_codebook, std::vector<std::uint16_t>(first, first + static_cast<std::ptrdiff_t>(cells)), CIPHER_LANES_DEFAULT);
+        coded.indices.clear();   // scored; the lanes alone are kept
+        _coded_tiles[tile_index] = std::move(coded);
+        return;
+    }
     const auto decoded = std::span<const std::uint8_t>(run.decoded).subspan(tile * tile_values, tile_values);
     const auto corrections = std::span<const float>(run.corrections).subspan(tile * tile_values, tile_values);
     const std::vector<std::uint8_t>& source = _finest_source[tile_index];
@@ -1304,10 +1675,12 @@ void Encoder_t::score_with_model (const InferenceRun& run, std::uint32_t tile)
     // 1. RTM Encode_25 (DrawnOnce_45.24): each stage's PSNR scored as its values are drawn: with the model, then, given
     //    a codebook, with the indices picked and coded for the tile, whose lanes alone are kept.
     scores.model = drawn_score(decoded, corrections, nullptr, {}, source, RECUT_TILE);
+    scores.tissue_model = tissue_error(drawn_tile(decoded, corrections, nullptr, {}, RECUT_TILE), source);
     std::vector<std::uint16_t> indices;
     if (_codebook) {
         CodedTile coded = code_tile(*_codebook, corrections, decoded, source, RECUT_TILE, _cipher.codebook_lambda, CIPHER_LANES_DEFAULT);
         scores.drawn = drawn_score(decoded, corrections, &_codebook->fitted, coded.indices, source, RECUT_TILE);
+        scores.tissue_drawn = tissue_error(drawn_tile(decoded, corrections, &_codebook->fitted, coded.indices, RECUT_TILE), source);
         indices = std::move(coded.indices);   // scored; the lanes alone are kept
         _coded_tiles[tile_index] = std::move(coded);
     }
@@ -1406,7 +1779,7 @@ bool Encoder_t::is_base_row_admitted () const noexcept
     // under the working set, or under the budget where that is lower.
     const std::uint64_t resident = std::uint64_t(std::max<std::int64_t>(0, _resident_bytes.load()));
     // RTM Encode_11: under memory pressure the budget falls toward the slide's least (D26).
-    const std::uint64_t limit = std::min(pressured_budget(_budget, _least_needed, _pressure), _working_set);
+    const std::uint64_t limit = std::min({pressured_budget(_budget, _least_needed, _pressure), _working_set, device_tiles_bytes()});
     return _base_rows_in_flight == 0 || resident + row_charge(0) + _reserved <= limit;
 }
 
@@ -1444,8 +1817,424 @@ void Encoder_t::start_base_row (std::uint32_t base_row)
     row.stage.store(Row::Stage::WORKING);
     ++_base_rows_in_flight;
     charge(std::int64_t(row_charge(0)));
-    for (std::uint32_t column = 0; column < _layers[0].tiles_across; ++column)
-        issue([this, base_row, column] { base_tile_task(base_row, column); });
+    if (!_frames) {
+        for (std::uint32_t column = 0; column < _layers[0].tiles_across; ++column)
+            issue([this, base_row, column] { base_tile_task(base_row, column); });
+        return;
+    }
+    // RTM Encode_13: the frame rows this tile row needs and no earlier row issued, each frame a task; every tile
+    // row those frames reach is made white and counted first, so a task only ever writes into a prepared tile.
+    const LayerSize size = _layers[0].size;
+    const std::uint64_t top = std::uint64_t{base_row} * RECUT_TILE, bottom = std::min<std::uint64_t>(top + RECUT_TILE, size.height);
+    const auto first_frame_row = static_cast<std::uint32_t>(top / _frames->frame_rows);
+    const auto last_frame_row = static_cast<std::uint32_t>((bottom - 1) / _frames->frame_rows);
+    const std::uint64_t reach = std::min<std::uint64_t>(std::uint64_t{last_frame_row + 1} * _frames->frame_rows, size.height);
+    const auto last_tile_row = static_cast<std::uint32_t>((reach - 1) / RECUT_TILE);
+    while (_base_rows_prepared <= std::max(base_row, last_tile_row)) prepare_base_row(_base_rows_prepared++);
+    for (std::uint32_t frame_row = std::max(first_frame_row, _next_frame_row); frame_row <= last_frame_row; ++frame_row) {
+        if (_device_tiles) {   // RTM Encode_34: the row decoded into the device's tiles, a batch at a time
+            issue([this, frame_row] { write_frame_row(frame_row); });
+            continue;
+        }
+        if (_frame_decoder.decode) {   // RTM Encode_36: the row on the GPU, a batch at a time
+            issue([this, frame_row] { frame_row_task(frame_row); });
+            continue;
+        }
+        for (std::uint32_t frame_column = 0; frame_column < _frames->frames_across; ++frame_column)
+            issue([this, frame_column, frame_row] { frame_task(frame_column, frame_row); });
+    }
+    _next_frame_row = std::max(_next_frame_row, last_frame_row + 1);
+    // The row's own share of each count: none of its tiles is made before the row is started.
+    Row& started = _layers[0].rows[base_row];
+    for (std::uint32_t column = 0; column < _layers[0].tiles_across; ++column) {
+        const bool is_complete = started.frames_left[column].fetch_sub(1) == 1;
+        if (is_complete) issue([this, base_row, column] { base_tile_task(base_row, column); });
+    }
+}
+
+std::uint32_t Encoder_t::slot_of (std::span<const std::uint8_t> pixels)
+{
+    const std::uint32_t slot = _arena->claim();
+    const std::span<std::uint8_t> rgb = _arena->at(slot);
+    for (std::size_t p = 0; p < std::size_t{RECUT_TILE} * RECUT_TILE * _planes; ++p) std::memcpy(&rgb[p * RGB_BYTES], &pixels[p * RGBA_BYTES], RGB_BYTES);
+    return slot;
+}
+
+void Encoder_t::encode_tile (const TilePlace& tile, std::uint32_t slot, std::span<const std::uint8_t> pixels, std::uint32_t sample)
+{
+    if (_on_device) {   // RTM Encode_35: its completion goes on in encoded()
+        submit_device_tile(tile, slot, sample);
+        return;
+    }
+    Encoded result;
+    {
+        if (tile.depth == 0 && slot != NO_SLOT && _desc.encoding == TILE_ENCODING_AV1 && _planes == 1) {
+            // RTM Encode_35: a one-plane base tile encoded from its RGB24 slot.
+            const std::vector<std::vector<std::uint8_t>> i420 {tile_rgb24_to_i420(_arena->at(slot).first(std::size_t{RECUT_TILE} * RECUT_TILE * RGB_BYTES))};
+            const std::vector<std::uint8_t> bytes = encode_av1_tile_i420(i420, _desc.quality, _desc.effort);
+            result.stream = Iris::Copy_strong_buffer_from_data(bytes.data(), bytes.size());
+        } else {
+            result.stream = compress_tile(_context, _desc.encoding, pixels, _planes, _desc.quality, *_desc.subsampling, _desc.effort);
+        }
+    }
+    if (!result.stream) result.error = std::string("did not compress as ") + tile_encoding_name(_desc.encoding);
+    encoded(tile, slot, sample, std::move(result));
+}
+
+void Encoder_t::submit_device_tile (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample)
+{
+    // The completion, on the device's thread, only queues the rest on the pool, under the guard's lock, as the
+    // inference's completions do; nothing waits for the device. The stream's buffer and the pixels' copy out of the
+    // device's memory (DeviceTiles_47.8) are the worker's, so the device's thread moves on to its next batch. One shared
+    // bundle keeps the pool task's closure small (the pool holds its tasks inline).
+    if (_device_tiles) {   // RTM Encode_34: read in its slot; its pixels come back only where score_wanted asks
+        const TileScore score = score_wanted(tile, sample);
+        _device_tiles->encode(slot, _qindex, score, [guard = _completion_guard, tile, sample, slot, score](TileEncoded encoded) {
+            const std::lock_guard lock(guard->mutex);
+            Encoder_t* encoder = guard->encoder;
+            if (!encoder) return;
+            auto delivered = std::make_shared<TileEncoded>(std::move(encoded));
+            encoder->issue([encoder, tile, slot, sample, score, delivered] {
+                Encoded result {.stream = Iris::Copy_strong_buffer_from_data(delivered->stream.data(), delivered->stream.size()),
+                                .error = std::move(delivered->error)};
+                if (score != TileScore::NONE && result.error.empty()) {
+                    result.squared = delivered->squared;
+                    result.tissue = Fidelity::Score {.squared_error = delivered->tissue_squared, .values = delivered->tissue_weight};
+                }
+                const std::span<const std::uint8_t> pixels = delivered->pixels.pixels;   // its source, then its reconstruction
+                if (!pixels.empty()) {
+                    result.source.assign(pixels.begin(), pixels.begin() + std::ptrdiff_t(pixels.size() / 2));
+                    result.decoded.assign(pixels.begin() + std::ptrdiff_t(pixels.size() / 2), pixels.end());
+                }
+                delivered->pixels = {};   // the device's memory let go before the tile's work
+                encoder->encoded(tile, slot, sample, std::move(result));
+            });
+        });
+        return;
+    }
+#if IRIS_SLIDE_VULKAN_VIDEO
+    if (_open_vulkan) {   // the open tier: 4:2:0 made here, the slot let go at once, the tile scored on the CPU (dav1d)
+        const std::vector<std::uint8_t> i420 = tile_rgb24_to_i420(_arena->at(slot).first(std::size_t{RECUT_TILE} * RECUT_TILE * RGB_BYTES));
+        _arena->release(slot);
+        _open_vulkan->encode(i420, _qindex, [guard = _completion_guard, tile, sample](std::vector<std::uint8_t> stream, std::string error) {
+            const std::lock_guard lock(guard->mutex);
+            Encoder_t* encoder = guard->encoder;
+            if (!encoder) return;
+            auto delivered = std::make_shared<std::pair<std::vector<std::uint8_t>, std::string>>(std::move(stream), std::move(error));
+            encoder->issue([encoder, tile, sample, delivered] {
+                encoder->encoded(tile, NO_SLOT, sample, Encoded {.stream = Iris::Copy_strong_buffer_from_data(delivered->first.data(), delivered->first.size()),
+                                                                 .error = std::move(delivered->second)});
+            });
+        });
+    }
+#endif
+}
+
+TileScore Encoder_t::score_wanted (const TilePlace& tile, std::uint32_t sample) const noexcept
+{
+    if (sample != NO_SAMPLE) return TileScore::SCORED_WITH_PIXELS;   // the model trains on its decode
+    if (tile.depth != 0) return TileScore::NONE;
+    return is_picked_on_device() ? TileScore::SCORED : TileScore::SCORED_WITH_PIXELS;
+}
+
+bool Encoder_t::is_picked_on_device () const noexcept
+{
+    return !_cipher.log_ssim && (_model.onnx.empty() || !_has_inference || bool(_device_code));
+}
+
+void Encoder_t::encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, Encoded&& result) noexcept
+{
+    if (sample != NO_SAMPLE) finish_sample(sample, slot, std::move(result));
+    else finish_tile(tile, slot, std::move(result));
+}
+
+void Encoder_t::append_stream (const TilePlace& tile, const Buffer& stream)
+{
+    if (_ordered_write) {   // the stream held for write(), charged at its size
+        charge(std::int64_t(stream->size()) - std::int64_t(_tile_bytes));
+        return;
+    }
+    const Layer& layer = _layers[tile.depth];
+    const std::uint32_t per_step = reductions_per_step(_desc.layer_step);
+    const auto ife_layer = static_cast<std::uint32_t>((_layers.size() - 1) / per_step - tile.depth / per_step);
+    _builder.append_tile(ife_layer, tile.row * layer.tiles_across + tile.column, static_cast<const BYTE*>(stream->data()), stream->size(), z_planes());
+    _tiles_written.fetch_add(1);
+    charge(-std::int64_t(_tile_bytes));   // the row's stream room, unused: the stream is in the file already
+}
+
+void Encoder_t::finish_tile (const TilePlace& tile, std::uint32_t slot, Encoded&& result) noexcept
+{
+    if (_arena && slot != NO_SLOT) _arena->release(slot);   // a device's slot goes with the tile's pixels (let_go_of_pixels)
+    const auto [depth, row_index, column] = tile;
+    std::vector<TilePlace> ready;
+    try {
+        if (!result.error.empty()) throw std::runtime_error("tile (" + std::to_string(column) + ", " + std::to_string(row_index) + ") of layer " +
+                                                            std::to_string(depth) + " did not encode: " + result.error);
+        if (_phase.load() != Phase::ACTIVE) return;
+        Row& row = _layers[depth].rows[row_index];
+        Buffer& written = row.streams[column];
+        written = result.stream;
+        append_stream(tile, written);
+        // RTM Encode_34: a finest tile scored on the device keeps its slot for its batch's pick, which lets it go.
+        bool is_held_for_pick = false;
+        if (depth == 0) {
+            is_held_for_pick = score_finest_tile(column, row_index, row.pixels[column], result);
+        }
+        if (!_ordered_write) written = nullptr;   // in the file already
+        // 5. and 6. of make_tile: the tile lets go of its pixels and ticks the tiles above it.
+        if (!is_held_for_pick) let_go_of_pixels(tile);
+        if (depth + 1 < _layers.size())
+            for_each_reader(tile, [this, &ready](const TilePlace& reader) {
+                const bool is_window_complete = _layers[reader.depth].rows[reader.row].sources_left[reader.column].fetch_sub(1) == 1;
+                if (is_window_complete) ready.push_back(reader);
+            });
+    } catch (const std::exception& failure) {
+        fail(failure.what());
+        return;
+    }
+    count_tile_made(depth, row_index);
+    // Each tile above this one completed is made now, on this worker, as base_tile_task does.
+    while (!ready.empty()) {
+        const TilePlace next = ready.back();
+        ready.pop_back();
+        if (!make_tile(next, ready)) return;
+    }
+}
+
+void Encoder_t::prepare_base_row (std::uint32_t base_row)
+{
+    // White and opaque where no frame writes (beyond the slide), as recut_tile makes it; each tile counts the frames
+    // under it, plus one for its row's start.
+    const LayerSize size = _layers[0].size;
+    Row& row = _layers[0].rows[base_row];
+    row.frames_left = std::vector<std::atomic<std::uint32_t>>(_layers[0].tiles_across);
+    const std::uint64_t top = std::uint64_t{base_row} * RECUT_TILE, bottom = std::min<std::uint64_t>(top + RECUT_TILE, size.height);
+    const std::uint64_t frames_down = (bottom - 1) / _frames->frame_rows - top / _frames->frame_rows + 1;
+    row.rgb_slots.assign(_layers[0].tiles_across, NO_SLOT);
+    for (std::uint32_t column = 0; column < _layers[0].tiles_across; ++column) {
+        if (_arena) {   // DeviceTiles_47.8: the device whitens a tile's slot as its first frame's piece claims it
+            row.rgb_slots[column] = _arena->claim();
+            std::ranges::fill(_arena->at(row.rgb_slots[column]), std::uint8_t {0xFF});
+        }
+        const std::uint64_t left = std::uint64_t{column} * RECUT_TILE, right = std::min<std::uint64_t>(left + RECUT_TILE, size.width);
+        const std::uint64_t frames_across = (right - 1) / _frames->frame_columns - left / _frames->frame_columns + 1;
+        row.frames_left[column].store(static_cast<std::uint32_t>(frames_across * frames_down + 1));
+    }
+}
+
+/// RTM Encode_36: a row's codestreams as its batches' decode reads them until each completes: each frame's own
+/// copy (so no source memory is read after the encoder lets go of it).
+struct Encoder_t::FrameRowDecode {
+    std::vector<std::vector<std::uint8_t>>     owned;
+    std::vector<std::span<const std::uint8_t>> codestreams;
+};
+
+void Encoder_t::frame_row_task (std::uint32_t frame_row) noexcept
+{
+    // RTM Encode_36: the row's frames handed to the GPU decode in batches of its frames_max; the worker returns
+    // once they are handed over, and each batch's completion issues its frames' tasks (on_frames_decoded), so no worker
+    // waits on the device.
+    if (_phase.load() != Phase::ACTIVE) return;
+    const std::uint32_t across = _frames->frames_across;
+    auto row = std::make_shared<FrameRowDecode>();
+    try {
+        row->owned.resize(across);
+        row->codestreams.resize(across);
+        std::vector<std::uint8_t> joined;
+        for (std::uint32_t column = 0; column < across; ++column) {
+            const std::span<const std::uint8_t> codestream = _source->frame_codestream(column, frame_row, 0, joined);
+            row->owned[column].assign(codestream.begin(), codestream.end());
+            row->codestreams[column] = row->owned[column];
+        }
+    } catch (const std::exception& error) {
+        fail(std::string("frame row ") + std::to_string(frame_row) + " was not read for its GPU decode: " + error.what());
+        return;
+    }
+    const std::uint32_t batch_frames = std::max<std::uint32_t>(_frame_decoder.frames_max, 1);
+    for (std::uint32_t first = 0; first < across; first += batch_frames) {
+        const std::uint32_t count = std::min(batch_frames, across - first);
+        const FrameBatch batch {.columns = _frames->frame_columns, .rows = _frames->frame_rows,
+                                .codestreams = std::span(row->codestreams).subspan(first, count)};
+        // The row's codestreams live until its last batch completes: each completion holds the row.
+        FramesDecoded on_decoded = [guard = _completion_guard, row, frame_row, first, count](Result result, DecodedFrames decoded) noexcept {
+            const std::lock_guard lock(guard->mutex);
+            if (guard->encoder) guard->encoder->on_frames_decoded(frame_row, first, count, std::move(result), std::move(decoded));
+        };
+        try {
+            _frame_decoder.decode(batch, std::move(on_decoded));
+        } catch (const std::exception& error) {
+            fail(std::string("frame row ") + std::to_string(frame_row) + " was not handed to the GPU decode: " + error.what());
+            return;
+        }
+    }
+}
+
+void Encoder_t::on_frames_decoded (std::uint32_t frame_row, std::uint32_t first, std::uint32_t count, Result result, DecodedFrames decoded) noexcept
+{
+    if (result.failed()) {
+        fail(std::string("frame row ") + std::to_string(frame_row) + "'s frames " + std::to_string(first) + " to " + std::to_string(first + count - 1) +
+             " did not decode on the GPU: " + result.message);
+        return;
+    }
+    // Each frame's task reads its pixels where the decode left them, holding them until it has; a frame the GPU did not
+    // take (another part of HTJ2K, another codec), given no pixels, its task decodes on the CPU.
+    const std::size_t frame_bytes = std::size_t{_frames->frame_columns} * _frames->frame_rows * RGB_BYTES;
+    for (std::uint32_t at = 0; at < count; ++at) {
+        std::span<const std::uint8_t> pixels = at < decoded.frames.size() ? decoded.frames[at] : std::span<const std::uint8_t> {};
+        if (pixels.size() != frame_bytes) pixels = {};
+        issue([this, column = first + at, frame_row, pixels, holder = decoded.holder] { frame_task(column, frame_row, pixels); });
+    }
+}
+
+std::vector<FramePiece> Encoder_t::pieces_of (std::uint32_t frame_column, std::uint32_t frame_row) const
+{
+    const LayerSize size = _layers[0].size;
+    const std::uint32_t columns = _frames->frame_columns, rows = _frames->frame_rows;
+    const std::uint64_t x0 = std::uint64_t{frame_column} * columns, x1 = std::min<std::uint64_t>(x0 + columns, size.width);
+    const std::uint64_t y0 = std::uint64_t{frame_row} * rows, y1 = std::min<std::uint64_t>(y0 + rows, size.height);
+    std::vector<FramePiece> pieces;
+    if (x0 >= x1 || y0 >= y1) return pieces;   // a frame wholly beyond the slide covers no tile
+    for (std::uint64_t ty = y0 / RECUT_TILE; ty <= (y1 - 1) / RECUT_TILE; ++ty)
+        for (std::uint64_t tx = x0 / RECUT_TILE; tx <= (x1 - 1) / RECUT_TILE; ++tx) {
+            const std::uint64_t left = std::max(x0, tx * RECUT_TILE), right = std::min(x1, tx * RECUT_TILE + RECUT_TILE);
+            const std::uint64_t top = std::max(y0, ty * RECUT_TILE), bottom = std::min(y1, ty * RECUT_TILE + RECUT_TILE);
+            pieces.push_back({.tile = static_cast<std::uint32_t>(ty * _layers[0].tiles_across + tx),
+                              .frame_x = static_cast<std::uint32_t>(left - x0), .frame_y = static_cast<std::uint32_t>(top - y0),
+                              .tile_x = static_cast<std::uint32_t>(left - tx * RECUT_TILE), .tile_y = static_cast<std::uint32_t>(top - ty * RECUT_TILE),
+                              .width = static_cast<std::uint32_t>(right - left), .height = static_cast<std::uint32_t>(bottom - top)});
+        }
+    return pieces;
+}
+
+void Encoder_t::count_frame (std::uint32_t frame_column, std::uint32_t frame_row) noexcept
+{
+    // 3. of frame_task: each tile this frame completes is made now, on this worker (base_tile_task), as a per-tile read would be.
+    const std::uint32_t across = _layers[0].tiles_across;
+    for (const FramePiece& piece : pieces_of(frame_column, frame_row)) {
+        const bool is_complete = _layers[0].rows[piece.tile / across].frames_left[piece.tile % across].fetch_sub(1) == 1;
+        if (is_complete) base_tile_task(piece.tile / across, piece.tile % across);
+    }
+}
+
+void Encoder_t::frame_task (std::uint32_t frame_column, std::uint32_t frame_row, std::span<const std::uint8_t> decoded) noexcept
+{
+    if (_phase.load() != Phase::ACTIVE) return;
+    const std::uint32_t columns = _frames->frame_columns, rows = _frames->frame_rows, across = _layers[0].tiles_across;
+    const std::vector<FramePiece> pieces = pieces_of(frame_column, frame_row);
+    if (pieces.empty()) return;
+    try {
+        std::vector<std::uint8_t> rgb;
+        for (std::uint32_t plane = 0; plane < _planes; ++plane) {
+            // 1. The frame decoded once, here or, a one-plane slide's, on the GPU already (frame_row_task).
+            std::span<const std::uint8_t> frame = decoded;
+            if (frame.empty()) {
+                rgb.resize(std::size_t{columns} * rows * RGB_BYTES);
+                _source->decode_frame_rgb(frame_column, frame_row, plane, rgb);
+                frame = rgb;
+            }
+            // 2. Its rectangle in each tile it overlaps, a line at a time.
+            for (const FramePiece& piece : pieces) {
+                std::uint8_t* tile = _arena->at(_layers[0].rows[piece.tile / across].rgb_slots[piece.tile % across]).data() +
+                                     std::size_t{plane} * RECUT_TILE * RECUT_TILE * RGB_BYTES;
+                for (std::uint32_t y = 0; y < piece.height; ++y)
+                    std::memcpy(tile + (std::size_t{piece.tile_y + y} * RECUT_TILE + piece.tile_x) * RGB_BYTES,
+                                frame.data() + (std::size_t{piece.frame_y + y} * columns + piece.frame_x) * RGB_BYTES, std::size_t{piece.width} * RGB_BYTES);
+            }
+        }
+    } catch (const std::exception& error) {
+        fail(std::string("frame (") + std::to_string(frame_column) + ", " + std::to_string(frame_row) + ") did not decode: " + error.what());
+        return;
+    }
+    count_frame(frame_column, frame_row);
+}
+
+void Encoder_t::write_frame_row (std::uint32_t frame_row) noexcept
+{
+    // The row's frames handed to the device in batches of its frames_max, their codestreams copied out of the source so no
+    // source memory is read after the encoder lets go of it; the worker returns once they are handed over, and each
+    // batch's completion goes on (on_frames_written). A frame of another codec than HTJ2K is decoded here.
+    if (_phase.load() != Phase::ACTIVE) return;
+    const std::uint32_t across = _frames->frames_across, batch_frames = std::max<std::uint32_t>(_device_tiles->frames_max, 1);
+    std::vector<std::uint8_t> joined;
+    for (std::uint32_t first = 0; first < across; first += batch_frames) {
+        auto batch = std::make_shared<FramesOnDevice>();
+        batch->frame_row = frame_row;
+        try {
+            for (std::uint32_t column = first; column < std::min(first + batch_frames, across); ++column) {
+                std::vector<FramePiece> pieces = pieces_of(column, frame_row);
+                if (pieces.empty()) continue;
+                const std::span<const std::uint8_t> codestream = _source->frame_codestream(column, frame_row, 0, joined);
+                if (codestream.empty()) {
+                    issue([this, column, frame_row] { write_frame_pixels(column, frame_row); });
+                    continue;
+                }
+                batch->columns.push_back(column);
+                batch->owned.emplace_back(codestream.begin(), codestream.end());
+                batch->pieces.push_back(std::move(pieces));
+            }
+            if (batch->columns.empty()) continue;
+            for (std::size_t at = 0; at < batch->columns.size(); ++at) batch->frames.push_back({.codestream = batch->owned[at], .pieces = batch->pieces[at]});
+            write_frames(batch);
+        } catch (const std::exception& error) {
+            fail(std::string("frame row ") + std::to_string(frame_row) + " was not handed to the device's tiles: " + error.what());
+            return;
+        }
+    }
+}
+
+void Encoder_t::write_frame_pixels (std::uint32_t frame_column, std::uint32_t frame_row) noexcept
+{
+    if (_phase.load() != Phase::ACTIVE) return;
+    auto batch = std::make_shared<FramesOnDevice>();
+    batch->frame_row = frame_row;
+    try {
+        batch->pieces.push_back(pieces_of(frame_column, frame_row));
+        if (batch->pieces.front().empty()) return;
+        batch->columns.push_back(frame_column);
+        batch->owned.emplace_back(std::size_t{_frames->frame_columns} * _frames->frame_rows * RGB_BYTES);
+        _source->decode_frame_rgb(frame_column, frame_row, 0, batch->owned.front());
+        batch->frames.push_back({.rgb = batch->owned.front(), .pieces = batch->pieces.front()});
+        write_frames(batch);
+    } catch (const std::exception& error) {
+        fail(std::string("frame (") + std::to_string(frame_column) + ", " + std::to_string(frame_row) + ") did not reach the device's tiles: " + error.what());
+    }
+}
+
+void Encoder_t::write_frames (const std::shared_ptr<FramesOnDevice>& batch)
+{
+    _device_tiles->write_frames(_frames->frame_columns, _frames->frame_rows, batch->frames, [guard = _completion_guard, batch](Result result, FramesWritten written) {
+        const std::lock_guard lock(guard->mutex);
+        if (guard->encoder) guard->encoder->on_frames_written(batch, std::move(result), std::move(written));
+    });
+}
+
+void Encoder_t::on_frames_written (const std::shared_ptr<FramesOnDevice>& batch, Result result, FramesWritten written) noexcept
+{
+    if (result.failed()) {
+        fail(std::string("frame row ") + std::to_string(batch->frame_row) + "'s frames did not reach the device's tiles: " + result.message);
+        return;
+    }
+    // Each written frame's tiles take their slots, then the frame is counted on a worker; a frame the device did not decode
+    // is decoded on the CPU and written again as pixels. A tile's slots are set here, on the device's thread, before any
+    // of its frames is counted, so the worker that counts its last frame sees them.
+    const std::uint32_t across = _layers[0].tiles_across;
+    std::size_t at = 0;
+    for (std::size_t frame = 0; frame < batch->columns.size(); ++frame) {
+        const bool is_written = frame < written.written.size() && written.written[frame] != 0;
+        for (const FramePiece& piece : batch->pieces[frame]) {
+            const TileSlot slot = at < written.slots.size() ? written.slots[at] : NO_TILE_SLOT;
+            ++at;
+            if (!is_written) continue;
+            if (slot == NO_TILE_SLOT) {
+                fail("frame row " + std::to_string(batch->frame_row) + "'s frame " + std::to_string(batch->columns[frame]) + " was written into no tile");
+                return;
+            }
+            _layers[0].rows[piece.tile / across].device_slots[piece.tile % across] = slot;
+        }
+        const std::uint32_t column = batch->columns[frame], row = batch->frame_row;
+        if (is_written) issue([this, column, row] { count_frame(column, row); });
+        else issue([this, column, row] { write_frame_pixels(column, row); });
+    }
 }
 
 void Encoder_t::base_tile_task (std::uint32_t row, std::uint32_t column) noexcept
@@ -1471,20 +2260,34 @@ bool Encoder_t::make_tile (const TilePlace& tile, std::vector<TilePlace>& ready)
         // 1. The scratch this tile holds while it is made, charged for as long as it is held (released by `uncharge` at
         //    scope exit, a throw included); a tile above the base charges its own pixels and stream room now, as a base
         //    row's are charged when it starts (row_charge).
-        const std::int64_t scratch = std::int64_t(depth == 0 ? _source->read_scratch_bytes() : REDUCE_SCRATCH_BYTES);
+        const std::int64_t scratch = std::int64_t(depth == 0 ? _source->read_scratch_bytes() : 0);   // a reduction's: in _reserved
         charge(scratch);
         struct Uncharge { Encoder_t* encoder; std::int64_t bytes; ~Uncharge() { encoder->charge(-bytes); } } uncharge {this, scratch};
         if (depth > 0) charge(std::int64_t(row_charge(depth) / _layers[depth].tiles_across));
-        pixels.resize(_tile_bytes);
-        if (depth == 0) {
+        if (_device_tiles) {
+            // 2. RTM Encode_34: a base tile is in its slot already, its frames written there; a tile above the base
+            //    is reduced on the device, and on_reduced goes on with it once it is made.
+            if (depth > 0) {
+                reduce_on_device(tile);
+                return true;
+            }
+        } else if (depth == 0) {
             // 2a. A base tile is read from the source.
-            _source->read_tile(column, row_index, pixels);
+            pixels.resize(_tile_bytes);
+            if (!_frames) _source->read_tile(column, row_index, pixels);
+            else {   // RTM Encode_35: the tile's RGBA, for the pyramid and the model, made from its RGB24 slot
+                const std::span<const std::uint8_t> rgb = _arena->at(row.rgb_slots[column]);
+                for (std::uint32_t plane = 0; plane < _planes; ++plane)
+                    rgb8_to_rgba8(rgb.subspan(std::size_t{plane} * RECUT_TILE * RECUT_TILE * RGB_BYTES, std::size_t{RECUT_TILE} * RECUT_TILE * RGB_BYTES),
+                                  std::span<std::uint8_t>(pixels).subspan(std::size_t{plane} * TILE_BYTES, TILE_BYTES));
+            }
         } else {
+            pixels.resize(_tile_bytes);
             // 2b. A tile above the base is reduced 2x from its window below, each plane on its own: its region gathered
             //     from the same plane of the layer below, reduced, and what lies beyond this layer's extent made white. A
             //     layer step of 4 is two such reductions, through a layer that is reduced from and never written.
             const Layer& below = _layers[depth - 1];
-            std::vector<std::uint8_t> region(std::size_t{REDUCE_REGION} * REDUCE_REGION * RGBA_BYTES);
+            thread_local std::vector<std::uint8_t> region(std::size_t{REDUCE_REGION} * REDUCE_REGION * RGBA_BYTES);
             for (std::uint32_t plane = 0; plane < _planes; ++plane) {
                 gather_region(below.size, column, row_index,
                               [&below, plane](std::uint32_t below_column, std::uint32_t below_row) {
@@ -1498,37 +2301,98 @@ bool Encoder_t::make_tile (const TilePlace& tile, std::vector<TilePlace>& ready)
             // 3. Reduced: this tile lets go of its window; each tile whose last reader it was is freed now.
             for_each_source(tile, [this](const TilePlace& source) { let_go_of_pixels(source); });
         }
-        // 4. A written layer's tile is encoded, its stream's room settled to the stream's size; a base tile is scored.
-        if (_layers[depth].is_written) {
-            Buffer& stream = row.streams[column];
-            stream = compress_tile(_context, _desc.encoding, pixels, _planes, _desc.quality, *_desc.subsampling, _desc.effort);
-            if (!stream) throw std::runtime_error("tile (" + std::to_string(column) + ", " + std::to_string(row_index) +
-                                                  ") of layer " + std::to_string(depth) + " did not compress");
-            charge(std::int64_t(stream->size()) - std::int64_t(_tile_bytes));
-            if (depth == 0) score_finest_tile(column, row_index, pixels, stream);
-        }
-        // 5. The tile's own use of its pixels is over; the tiles above that read them hold them still.
-        let_go_of_pixels(tile);
-        // 6. Tick each tile above whose window holds this one; a tile this completes is made next, on this worker.
-        if (depth + 1 < _layers.size())
-            for_each_reader(tile, [this, &ready](const TilePlace& reader) {
-                const bool is_window_complete = _layers[reader.depth].rows[reader.row].sources_left[reader.column].fetch_sub(1) == 1;
-                if (is_window_complete) ready.push_back(reader);
-            });
+        made_tile(tile, ready);
     } catch (const std::exception& error) {
         fail(error.what());
         return false;
     }
-    count_tile_made(depth, row_index);
     return true;
+}
+
+void Encoder_t::made_tile (const TilePlace& tile, std::vector<TilePlace>& ready)
+{
+    const auto [depth, row_index, column] = tile;
+    Row& row = _layers[depth].rows[row_index];
+    // 4. A written layer's tile is encoded by encode_tile, the samples' encode too; steps 4 to 6 and the count go on in
+    //    finish_tile. On the device it is encoded from its slot; on the CPU tiers from its arena slot where it has one,
+    //    a tile above the base written into a slot of its own first.
+    if (_layers[depth].is_written) {
+        std::uint32_t slot = _device_tiles ? row.device_slots[column] : depth == 0 && _arena ? row.rgb_slots[column] : NO_SLOT;
+        if (!_device_tiles && depth == 0 && _arena) row.rgb_slots[column] = NO_SLOT;   // finish_tile lets the slot go
+        if (slot == NO_SLOT && _on_device && _arena) {   // a tile above the base: its RGBA written as RGB24 into a slot of its own
+            slot = slot_of(row.pixels[column]);
+        }
+        encode_tile(tile, slot, row.pixels[column], NO_SAMPLE);
+        return;
+    }
+    // 5. The tile's own use of its pixels is over; the tiles above that read them hold them still.
+    let_go_of_pixels(tile);
+    // 6. Tick each tile above whose window holds this one; a tile this completes is made next, on this worker.
+    if (depth + 1 < _layers.size())
+        for_each_reader(tile, [this, &ready](const TilePlace& reader) {
+            const bool is_window_complete = _layers[reader.depth].rows[reader.row].sources_left[reader.column].fetch_sub(1) == 1;
+            if (is_window_complete) ready.push_back(reader);
+        });
+    count_tile_made(depth, row_index);
+}
+
+void Encoder_t::reduce_on_device (const TilePlace& tile)
+{
+    // The window's slots, rows and columns from its first (window_below), in the 4 x 4 the device reads; then the
+    // completion, under the guard's lock, goes on with the tile on the pool, or lets the slot go when the encoder is gone.
+    const Layer& below = _layers[tile.depth - 1];
+    TileReduce job {.first_column = window_below(tile.column, below.tiles_across).first, .first_row = window_below(tile.row, below.tiles_down).first,
+                    .below_width = static_cast<std::uint32_t>(below.size.width), .below_height = static_cast<std::uint32_t>(below.size.height),
+                    .width = static_cast<std::uint32_t>(_layers[tile.depth].size.width), .height = static_cast<std::uint32_t>(_layers[tile.depth].size.height),
+                    .column = tile.column, .row = tile.row};
+    job.window.fill(NO_TILE_SLOT);
+    for_each_source(tile, [this, &job](const TilePlace& source) {
+        job.window[(source.row - job.first_row) * 4 + (source.column - job.first_column)] = _layers[source.depth].rows[source.row].device_slots[source.column];
+    });
+    _device_tiles->reduce(job, [guard = _completion_guard, tile](Result result, TileSlot slot) {
+        const std::lock_guard lock(guard->mutex);
+        Encoder_t* encoder = guard->encoder;
+        if (encoder == nullptr) return;   // the device's tiles let the slot go once its work is done
+        if (result.failed()) {
+            encoder->fail("tile (" + std::to_string(tile.column) + ", " + std::to_string(tile.row) + ") of layer " + std::to_string(tile.depth) +
+                          " was not reduced on the device: " + result.message);
+            return;
+        }
+        encoder->issue([encoder, tile, slot] { encoder->on_reduced(tile, slot); });
+    });
+}
+
+void Encoder_t::on_reduced (const TilePlace& tile, TileSlot slot) noexcept
+{
+    std::vector<TilePlace> ready;
+    try {
+        _layers[tile.depth].rows[tile.row].device_slots[tile.column] = slot;   // let go with the tile's pixels (let_go_of_pixels)
+        if (_phase.load() != Phase::ACTIVE) return;
+        // 3. Reduced: this tile lets go of its window; each tile whose last reader it was is freed now.
+        for_each_source(tile, [this](const TilePlace& source) { let_go_of_pixels(source); });
+        made_tile(tile, ready);
+    } catch (const std::exception& error) {
+        fail(error.what());
+        return;
+    }
+    // Each tile above this one completed is made now, on this worker, as base_tile_task does.
+    while (!ready.empty()) {
+        const TilePlace next = ready.back();
+        ready.pop_back();
+        if (!make_tile(next, ready)) return;
+    }
 }
 
 void Encoder_t::let_go_of_pixels (const TilePlace& tile) noexcept
 {
-    // RTM Encode_11 (FreedOnReduce_45.29): the last holder frees the pixels and uncharges them.
+    // RTM Encode_11 (FreedOnReduce_45.29): the last holder frees the pixels and uncharges them; on the device, its slot.
     Row& row = _layers[tile.depth].rows[tile.row];
     const bool is_last_holder = row.holders[tile.column].fetch_sub(1) == 1;
     if (!is_last_holder) return;   // a tile above still reads them
+    if (_device_tiles) {
+        const TileSlot slot = std::exchange(row.device_slots[tile.column], NO_TILE_SLOT);
+        if (slot != NO_TILE_SLOT) _device_tiles->release(slot);
+    }
     std::vector<std::uint8_t>().swap(row.pixels[tile.column]);
     charge(-std::int64_t(_tile_bytes));
 }
@@ -1548,7 +2412,7 @@ void Encoder_t::write (const ScheduledRow& scheduled)
     Row& row = layer.rows[scheduled.row];
     // A written layer's streams appended in column order, each released as it is written. IFE numbers written layers
     // from the lowest resolution, and a tile by its index in the layer, row-major.
-    if (layer.is_written) {
+    if (layer.is_written && _ordered_write) {
         const std::uint32_t per_step = reductions_per_step(_desc.layer_step);
         const auto ife_layer = static_cast<std::uint32_t>((_layers.size() - 1) / per_step - scheduled.depth / per_step);
         for (std::uint32_t column = 0; column < layer.tiles_across; ++column) {
@@ -1666,7 +2530,7 @@ std::string Encoder_t::trainer_name () const
     if (_model.onnx.empty()) return "none";
     switch (_cipher.model) {
         case EncoderModel::MODEL_NONE:      return "none";
-        case EncoderModel::MODEL_REFERENCE: return is_device_hooks_built() ? "device" : "cpu";
+        case EncoderModel::MODEL_REFERENCE: return _model_ran->device_trained ? "device" : "cpu";   // what ran, not what was built
         case EncoderModel::MODEL_CALLER:    return "caller";
     }
     return "none";   // unreachable: check_cipher refuses a value the enumeration does not hold
@@ -1679,7 +2543,7 @@ std::string Encoder_t::inference_name () const
 {
     if (!_has_inference) return "none";
     if (_cipher.model == EncoderModel::MODEL_CALLER) return "caller";
-    return is_device_hooks_built() ? "device" : "onnx_runtime";
+    return _model_ran->device_inference ? "device" : "onnx_runtime";   // what ran, not what was built
 }
 
 // RTM Encode_25: `key = value` lines beside the slide, `<source stem>.<encoding>.log`, written to a
@@ -1690,13 +2554,17 @@ void Encoder_t::write_log () const
 {
     // 1. The finest tiles' scores summed in tile order, so the log is the same for any worker count, and the coded
     //    indices' bytes, each tile's lanes as written in its CIPHER block.
-    Fidelity::Score decoded, model, drawn;
+    Fidelity::Score decoded, model, drawn, tissue_decoded, tissue_model, tissue_drawn;
     std::uint64_t index_bytes = 0;
     for (const TileScores& tile : _finest_scores) {
         Fidelity::add(decoded, tile.decoded);
         Fidelity::add(model, tile.model);
         Fidelity::add(drawn, tile.drawn);
+        Fidelity::add(tissue_decoded, tile.tissue_decoded);
+        Fidelity::add(tissue_model, tile.tissue_model);
+        Fidelity::add(tissue_drawn, tile.tissue_drawn);
     }
+
     for (const CodedTile& tile : _coded_tiles)
         for (const auto& lane : tile.lanes) index_bytes += lane.size();
     const bool has_scored_model = model.values != 0, has_codebook = drawn.values != 0;
@@ -1708,17 +2576,18 @@ void Encoder_t::write_log () const
         {"slide", _slide_file.filename().string()},
         {"encoding", std::string(encoding_word(_desc.encoding))},
         {"quality", std::to_string(_desc.quality)},
+        {"tier", _tier},
         {"trainer", trainer_name()},
         {"finest_tiles", std::to_string(_finest_scores.size())},
     };
+    if (!_tier_fallback.empty()) lines.emplace_back("tier_fallback", _tier_fallback);   // only where a faster tier was passed over
+    if (!_model_ran->fallback.empty()) lines.emplace_back("model_fallback", _model_ran->fallback);   // only where the device was not used
     if (!_model.onnx.empty()) {
         lines.emplace_back("training_seconds", decimals(_training_seconds, SECONDS_DIGITS));
         lines.emplace_back("inference", inference_name());
         // The reference model's precision (D41); a caller's model brings its own, which the log does not know.
         if (_cipher.model == EncoderModel::MODEL_REFERENCE)
             lines.emplace_back("model_precision", std::string(precision_name(*_cipher.precision)));
-        lines.emplace_back("held_out_decoded_psnr_db", decimals(Fidelity::psnr(_held_out_decoded), DB_DIGITS));
-        lines.emplace_back("held_out_network_psnr_db", decimals(Fidelity::psnr(_held_out_model), DB_DIGITS));
     }
     if (_codebook) {
         const double cells = double(_finest_scores.size()) * Model::cells_of(RECUT_TILE);
@@ -1735,6 +2604,12 @@ void Encoder_t::write_log () const
         lines.emplace_back("codebook_psnr_db", decimals(Fidelity::psnr(drawn), DB_DIGITS));
         if (_cipher.log_ssim) lines.emplace_back("codebook_ssim", decimals(Fidelity::ssim(drawn), SSIM_DIGITS));
     }
+    // TissueWeighted_47.7 (decided 2026-12-13): each stage's PSNR weighted by each value's tissue weight, its opacity as the
+    // viewer draws the slide, so white glass counts for nothing; the fidelity reported. The share is the slide's mean opacity.
+    lines.emplace_back("tissue_share", decimals(decoded.values ? double(tissue_decoded.values) / (double(Model::TISSUE_WEIGHT_MAX) * double(decoded.values)) : 0.0, BITS_DIGITS));
+    lines.emplace_back("decoded_tissue_psnr_db", decimals(Fidelity::psnr(tissue_decoded), DB_DIGITS));
+    if (has_scored_model) lines.emplace_back("network_tissue_psnr_db", decimals(Fidelity::psnr(tissue_model), DB_DIGITS));
+    if (has_codebook) lines.emplace_back("codebook_tissue_psnr_db", decimals(Fidelity::psnr(tissue_drawn), DB_DIGITS));
     lines.emplace_back("final_psnr_db", decimals(Fidelity::psnr(*final_score), DB_DIGITS));
     if (_cipher.log_ssim) lines.emplace_back("final_ssim", decimals(Fidelity::ssim(*final_score), SSIM_DIGITS));
     lines.emplace_back("slide_bytes", std::to_string(std::filesystem::file_size(_slide_file)));
@@ -1822,6 +2697,23 @@ Result at_boundary (const char* call, std::invocable auto&& body) noexcept
     }
 }
 
+// RTM Encode_35
+/// The tier @p desc asks for, refused by name where the build does not carry it or the encoding cannot take it: a parent
+/// build's device and the Vulkan video encoder make one-plane AV1 tiles alone.
+void check_tier (const EncoderDesc& desc)
+{
+    if (desc.tier == EncodeTier::FIRST_THAT_STARTS || desc.tier == EncodeTier::CPU) return;
+    const std::string asked = std::string("the ") + tier_name(desc.tier) + " tier";
+#if !IRIS_SLIDE_DEVICE_HOOKS
+    if (desc.tier == EncodeTier::PARENT) throw std::runtime_error(asked + " is refused: this build carries no parent build's device");
+#endif
+#if !IRIS_SLIDE_VULKAN_VIDEO
+    if (desc.tier == EncodeTier::VULKAN) throw std::runtime_error(asked + " is refused: this build carries no Vulkan video encoder");
+#endif
+    if (desc.encoding != TILE_ENCODING_AV1)
+        throw std::runtime_error(asked + " is refused for " + tile_encoding_name(desc.encoding) + " tiles: it makes AV1 tiles alone");
+}
+
 /// Every check the descriptor alone decides, made before a source is opened so a wrong option is
 /// refused by name without reading the slide; throws naming the value refused.
 void check_desc (const EncoderDesc& desc)
@@ -1850,6 +2742,7 @@ void check_desc (const EncoderDesc& desc)
     if (desc.concurrency == 0) throw std::runtime_error("concurrency 0 is refused: an encode needs at least 1 worker thread");
     if (!std::filesystem::is_directory(desc.destination))
         throw std::runtime_error("the destination " + desc.destination.string() + " is not a folder");
+    check_tier(desc);
 }
 
 /// The encoder for @p source, after the descriptor's checks and the source's; throws naming the value refused.
@@ -1868,6 +2761,12 @@ Encoder make_encoder (const EncoderDesc& given, const EncoderCipher& cipher, std
     if (planes > 1 && desc.encoding != TILE_ENCODING_AV1)
         throw std::runtime_error("the source has " + std::to_string(planes) + " focal planes and " + tile_encoding_name(desc.encoding) +
                                  " tiles carry one; a Z-stack is encoded as TILE_ENCODING_AV1 (JPEG holds a single plane)");
+    // RTM Encode_35: a device's tier makes one plane's tiles from a source stored as frames.
+    if (desc.tier == EncodeTier::PARENT || desc.tier == EncodeTier::VULKAN) {
+        const std::string asked = std::string("the ") + tier_name(desc.tier) + " tier";
+        if (planes > 1) throw std::runtime_error(asked + " is refused for a Z-stack of " + std::to_string(planes) + " focal planes: it makes one plane's tiles");
+        if (!source->frame_grid()) throw std::runtime_error(asked + " is refused: the source is not stored as frames");
+    }
     if (source->size().width == 0 || source->size().height == 0)
         throw std::runtime_error("the source is " + std::to_string(source->size().width) + " x " +
                                  std::to_string(source->size().height) + " pixels; an empty slide is not encoded");

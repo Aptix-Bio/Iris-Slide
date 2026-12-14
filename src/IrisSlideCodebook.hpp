@@ -45,17 +45,20 @@ struct Fitted {
 };
 
 /// Fits @p entries entries at @p lambda to @p residuals (cells x VALUES, 8-bit units, cells in any
-/// fixed order), from @p seed, on @p threads threads, which the codebook does not depend on. Throws
-/// std::invalid_argument for fewer than 2 entries or more than 65,536, no cells, a residual count not
-/// a multiple of VALUES, or a lambda not finite and at least 0.
+/// fixed order), from @p seed, on @p threads threads, which the codebook does not depend on; each value's
+/// squared error weighted by @p weights (one a value, 0 to 1) where given (TissueWeighted_47.7), so the entries
+/// are the weighted means of their cells. Throws std::invalid_argument for fewer than 2 entries or more
+/// than 65,536, no cells, a residual count not a multiple of VALUES, weights of another count, or a lambda
+/// not finite and at least 0.
 Fitted fit (std::span<const float> residuals, std::uint32_t entries, double lambda, std::uint64_t seed = SEED,
-            std::uint32_t threads = 1);
+            std::uint32_t threads = 1, std::span<const float> weights = {});
 
 /// Each cell's entry in @p codebook for @p residuals (cells x VALUES, 8-bit units): the least squared
-/// error to the entry's stored value plus @p lambda times its bits, ties to the lower entry, into
-/// @p indices (one a cell). Returns how many cells take an entry other than 0: none, and the tile
-/// stores no stream.
-std::size_t choose (const Fitted& codebook, std::span<const float> residuals, double lambda, std::span<std::uint16_t> indices) noexcept;
+/// error to the entry's stored value, each value's weighted by @p weights where given, plus @p lambda times
+/// its bits, ties to the lower entry, into @p indices (one a cell). Returns how many cells take an entry
+/// other than 0: none, and the tile stores no stream.
+std::size_t choose (const Fitted& codebook, std::span<const float> residuals, double lambda, std::span<std::uint16_t> indices,
+                    std::span<const float> weights = {}) noexcept;
 
 /// log2 of @p value (above 0) in plain double arithmetic, so the same on every platform; error below
 /// 1e-12.

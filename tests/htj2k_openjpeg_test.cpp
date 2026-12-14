@@ -2,7 +2,7 @@
 // AgainstOpenJpeg_46.1. Decided 2026-12-11: Iris-Slide decodes HTJ2K on the CPU through vectorised
 // Iris::SIMD kernels, which keep every decode on Highway's targets, and checks them against OpenJPEG, a second implementation
 // of ITU-T T.800, since it links OpenJPEG; the kernels' own tests against T.800's equations stay
-// beside them in Iris-Headers. OpenJPEG exports no wavelet, so the comparison goes through what it
+// beside them in Iris-HTJ2K, whose package this test takes them from. OpenJPEG exports no wavelet, so the comparison goes through what it
 // does export: it encodes an RGB image losslessly (reversible 5/3 and colour transform) with L
 // levels at an origin of each parity, and decodes it at every reduced resolution r = 0..L, which is
 // the LL band of level r through the inverse colour transform and level shift. The kernels make
@@ -31,7 +31,7 @@
 
 #include <openjpeg.h>
 
-#include "IrisSIMDHtj2k.hpp"
+#include <IrisHtj2k.hpp>
 
 namespace {
 constexpr std::uint32_t RGB = 3;
