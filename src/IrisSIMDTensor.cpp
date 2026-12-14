@@ -51,10 +51,14 @@ using detail::CHANNELS;
 using detail::plane_of;
 
 /// One tile row @p y of @p tile into the tensor, each value / 255 in float32, handed to @p store(plane offset, cell
-/// column, vector of float32 values) for whole vectors and to @p store_one for the columns past them.
+/// column, vector of float32 values) for whole vectors and to @p store_one for the columns past them. The contract is a
+/// requires-expression, not std::invocable: a scalable target's vector (SVE) is no complete type, which the standard's
+/// invocable traits require.
 template <class Store, class StoreOne>
-    requires std::invocable<Store&, std::size_t, std::size_t, hn::Vec<hn::ScalableTag<float>>> &&
-             std::invocable<StoreOne&, std::size_t, std::size_t, float>
+    requires requires(Store& store, StoreOne& store_one, std::size_t at, hn::Vec<hn::ScalableTag<float>> values, float value) {
+        store(at, at, values);
+        store_one(at, at, value);
+    }
 HWY_INLINE void pack_row (const std::uint8_t* tile, std::size_t length, std::size_t y, std::uint8_t* channels, Store&& store, StoreOne&& store_one)
 {
     const hn::ScalableTag<float> df;
@@ -134,10 +138,11 @@ HWY_INLINE bool unpack_channel (const std::uint16_t* tensor, std::size_t plane, 
     // A binary16 with every exponent bit set is infinite or NaN. Its bits are tested, since a target with no conversion
     // instructions (SSE2) promotes those to finite values.
     constexpr std::uint16_t HALF_EXPONENT_BITS = 0x7C00;
-    const auto exponent = hn::Set(du, HALF_EXPONENT_BITS);
     const std::size_t lanes = hn::Lanes(df);
     bool finite = true;
-    const auto load = [&finite, tensor, plane, row_phase, offset, ch, df, dh, du, exponent](std::size_t phase, std::size_t i) {
+    // The exponent's mask is made in the lambda: a scalable target's vector (SVE) cannot be captured by copy.
+    const auto load = [&finite, tensor, plane, row_phase, offset, ch, df, dh, du](std::size_t phase, std::size_t i) {
+        const auto exponent = hn::Set(du, HALF_EXPONENT_BITS);
         const auto bits = hn::LoadU(du, tensor + plane_of(row_phase, phase, ch) * plane + offset + i);
         finite = finite && hn::AllFalse(du, hn::Eq(hn::And(bits, exponent), exponent));
         return hn::PromoteTo(df, hn::BitCast(dh, bits));
