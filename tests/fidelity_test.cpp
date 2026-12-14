@@ -51,6 +51,29 @@ TEST_CASE("A tile whose size is not its length's RGB8 is refused by name", "[Enc
 
 #if IRIS_SLIDE_ONNX_RUNTIME
 namespace {
+/// One window's weighted moments: the two means, the two second moments and the cross moment.
+struct WindowMoments {
+    double mx = 0, my = 0, sxx = 0, syy = 0, sxy = 0;
+};
+/// The moments of the SSIM window at (@p row, @p column) of @p channel, weighted by the window's weights @p w.
+WindowMoments window_moments(const std::vector<std::uint8_t>& image, const std::vector<std::uint8_t>& source, std::uint32_t length,
+                             std::uint32_t channel, std::uint32_t row, std::uint32_t column,
+                             const std::array<double, Fidelity::SSIM_WINDOW>& w)
+{
+    WindowMoments m;
+    for (std::uint32_t r = 0; r < Fidelity::SSIM_WINDOW; ++r)
+        for (std::uint32_t c = 0; c < Fidelity::SSIM_WINDOW; ++c) {
+            const std::size_t at = ((std::size_t{row} + r) * length + column + c) * 3 + channel;
+            const double weight = w[r] * w[c], x = image[at], y = source[at];
+            m.mx += weight * x;
+            m.my += weight * y;
+            m.sxx += weight * x * x;
+            m.syy += weight * y * y;
+            m.sxy += weight * x * y;
+        }
+    return m;
+}
+
 /// SSIM's definition (IrisSlideFidelity.hpp) in double precision, summed over every window of every channel of
 /// one tile: the oracle the SSIM graph is held to, the library's own SSIM until ScoreOnce_45.5.
 double ssim_sum_oracle(const std::vector<std::uint8_t>& image, const std::vector<std::uint8_t>& source, std::uint32_t length)
@@ -63,19 +86,9 @@ double ssim_sum_oracle(const std::vector<std::uint8_t>& image, const std::vector
     for (std::uint32_t channel = 0; channel < 3; ++channel)
         for (std::uint32_t row = 0; row < across; ++row)
             for (std::uint32_t column = 0; column < across; ++column) {
-                double mx = 0, my = 0, sxx = 0, syy = 0, sxy = 0;
-                for (std::uint32_t r = 0; r < Fidelity::SSIM_WINDOW; ++r)
-                    for (std::uint32_t c = 0; c < Fidelity::SSIM_WINDOW; ++c) {
-                        const std::size_t at = ((std::size_t{row} + r) * length + column + c) * 3 + channel;
-                        const double weight = w[r] * w[c], x = image[at], y = source[at];
-                        mx += weight * x;
-                        my += weight * y;
-                        sxx += weight * x * x;
-                        syy += weight * y * y;
-                        sxy += weight * x * y;
-                    }
-                const double vx = sxx - mx * mx, vy = syy - my * my, cov = sxy - mx * my;
-                total += ((2 * mx * my + c1) * (2 * cov + c2)) / ((mx * mx + my * my + c1) * (vx + vy + c2));
+                const WindowMoments m = window_moments(image, source, length, channel, row, column, w);
+                const double vx = m.sxx - m.mx * m.mx, vy = m.syy - m.my * m.my, cov = m.sxy - m.mx * m.my;
+                total += ((2 * m.mx * m.my + c1) * (2 * cov + c2)) / ((m.mx * m.mx + m.my * m.my + c1) * (vx + vy + c2));
             }
     return total;
 }

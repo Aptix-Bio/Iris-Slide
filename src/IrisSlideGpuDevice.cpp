@@ -19,6 +19,7 @@
 #include "IrisSlideGpuDevice.hpp"
 
 #include <concepts>
+#include <type_traits>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -192,6 +193,7 @@ void destroy (const GpuDevice_t::State& state, VkDescriptorPool handle) noexcept
 /// The one owner of a Vulkan object: destroys it when it goes or is reset, so nothing is freed by
 /// hand and a step that throws frees what it made.
 template <class Handle>
+    requires std::is_pointer_v<Handle>   // a Vulkan handle, dispatchable or not, on a 64-bit target
 class Owned {
 public:
     Owned () noexcept = default;
@@ -334,6 +336,7 @@ VKAPI_ATTR VkBool32 VKAPI_CALL on_validation_message (VkDebugUtilsMessageSeverit
 
 /// What a Vulkan two-call enumeration lists.
 template <class T, class List>
+    requires std::is_invocable_r_v<VkResult, List&, std::uint32_t*, T*>
 std::vector<T> listed (const char* call, List&& list)
 {
     std::uint32_t count = 0;

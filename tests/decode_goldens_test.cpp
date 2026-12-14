@@ -687,7 +687,12 @@ void check_round_trip(const RoundTrip& trip, std::string_view golden, PinRule ru
             // The SSIM is ONNX Runtime's float32 graph's (ScoreOnce_45.5), within SSIM_AGREEMENT of its definition.
             const bool is_ssim = score == "final_ssim";
             const bool is_exact = (rule == PinRule::EXACT && !is_ssim) || score == "decoded_psnr_db";
-            const double tolerance = !is_ssim ? FP16_PIN_TOLERANCE_DB : rule == PinRule::EXACT ? IrisSlide::Fidelity::SSIM_AGREEMENT : FP16_PIN_TOLERANCE_SSIM;
+            double tolerance = FP16_PIN_TOLERANCE_DB;
+            if (is_ssim && rule == PinRule::EXACT) {
+                tolerance = IrisSlide::Fidelity::SSIM_AGREEMENT;
+            } else if (is_ssim) {
+                tolerance = FP16_PIN_TOLERANCE_SSIM;
+            }
             if (is_exact) CHECK(logged == pinned);
             else CHECK(std::abs(std::stod(logged) - std::stod(pinned)) <= tolerance);
             rest = bar == std::string_view::npos ? std::string_view() : rest.substr(bar + 1);

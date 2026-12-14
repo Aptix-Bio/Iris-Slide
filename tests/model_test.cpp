@@ -330,11 +330,15 @@ TEST_CASE("fp16 rounding is to nearest, ties to even, and the same on every plat
         CHECK(float_to_half(half_to_float(static_cast<std::uint16_t>(bits))) == bits);
 }
 
-TEST_CASE("The model is written as ONNX: Conv, Relu, Conv, fp16 tiles in and corrections out, as ONNX Runtime loads it", "[Encode_20]")
+TEST_CASE("The model is written as ONNX: IR 10, Conv, Relu, Conv, fp16 tiles in and corrections out, as ONNX Runtime loads it", "[Encode_20]")
 {
     const Tiles tiles(2, 0);
     const N::TrainResult result = N::train({.train = tiles.train, .recipe = {.steps = 20, .tiles = 1}, .threads = 2});
     const std::vector<std::uint8_t> model = N::onnx_model(N::fold(result.weights));
+    // IR 10 (OnnxThroughOnnx_45.20): ir_version is the ModelProto's field 1, a varint, which ONNX's library writes first.
+    REQUIRE(model.size() > 1);
+    CHECK(model[0] == 0x08);
+    CHECK(model[1] == 10);
     // As ONNX Runtime loads it (OrtReads_45.25): its operators, and the contract's tensors, binary16 [N, 48, H, W].
     const encoder_test::LoadedModel loaded = encoder_test::loaded_model(model);
     CHECK(loaded.ops == std::vector<std::string> {"Conv", "Relu", "Conv"});
@@ -554,6 +558,10 @@ TEST_CASE("The quantized model is written as ONNX inside the contract's binary16
 {
     const Tiles tiles(2, 0);
     const std::vector<std::uint8_t> model = N::onnx_model(quantized_on(tiles).graph);
+    // IR 10 (OnnxThroughOnnx_45.20): ir_version is the ModelProto's field 1, a varint, which ONNX's library writes first.
+    REQUIRE(model.size() > 1);
+    CHECK(model[0] == 0x08);
+    CHECK(model[1] == 10);
     // As ONNX Runtime loads it (OrtReads_45.25): no Relu, since the hidden layer's uint8 clamp is its ReLU.
     const encoder_test::LoadedModel loaded = encoder_test::loaded_model(model);
     CHECK(loaded.ops == std::vector<std::string> {"QuantizeLinear", "QLinearConv", "QLinearConv", "DequantizeLinear"});

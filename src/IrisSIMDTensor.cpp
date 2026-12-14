@@ -53,7 +53,8 @@ using detail::plane_of;
 /// One tile row @p y of @p tile into the tensor, each value / 255 in float32, handed to @p store(plane offset, cell
 /// column, vector of float32 values) for whole vectors and to @p store_one for the columns past them.
 template <class Store, class StoreOne>
-    requires std::invocable<StoreOne&, std::size_t, std::size_t, float>
+    requires std::invocable<Store&, std::size_t, std::size_t, hn::Vec<hn::ScalableTag<float>>> &&
+             std::invocable<StoreOne&, std::size_t, std::size_t, float>
 HWY_INLINE void pack_row (const std::uint8_t* tile, std::size_t length, std::size_t y, std::uint8_t* channels, Store&& store, StoreOne&& store_one)
 {
     const hn::ScalableTag<float> df;

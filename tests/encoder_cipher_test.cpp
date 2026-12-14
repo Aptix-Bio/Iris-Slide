@@ -23,6 +23,7 @@
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include "IrisCore.hpp"
 #include "IrisBuffer.hpp"
@@ -305,43 +306,41 @@ TEST_CASE("Every shape of slide, layer step, worker count and inference batch en
     struct Shape {
         std::uint32_t across, down;
     };
-    constexpr std::array<Shape, 5> SHAPES {{{1, 1}, {1, 9}, {9, 1}, {3, 24}, {11, 7}}};
-    constexpr std::array<std::uint32_t, 2> LAYER_STEPS {2, 4};
-    constexpr std::array<std::uint32_t, 3> WORKERS {1, 3, 8};
-    constexpr std::array<std::uint32_t, 3> BATCHES {0, 1, 32};   // 0: no cipher
-    for (const Shape shape : SHAPES)
-        for (const std::uint32_t layer_step : LAYER_STEPS)
-            for (const std::uint32_t workers : WORKERS)
-                for (const std::uint32_t batch : BATCHES) {
-                    INFO(shape.across << " x " << shape.down << " tiles, layer step " << layer_step << ", " << workers << " workers, "
-                                      << (batch == 0 ? std::string("no cipher") : "a cipher of batch " + std::to_string(batch)));
-                    ScratchFolder folder;
-                    IrisSlide::EncoderCipher cipher {.model = EncoderModel::MODEL_NONE};
-                    if (batch != 0)
-                        cipher = {.model = EncoderModel::MODEL_CALLER, .samples = 4,
-                                  .trainer = [batch](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
-                                      IrisSlide::TrainedModel model = stub_model();
-                                      model.batch_tiles = batch;
-                                      trained(Iris::Result::success(), std::move(model));
-                                  }};
-                    IrisSlide::Encoder encoder;
-                    const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path,
-                                                       .encoding = IrisSlide::TILE_ENCODING_JPEG, .concurrency = workers, .layer_step = layer_step};
-                    const IrisSlide::LayerSize size {.width = shape.across * TILE, .height = shape.down * TILE};
-                    const Iris::Result created = IrisSlide::create_encoder(desc, cipher, std::make_unique<TissueSource>(size), encoder);
-                    INFO(created.message);
-                    REQUIRE(created.succeeded());
-                    REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
-                    IrisSlide::EncoderProgress progress;
-                    const auto deadline = std::chrono::steady_clock::now() + DEADLINE;
-                    do {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                        REQUIRE(IrisSlide::encoder_progress(encoder, progress).succeeded());
-                    } while (progress.state == IrisSlide::EncoderState::ACTIVE && std::chrono::steady_clock::now() < deadline);
-                    INFO(progress.error);
-                    if (progress.state == IrisSlide::EncoderState::ACTIVE) REQUIRE(IrisSlide::interrupt_encoder(encoder).succeeded());
-                    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
-                }
+    static constexpr std::array<Shape, 5> SHAPES {{{1, 1}, {1, 9}, {9, 1}, {3, 24}, {11, 7}}};
+    // Each combination a run of its own (Catch2's generators): the shape, the layer step, the workers and the batch,
+    // 0 for no cipher.
+    const Shape shape = SHAPES[GENERATE(Catch::Generators::range<std::size_t>(0, SHAPES.size()))];
+    const std::uint32_t layer_step = GENERATE(2U, 4U);
+    const std::uint32_t workers = GENERATE(1U, 3U, 8U);
+    const std::uint32_t batch = GENERATE(0U, 1U, 32U);
+    INFO(shape.across << " x " << shape.down << " tiles, layer step " << layer_step << ", " << workers << " workers, "
+                      << (batch == 0 ? std::string("no cipher") : "a cipher of batch " + std::to_string(batch)));
+    ScratchFolder folder;
+    IrisSlide::EncoderCipher cipher {.model = EncoderModel::MODEL_NONE};
+    if (batch != 0)
+        cipher = {.model = EncoderModel::MODEL_CALLER, .samples = 4,
+                  .trainer = [batch](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
+                      IrisSlide::TrainedModel model = stub_model();
+                      model.batch_tiles = batch;
+                      trained(Iris::Result::success(), std::move(model));
+                  }};
+    IrisSlide::Encoder encoder;
+    const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path,
+                                       .encoding = IrisSlide::TILE_ENCODING_JPEG, .concurrency = workers, .layer_step = layer_step};
+    const IrisSlide::LayerSize size {.width = shape.across * TILE, .height = shape.down * TILE};
+    const Iris::Result created = IrisSlide::create_encoder(desc, cipher, std::make_unique<TissueSource>(size), encoder);
+    INFO(created.message);
+    REQUIRE(created.succeeded());
+    REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
+    IrisSlide::EncoderProgress progress;
+    const auto deadline = std::chrono::steady_clock::now() + DEADLINE;
+    do {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        REQUIRE(IrisSlide::encoder_progress(encoder, progress).succeeded());
+    } while (progress.state == IrisSlide::EncoderState::ACTIVE && std::chrono::steady_clock::now() < deadline);
+    INFO(progress.error);
+    if (progress.state == IrisSlide::EncoderState::ACTIVE) REQUIRE(IrisSlide::interrupt_encoder(encoder).succeeded());
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
 }
 
 TEST_CASE("A model's run takes each batch as the contract's binary16 tensors, B x 48 x cells x cells, and gives its corrections back, completing once",

@@ -2317,8 +2317,13 @@ void Encoder_t::made_tile (const TilePlace& tile, std::vector<TilePlace>& ready)
     //    finish_tile. On the device it is encoded from its slot; on the CPU tiers from its arena slot where it has one,
     //    a tile above the base written into a slot of its own first.
     if (_layers[depth].is_written) {
-        std::uint32_t slot = _device_tiles ? row.device_slots[column] : depth == 0 && _arena ? row.rgb_slots[column] : NO_SLOT;
-        if (!_device_tiles && depth == 0 && _arena) row.rgb_slots[column] = NO_SLOT;   // finish_tile lets the slot go
+        std::uint32_t slot = NO_SLOT;
+        if (_device_tiles) {
+            slot = row.device_slots[column];
+        } else if (depth == 0 && _arena) {
+            slot = row.rgb_slots[column];
+            row.rgb_slots[column] = NO_SLOT;   // finish_tile lets the slot go
+        }
         if (slot == NO_SLOT && _on_device && _arena) {   // a tile above the base: its RGBA written as RGB24 into a slot of its own
             slot = slot_of(row.pixels[column]);
         }
