@@ -40,7 +40,7 @@ from matplotlib.patches import Patch  # noqa: E402
 from quality_against_size import COLORS  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_SOURCE = "https://examples.iris.aptix.bio/test-slides/"
+DEFAULT_SOURCE = "https://examples.iris.aptix.bio/rms-dataset/"
 SUMS = "SHA256SUMS"
 # The fixture host refuses Python's default User-Agent.
 USER_AGENT = "Iris-Slide-figures/1.0 (example_slides.py)"
@@ -159,18 +159,21 @@ def slide_of(name: str, data: bytes) -> Example:
     series = DICOM if values.get("container") == DICOM else values["encoding"]
     if series not in SERIES:
         raise ValueError(f"{name}: the encoding {values['encoding']!r} has no series; known: {', '.join(SERIES)}")
-    return Example(series=series, name=values["slide"], title=title_of(values["slide"], series, values["encoding"]),
+    # The slide is hosted beside its log under the log's name, which may differ from the name the encoder wrote.
+    hosted = name.removesuffix(".log") + (".zip" if series == DICOM else ".iris")
+    return Example(series=series, name=hosted, title=title_of(hosted, series, values["encoding"]),
                    psnr_db=psnr, size_mb=size / BYTES_PER_MB)
 
 
 def title_of(slide: str, series: str, encoding: str) -> str:
-    """A pair's title: its container, then its encoding; a Z-stack, named `<stem>_z<planes>.`, gives its plane count
-    on a second line, as Iris AV1, Iris Z-stack / 5 planes AV1, Iris JPEG and DICOM JPEG."""
+    """A pair's title: the hosted slide's name, then its container and encoding on a second line; a Z-stack, named
+    `<stem>_z<planes>.`, gives its plane count, as 2176 / Iris AV1, x_z5 / Iris Z-stack, 5 planes AV1, x / DICOM JPEG."""
     codec = encoding.upper()
+    stem = slide.split(".")[0]
     if series == DICOM:
-        return f"DICOM {codec}"
+        return f"{stem}\nDICOM {codec}"
     stack = Z_STACK.search(slide)
-    return f"Iris Z-stack\n{stack.group(1)} planes {codec}" if stack else f"Iris {codec}"
+    return f"{stem}\nIris Z-stack, {stack.group(1)} planes {codec}" if stack else f"{stem}\nIris {codec}"
 
 
 def draw(slides: list[Example], theme: str) -> None:

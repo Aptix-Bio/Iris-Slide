@@ -292,8 +292,7 @@ int main()
 ```
 
 It opens one connection a request and reads with Asio's blocking calls on the network thread, which is enough to see
-tiles arrive. Iris-Core, Aptix's proprietary rendering engine, uses stateful asynchronous methods to take this design
-further.
+tiles arrive. A viewer built on this library can take the design further with asynchronous reads.
 
 ## Details
 

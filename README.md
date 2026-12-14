@@ -23,53 +23,44 @@ This repository provides extremely fast slide access through a simple API. Avail
 > **This tool is in Beta**: There may be minor bugs present (some major) with edge conditions. If you notice them, please [open an issue](https://github.com/Aptix-Bio/Iris-Slide/issues) and we will address them as soon as we are able.
 
 # Example Slides
-The following slides are publicly available at [examples.iris.aptix.bio/test-slides](https://examples.iris.aptix.bio/test-slides/SHA256SUMS), each listed with its SHA-256 in [SHA256SUMS](https://examples.iris.aptix.bio/test-slides/SHA256SUMS) and hosted beside the log its encode wrote:
-* [htj2k_rpcl.av1.iris](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.av1.iris) (50.3 MB, [log](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.av1.log)): AV1 tiles at quality 80 with the slide's cipher, its model and a 16-entry codebook
-* [htj2k_rpcl_z5.av1.iris](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl_z5.av1.iris) (70.1 MB, [log](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl_z5.av1.log)): AV1 tiles at quality 80 in a five-plane Z-stack, emulated from the same slide by blurring each plane by its distance from focus, with the slide's model
-* [htj2k_rpcl.jpeg.iris](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg.iris) (94.1 MB, [log](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg.log)): JPEG tiles at quality 80 with the slide's cipher
-* [htj2k_rpcl.jpeg90.dicom.zip](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg90.dicom.zip) (161.0 MB, [log](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg90.dicom.log)): the same slide as a DICOM whole-slide image of JPEG quality 90 tiles (4:2:2), the reference the Iris slides are compared with. It holds all eight levels of its pyramid, one instance a level, as each Iris slide holds eight layers; each level below the finest is reduced from the lossless source as the encoder reduces its layers
+Fifteen H&E whole-slide images of rhabdomyosarcoma are publicly available at [examples.iris.aptix.bio/rms-dataset](https://examples.iris.aptix.bio/rms-dataset/SHA256SUMS), each as `<number>.iris` beside the log its encode wrote, with their SHA-256 in [SHA256SUMS](https://examples.iris.aptix.bio/rms-dataset/SHA256SUMS). Each was encoded by the Iris-Core Engine Enhanced encoder, Iris Slide's encoder built by Iris-Core, Aptix's private rendering engine, with the encoder's defaults: AV1 tiles at quality 80 with the slide's model and codebook ([the builds, and how fast each is](docs/encoding.md#builds-and-their-speed)). Each carries a stand-in clinical record as its clinical stream (FHIR R4, marked as test data): the patient named NCI-RMS with the slide's number as the given name, and a soft-tissue specimen stained with hematoxylin and eosin.
+
+| Slide | Stored size | Encode log |
+|---|---|---|
+| [RMS2176](https://examples.iris.aptix.bio/rms-dataset/2176.iris) | 208.8 MB | [log](https://examples.iris.aptix.bio/rms-dataset/2176.log) |
+| [RMS2191](https://examples.iris.aptix.bio/rms-dataset/2191.iris) | 349.6 MB | [log](https://examples.iris.aptix.bio/rms-dataset/2191.log) |
+| [RMS2252](https://examples.iris.aptix.bio/rms-dataset/2252.iris) | 248.2 MB | [log](https://examples.iris.aptix.bio/rms-dataset/2252.log) |
+| [RMS2272](https://examples.iris.aptix.bio/rms-dataset/2272.iris) | 200.0 MB | [log](https://examples.iris.aptix.bio/rms-dataset/2272.log) |
+| [RMS2279](https://examples.iris.aptix.bio/rms-dataset/2279.iris) | 150.3 MB | [log](https://examples.iris.aptix.bio/rms-dataset/2279.log) |
+| [RMS2283](https://examples.iris.aptix.bio/rms-dataset/2283.iris) | 280.7 MB | [log](https://examples.iris.aptix.bio/rms-dataset/2283.log) |
+| [RMS2293](https://examples.iris.aptix.bio/rms-dataset/2293.iris) | 255.0 MB | [log](https://examples.iris.aptix.bio/rms-dataset/2293.log) |
+| [RMS2366](https://examples.iris.aptix.bio/rms-dataset/2366.iris) | 436.5 MB | [log](https://examples.iris.aptix.bio/rms-dataset/2366.log) |
+| [RMS2402](https://examples.iris.aptix.bio/rms-dataset/2402.iris) | 57.5 MB | [log](https://examples.iris.aptix.bio/rms-dataset/2402.log) |
+| [RMS2408](https://examples.iris.aptix.bio/rms-dataset/2408.iris) | 75.2 MB | [log](https://examples.iris.aptix.bio/rms-dataset/2408.log) |
+| [RMS2417](https://examples.iris.aptix.bio/rms-dataset/2417.iris) | 140.8 MB | [log](https://examples.iris.aptix.bio/rms-dataset/2417.log) |
+| [RMS2449](https://examples.iris.aptix.bio/rms-dataset/2449.iris) | 355.5 MB | [log](https://examples.iris.aptix.bio/rms-dataset/2449.log) |
+| [RMS2485](https://examples.iris.aptix.bio/rms-dataset/2485.iris) | 54.2 MB | [log](https://examples.iris.aptix.bio/rms-dataset/2485.log) |
+| [RMS2494](https://examples.iris.aptix.bio/rms-dataset/2494.iris) | 188.0 MB | [log](https://examples.iris.aptix.bio/rms-dataset/2494.log) |
+| [RMS2508](https://examples.iris.aptix.bio/rms-dataset/2508.iris) | 191.5 MB | [log](https://examples.iris.aptix.bio/rms-dataset/2508.log) |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/example_slides.dark.svg">
-  <img alt="Each example slide's stored size and its quality relative to the lossless source, a pair of bars each: Iris AV1, the Iris Z-stack of 5 planes in AV1, Iris JPEG and the DICOM JPEG reference" src="docs/figures/example_slides.light.svg">
+  <img alt="Each example slide's stored size and its quality relative to the lossless source, a pair of bars a slide" src="docs/figures/example_slides.light.svg">
 </picture>
 
-Each example's stored size (top axis) and its quality relative to the lossless source (bottom axis): the PSNR of the finest layer's tiles as a viewer decodes them, the Z-stack's in-focus plane, before a viewer's GPU block encode, against the source's lossless HTJ2K tiles. Every size counts the whole pyramid: the Iris slides' eight layers and the DICOM reference's eight levels. The AV1 slide with its cipher is about 69 % smaller than the DICOM JPEG reference at 0.25 dB higher PSNR. [docs/figures/example_slides.py](docs/figures/example_slides.py) draws it from the hosted logs.
+Each slide's stored size (top axis) and its quality relative to the lossless source (bottom axis): the PSNR of the finest layer's tiles as a viewer decodes them with the slide's model and codebook, before a viewer's GPU block encode, against the source's lossless HTJ2K tiles. Every size counts the whole pyramid. [docs/figures/example_slides.py](docs/figures/example_slides.py) draws it from the hosted logs.
 
-All four are made from one H&E whole-slide image of rhabdomyosarcoma, *DICOM converted whole slide hematoxylin and eosin images of rhabdomyosarcoma from Children's Oncology Group trials* (Clunie et al., NCI Imaging Data Commons collection RMS-Mutation-Prediction, [doi:10.5281/zenodo.8225131](https://doi.org/10.5281/zenodo.8225131)), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: re-encoded from the DICOM source's lossless HTJ2K tiles into Iris files and a JPEG DICOM pyramid, the Z-stack's planes emulated due to lack of available Z-stack lossless sources, and the source's patient and specimen identifiers replaced by a synthetic test patient's, which each Iris slide carries as its clinical stream.
+The slides are from *DICOM converted whole slide hematoxylin and eosin images of rhabdomyosarcoma from Children's Oncology Group trials* (Clunie et al., NCI Imaging Data Commons collection RMS-Mutation-Prediction, [doi:10.5281/zenodo.8225131](https://doi.org/10.5281/zenodo.8225131)), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: each source's lossless JPEG 2000 frames converted to lossless HTJ2K and re-encoded into an Iris file, and the source's patient and specimen identifiers replaced by the stand-in record above.
 
 # Encoding Slide Files
 
-The Iris Slide encoder reads a DICOM whole-slide image base layer (highest resolution) and writes it as an Iris slide with every layer derived from the original DICOM base layer.
+> **Full guide: [docs/encoding.md](docs/encoding.md)** — what an encode does, every option, the builds it runs on and how fast each is, and what a slide carries from its source.
 
-**Key Features:**
-- **Sources**: a DICOM whole-slide series' highest-resolution instance, typically HTJ2K (DICOM 1.2.840.10008.1.2.4.201) - read from a read-only memory map.
-- **Tiles**: 256-pixel tiles re-cut from frames of any size, encoded as AV1 (libaom; BT.601 at full range, 8-bit 4:2:0, one bare stream per tile) or JPEG (quality and chroma subsampling set by the caller, 90 and 4:2:2 by default).
-- **Layers**: each lower layer derived by a 2x Mitchell-Netravali reduction in fixed-point arithmetic down to the first that fits one tile; a layer step of any power of two from 2 between written layers (default 2)
-- **Deterministic and bounded**: the same source and options give a byte-identical file; memory held at once stays within a budget (half of physical memory by default), and while the operating system reports memory pressure the encoder holds less, down to the least the slide needs
-- **Identity**: from DICOM only the pixel spacing, magnification, ICC profile and, for a Z-stack, the focal-plane spacing (DistanceBetweenFocalPlanes, written as MICRONS_PLANE) are carried: the spacing, magnification and plane spacing into IFE's [METADATA](https://iris.aptix.bio/ife/#ife-metadata) block and the profile into its [ICC_PROFILE](https://iris.aptix.bio/ife/#ife-icc-profile) block; the caller's I2S attributes are the slide's only [ATTRIBUTES](https://iris.aptix.bio/ife/#ife-attributes)
-- **[The Slide's Model and Codebook](#the-slides-model-and-codebook)**: the encoder trains a small cell-wise model on the slide's own tiles, a multilayer perceptron (MLP) taking each 4 x 4 cell's 8 x 8 patch through 32 hidden units to 48 corrections, fits a vector quantization (VQ) codebook of corrections to what the model leaves, and writes both into the slide's [CIPHER](https://iris.aptix.bio/ife/#ife-cipher) block, so a viewer brings smaller-on-disk tiles up to higher quality than traditional JPEG (relative to lossless). Stored as AV1 with its cipher, a slide is about 55 to 70 % smaller than the same slide as JPEG quality 90 and draws at that quality (the full reference is [docs/slide_model.md](docs/slide_model.md))
+The Iris Slide encoder reads a DICOM whole-slide image's highest-resolution instance (JPEG, JPEG 2000 or HTJ2K frames) and writes an Iris slide: 256-pixel AV1 or JPEG tiles, every lower layer derived from the source by a fixed-point 2x reduction, and by default the slide's own model and codebook, which bring smaller tiles back close to the source ([The Slide's Model and Codebook](#the-slides-model-and-codebook)). It runs on the CPU in every build, and on a GPU where the build and the machine offer one: [encoding speed by build](docs/encoding.md#builds-and-their-speed).
 
-## How the codec sits on the Iris File Extension
-
-The [Iris File Extension](https://github.com/Aptix-Bio/Iris-File-Extension) owns the file; Iris Slide owns the pixels. The encoder reads sources, compresses tiles on its own threads and hands each stream to an `Iris::File::Builder`, which claims space in a sparse, never-remapped arena and writes every block. A slide reads through an `Iris::File::Parser`, which maps the file and hands back bounds-checked streams for the codec to decode. The codec maps no file and computes no offset itself.
-
-```mermaid
-flowchart LR
-    subgraph codec["Iris Slide"]
-        src["source: DICOM (JPEG, JPEG 2000, HTJ2K)"] --> enc["Encoder: a task per tile, bicubic layers, JPEG or AV1 tiles, the slide's model and codebook"]
-        slide["Slide: decode tiles and images"]
-    end
-    subgraph ife["Iris File Extension"]
-        builder["Builder: claim + fill, frames, header"]
-        parser["Parser: mapping, validation, spans"]
-    end
-    enc -- "append_tile / append_image / place the structure / append the cipher" --> builder
-    builder --> file[(".iris file")]
-    file --> parser -- "tile() / image()" --> slide
+```shell
+./IrisSlideEncoder -s slide.dcm -o ./output/    # AV1 at quality 80, with the slide's model and codebook
 ```
-
-The Builder writes each block where the head is when it is asked, so the encoder chooses the layout: blocks that never change first, those an edit replaces last — tiles, tile table, metadata, ICC profile, associated images, attributes. A slide is written to a scratch file in the system temp directory and moved into place once it is complete, so a failed encode leaves nothing at the destination.
 
 # The Slide's Model and Codebook
 
@@ -203,61 +194,17 @@ const irisSlide = await createModule();
 
 ## Encoder Usage
 
-**Command Line:**
 ```shell
-# A DICOM slide's highest-resolution instance to ./output/<name>.av1.iris: AV1 tiles at quality 80, with the
-# slide's cipher (the reference model and codebook)
-./IrisSlideEncoder -s slide.dcm -o ./output/
-
-# JPEG tiles at quality 95, full chroma, a layer every 4x, 8 threads, at most 4 GiB held
-./IrisSlideEncoder -s slide.dcm -o ./output/ -e jpeg -q 95 --subsampling 444 --layer-step 4 -c 8 --memory-budget 4
+./IrisSlideEncoder -s slide.dcm -o ./output/                       # AV1 at quality 80, with the slide's cipher
+./IrisSlideEncoder -s slide.dcm -o ./output/ -e jpeg -q 95          # JPEG tiles at quality 95
 ```
 
-**Available Arguments:**
-- `-s, --source`: the slide, a DICOM whole-slide instance (JPEG, JPEG 2000 or HTJ2K frames)
-- `-o, --outdir`: the folder `<source stem>.<encoding>.iris` is written to (default: the source's)
-- `-e, --encoding`: the tile encoding, `jpeg` or `av1` (default `av1`)
-- `--effort`: how hard the encoder works on each tile, `0` (fastest, the default) to `6` (the slowest, and usually the smallest at the same quality); `av1` only, through libaom's speed setting
-- `-q, --quality`: tile quality, 1-100 (default 80)
-- `--subsampling`: chroma subsampling, `444`, `422` or `420` (default `422` for `jpeg`; `av1` tiles are `420` alone, the default they take)
-- `--layer-step`: the scale between written layers, a power of two from 2 (default 2)
-- `--memory-budget`: GiB held at once at most (default: half of physical memory); under the system's memory pressure the encoder holds less
-- `-c, --concurrency`: worker threads (default: every core)
-- `--model`: the slide's model, trained on its own tiles and written in its CIPHER block: `reference` (the default) or `none`
-- `--precision`: the reference model's arithmetic: `uint8` quantized, the same slide on every machine, or `fp16` (default `uint8` for one focal plane, `fp16` for a Z-stack); the encoder infers through ONNX Runtime, so the reference model needs a build with `IRIS_SLIDE_ONNX_RUNTIME=ON`
-- `--codebook`: the codebook's entries, added after the model; `0` for the model alone (default 16)
-- `--lambda`: the codebook's rate weight, a cell's entry costing its squared error plus λ times its bits (default 30)
-- `--samples`: the tissue tiles the model trains on, a quarter held out (default 64)
-- `--validate`: `on` to run the trained model through ONNX Runtime before it is embedded (default `off`; needs a build with `IRIS_SLIDE_ONNX_RUNTIME=ON`)
-- `--ssim`: `on` to score the finest layer's SSIM through ONNX Runtime and write it in the encode's log beside the PSNR, which is always scored (default `off`; needs a build with `IRIS_SLIDE_ONNX_RUNTIME=ON`)
-
-The cipher's options are described in full in [docs/slide_model.md](docs/slide_model.md#options).
-
-**Python:**
 ```python
 from Iris import Encoder
 written = Encoder.encode_slide_file('slide.dcm', './output/')   # raises RuntimeError on failure
 ```
 
-**C++:**
-```cpp
-#include "IrisSlideCore.hpp"
-IrisSlide::Encoder encoder;
-IrisSlide::Result result = IrisSlide::create_encoder({.source = "slide.dcm", .destination = "./output"}, encoder);
-if (result.succeeded()) result = IrisSlide::dispatch_encoder(encoder);
-IrisSlide::EncoderProgress progress;   // poll encoder_progress until progress.state leaves ACTIVE
-```
-
-A caller with I2S attributes passes their pairs and version in `EncoderDesc::attributes`; they become
-the slide's `METADATA_I2S` attributes:
-
-```cpp
-IrisSlide::EncoderDesc desc {.source = "slide.dcm", .destination = "./output"};
-desc.attributes.type    = IrisSlide::METADATA_I2S;
-desc.attributes.version = i2s_version;   // the I2S version, major << 8 | minor: I2S 0.1 is 1
-for (const auto& [key, value] : i2s_pairs)
-    desc.attributes[key] = std::u8string(value.begin(), value.end());
-```
+Every option, the C++ API and a slide's I2S attributes and clinical record: [docs/encoding.md](docs/encoding.md).
 
 ## Reading Slides
 
@@ -299,7 +246,7 @@ stream, got = slide.get_tile(layer=0, tile=0)
 import createModule from 'https://cdn.jsdelivr.net/npm/iris-slide@latest/iris-slide.js';
 
 // A hosted example slide (Example Slides, above); its bucket allows cross-origin range reads.
-const url = 'https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg.iris';
+const url = 'https://examples.iris.aptix.bio/rms-dataset/2485.iris';
 
 (async () => {
   const irisSlide = await createModule();
@@ -566,7 +513,7 @@ written = Encoder.encode_slide_file(
 )                           # an option left out takes the encoder's default (every core for concurrency)
 ```
 
-**Parameters:** `source`, `outdir` (default: the source's folder), `encoding` (`'av1'`, the default, or `'jpeg'`), `quality` (default 80), `subsampling` (left out, the encoding's default: `'422'` for JPEG, `'420'` for AV1, its only chroma), `effort` (AV1 only: `0`, the fastest and the default, to `6`, the slowest and usually the smallest), `layer_step`, `memory_budget` (bytes; 0 is half of physical memory, held lower while the system reports memory pressure), `concurrency` (at least 1; left out, every core), `i2s_attributes` (the slide's Iris Interoperability Specification attributes as key and value text, written as its `METADATA_I2S` attributes; a key that is not ASCII or a value that is not UTF-8 is refused naming it), `i2s_version` (the I2S version, `major << 8 | minor`, so I2S 0.1 is 1; required with `i2s_attributes`), `model` (`'reference'`, the default, or `'none'`), `codebook_entries` (16; 0 for the model alone), `codebook_lambda` (30), `samples` (64), `validate` (run the trained model through ONNX Runtime first; needs a build with `IRIS_SLIDE_ONNX_RUNTIME=ON`), `show_progress`. A trainer of the caller's own is C++'s for now ([why](docs/slide_model.md#options)). The lower-level calls are `create_encoder`, `dispatch_encoder`, `encoder_progress` and `interrupt_encoder`.
+**Parameters:** `source`, `outdir` (default: the source's folder), `encoding` (`'av1'`, the default, or `'jpeg'`), `quality` (default 80), `subsampling` (left out, the encoding's default: `'422'` for JPEG, `'420'` for AV1, its only chroma), `effort` (AV1 only: `0`, the fastest and the default, to `6`, the slowest and usually the smallest), `layer_step`, `memory_budget` (bytes; 0 is half of physical memory, held lower while the system reports memory pressure), `concurrency` (at least 1; left out, every core), `i2s_attributes` (the slide's Iris Interoperability Specification attributes as key and value text, written as its `METADATA_I2S` attributes; a key that is not ASCII or a value that is not UTF-8 is refused naming it), `i2s_version` (the I2S version, `major << 8 | minor`, so I2S 0.1 is 1; required with `i2s_attributes`), `model` (`'reference'`, the default, or `'none'`), `codebook_entries` (16; 0 for the model alone), `codebook_lambda` (10), `samples` (576), `validate` (run the trained model through ONNX Runtime first; needs a build with `IRIS_SLIDE_ONNX_RUNTIME=ON`), `tier` (`'first'`, the default, `'parent'`, `'vulkan'` or `'cpu'`: [where AV1 tiles are made](docs/encoding.md#options)), `write_order` (`'row'`, the default, or `'completion'`), `show_progress`. A trainer of the caller's own is C++'s for now ([why](docs/slide_model.md#options)). The lower-level calls are `create_encoder`, `dispatch_encoder`, `encoder_progress` and `interrupt_encoder`.
 
 ## JavaScript Detailed Examples
 
