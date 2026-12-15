@@ -4,7 +4,7 @@
 //  Iris
 //
 //  The one owner of a Vulkan object, shared by the open build's device (IrisSlideGpuDevice.cpp) and its AV1 tile
-//  encoder (IrisSlideVulkanVideo.cpp), each of which had its own copy until 2026-12-14.
+//  encoder (IrisSlideVulkanVideo.cpp), so the two hold their objects through one template.
 //
 #pragma once
 

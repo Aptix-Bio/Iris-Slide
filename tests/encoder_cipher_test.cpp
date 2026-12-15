@@ -779,7 +779,7 @@ TEST_CASE("A Z-stack's model is trained on its in-focus plane, the one Iris-Slid
     REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
     const LogLines lines = read_log(folder.path / "tissue.av1.log");
     CHECK(value_of(lines, "trainer") == "cpu");
-    CHECK(value_of(lines, "model_precision") == "fp16");   // a Z-stack's default (OrtInference_45.14)
+    CHECK(value_of(lines, "model_precision") == "fp16");   // the default for every slide, a Z-stack included
     // A model at all: samples taken from the first plane, which holds no tissue, would have left the slide without one.
     CHECK(std::stod(value_of(lines, "network_psnr_db")) > 0.0);
     const double tissue_decoded = std::stod(value_of(lines, "decoded_tissue_psnr_db"));
