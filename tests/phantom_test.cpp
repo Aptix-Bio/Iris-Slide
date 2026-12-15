@@ -1267,7 +1267,7 @@ TEST_CASE("A run planned around a tile still wanted stops at a queued tile that 
     const encoder_test::ScratchFolder folder("phantom");
     const Remote remote = remote_of(write_wide_slide(folder.path));
     const IrisSlide::Slide slide = open_described(remote, {.request_size = WHOLE_RUN}).slide;
-    // Tile 2 queued before tile 1, its neighbour in the file, so tile 2 is planned while tile 1 is still queued.
+    // Tile 2 queued before tile 1, its neighbor in the file, so tile 2 is planned while tile 1 is still queued.
     constexpr std::array<std::uint32_t, 2> READ {2, 1};
     queue_tiles(slide, WIDE_FINEST, READ);
     const Tiles kept {{WIDE_FINEST, 2}};

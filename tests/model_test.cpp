@@ -114,7 +114,7 @@ std::vector<double> model_outputs(const N::Weights& w, std::span<const std::uint
 
 /// A cell's channels: each of its pixel rows holds CELL_SIDE pixels of CHANNELS values.
 constexpr std::uint32_t CELL_ROW_CHANNELS = N::CELL_SIDE * N::CHANNELS;
-/// The first convolution's offset from its centre cell to its window's first, a cell before it.
+/// The first convolution's offset from its center cell to its window's first, a cell before it.
 constexpr std::int64_t CONV_REACH = N::CONV_SIDE / 2;
 
 /// Channel @p channel of the cell at (@p row, @p column) of @p decoded, as the graph reads it: the
@@ -351,7 +351,7 @@ TEST_CASE("The model is written as ONNX: IR 10, Conv, Relu, Conv, fp16 tiles in 
     }
     CHECK(loaded.inputs.front().name == "tiles");
     CHECK(loaded.outputs.front().name == "corrections");
-    // The four initialisers' fp16 values and little more.
+    // The four initializers' fp16 values and little more.
     const std::size_t values = std::size_t{N::HIDDEN} * N::OUTPUTS * 9 + N::HIDDEN + std::size_t{N::OUTPUTS} * N::HIDDEN + N::OUTPUTS;
     CHECK(model.size() > values * 2);
     CHECK(model.size() < values * 2 + 1024);

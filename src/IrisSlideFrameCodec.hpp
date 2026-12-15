@@ -24,7 +24,7 @@ void decode_frame (SourceCodec codec, FrameColor color, std::span<const std::uin
                    std::span<std::uint8_t> rgb);
 #if IRIS_SLIDE_IRIS_HTJ2K
 // RTM Decode_15
-/// Decode one HTJ2K frame whose colour transform is on (a YCbCr photometric) through Iris-HTJ2K's
+/// Decode one HTJ2K frame whose color transform is on (a YCbCr photometric) through Iris-HTJ2K's
 /// Iris::SIMD codec into @p rgb, interleaved RGB8 of @p shape. Fails, naming the value, where the
 /// codestream's own size differs from @p shape or the frame uses a part of HTJ2K Iris-HTJ2K does not
 /// decode; decode_frame then decodes it through OpenJPEG (FramesThroughSimd_46.3).

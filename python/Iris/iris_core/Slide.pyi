@@ -176,7 +176,7 @@ class Metadata:
     @property
     def icc_profile(self) -> bytes:
         """
-        The slide's ICC colour profile as bytes, copied; empty for none
+        The slide's ICC color profile as bytes, copied; empty for none
         """
     @property
     def magnification(self) -> float:

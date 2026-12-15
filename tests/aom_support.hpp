@@ -1,6 +1,6 @@
 // RTM Decode_09, Api_04
 // What the tests that need an AV1 stream Iris-Slide's encoder does not write share
-// (Av1TileDecode_5.4, TileRead_12.6): one grey key frame by libaom, of any size, chroma and colour.
+// (Av1TileDecode_5.4, TileRead_12.6): one gray key frame by libaom, of any size, chroma and color.
 #ifndef IrisSlideTestAomSupport_hpp
 #define IrisSlideTestAomSupport_hpp
 #include <algorithm>
@@ -23,7 +23,7 @@ struct Foreign {
     aom_color_range_t            range;
     const char*                  named;
 };
-/// One grey key frame of @p foreign, by libaom.
+/// One gray key frame of @p foreign, by libaom.
 inline std::vector<std::uint8_t> foreign_stream(const Foreign& foreign)
 {
     constexpr unsigned ALIGNMENT = 16;

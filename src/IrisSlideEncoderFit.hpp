@@ -51,7 +51,7 @@ constexpr std::uint32_t CIPHER_CANDIDATES_ACROSS = 24;
 /// its own.
 constexpr std::size_t CODEBOOK_FIT_SAMPLES = 64;
 
-/// Refuses an EncoderCipher the encoder cannot honour, naming the value: a model or precision the enumeration
+/// Refuses an EncoderCipher the encoder cannot honor, naming the value: a model or precision the enumeration
 /// does not hold; MODEL_CALLER with no trainer, or a trainer with another model; a precision with a model other
 /// than MODEL_REFERENCE; and, for a slide with a model, a codebook of 1 entry or more than RANS_SYMBOLS_MAX (65,536),
 /// a lambda that is not finite or is below 0, no samples, the reference model in a build with neither ONNX Runtime
@@ -63,7 +63,7 @@ bool is_validation_built () noexcept;
 
 
 /// How much tissue detail a tile holds, for choosing the samples a model trains on: the mean
-/// luminance step between neighbouring pixels, over the pixels not near-white glass, times the share
+/// luminance step between neighboring pixels, over the pixels not near-white glass, times the share
 /// of such pixels. 0 for a tile of glass alone. @p rgba is `length` x `length` RGBA8.
 double tissue_score (std::span<const std::uint8_t> rgba, std::uint32_t length) noexcept;
 

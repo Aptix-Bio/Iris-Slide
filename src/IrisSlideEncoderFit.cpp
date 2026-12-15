@@ -287,8 +287,8 @@ bool is_validation_built () noexcept
 double tissue_score (std::span<const std::uint8_t> rgba, std::uint32_t length) noexcept
 {
     const auto luminance = [rgba](std::size_t pixel) { return luminance_of(&rgba[pixel * RGBA_BYTES]); };
-    // Each pixel that is not glass adds its luminance steps to its right and lower neighbours; the last row and column
-    // have no such neighbours and add nothing.
+    // Each pixel that is not glass adds its luminance steps to its right and lower neighbors; the last row and column
+    // have no such neighbors and add nothing.
     std::uint64_t luminance_steps = 0;
     for (std::uint32_t pixel_row = 0; pixel_row + 1 < length; ++pixel_row)
         for (std::uint32_t pixel_column = 0; pixel_column + 1 < length; ++pixel_column) {

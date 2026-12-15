@@ -301,7 +301,7 @@ summary names to the file's end. A slide written without the summary takes a thi
 names below it.
 
 **Planning and sizing.** A request is one run of queued tiles, cut at the first tile no read wants, and every run goes
-out at once, so their round trips overlap. A lone read with nothing queued beside it is padded with its neighbours up to
+out at once, so their round trips overlap. A lone read with nothing queued beside it is padded with its neighbors up to
 the request's least, so a round trip is not spent on one small tile. With no `request_size`, the least is twice the
 fastest rate a request has moved times the shortest time one has taken (the link's bandwidth-delay product), between
 `LINK_REQUEST_FLOOR` (64 KiB) and `LINK_REQUEST_CEILING` (16 MiB), and the most four times that

@@ -61,7 +61,7 @@ Av1Settings av1_settings (std::size_t planes, Effort effort) noexcept;
 /// (RTM Encode_35: the tile arena's RGB24 slots).
 enum class TileLayout : std::uint8_t { RGBA, RGB };
 /// @p pixels (RECUT_TILE² pixels of @p layout) as 8-bit 4:2:0 with BT.601 coefficients at full range, the
-/// colour D22 states: libyuv's ABGRToJ420 for RGBA (libyuv's ABGR is R, G, B, A in memory) and RAWToJ420 for RGB (its
+/// color D22 states: libyuv's ABGRToJ420 for RGBA (libyuv's ABGR is R, G, B, A in memory) and RAWToJ420 for RGB (its
 /// RAW is R, G, B), which share their coefficients. Throws std::invalid_argument when @p pixels is not a tile's size.
 std::vector<std::uint8_t> tile_to_i420 (std::span<const std::uint8_t> pixels, TileLayout layout);
 

@@ -1,13 +1,13 @@
 // RTM Decode_15
-// AgainstOpenJpeg_46.1. Decided 2026-12-11: Iris-Slide decodes HTJ2K on the CPU through vectorised
+// AgainstOpenJpeg_46.1. Decided 2026-12-11: Iris-Slide decodes HTJ2K on the CPU through vectorized
 // Iris::SIMD kernels, which keep every decode on Highway's targets, and checks them against OpenJPEG, a second implementation
 // of ITU-T T.800, since it links OpenJPEG; the kernels' own tests against T.800's equations stay
 // beside them in Iris-HTJ2K, whose package this test takes them from. OpenJPEG exports no wavelet, so the comparison goes through what it
-// does export: it encodes an RGB image losslessly (reversible 5/3 and colour transform) with L
+// does export: it encodes an RGB image losslessly (reversible 5/3 and color transform) with L
 // levels at an origin of each parity, and decodes it at every reduced resolution r = 0..L, which is
-// the LL band of level r through the inverse colour transform and level shift. The kernels make
-// the same from the same pixels: the forward colour transform and wavelet, then the inverse
-// wavelet of level r's LL region over L - r levels, and the inverse colour transform. Equal at r = L
+// the LL band of level r through the inverse color transform and level shift. The kernels make
+// the same from the same pixels: the forward color transform and wavelet, then the inverse
+// wavelet of level r's LL region over L - r levels, and the inverse color transform. Equal at r = L
 // checks the forward wavelet against OpenJPEG's encoder; below it, the inverse against its decoder.
 // The images are seeded noise made here, so no slide file is read.
 //
@@ -177,9 +177,9 @@ Decoded decode_reduced (const Bytes& codestream, std::uint32_t reduce)
     return decoded;
 }
 
-/// The kernels' version of decode_reduced: @p rgb through the forward colour transform and wavelet
+/// The kernels' version of decode_reduced: @p rgb through the forward color transform and wavelet
 /// of L levels, then level `reduce`'s LL region back through L - reduce inverse levels and the
-/// inverse colour transform.
+/// inverse color transform.
 Decoded kernels_reduced (const Bytes& rgb, const Case& c, std::uint32_t reduce)
 {
     const std::size_t pixels = std::size_t{c.width} * c.height;

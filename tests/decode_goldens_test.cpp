@@ -15,10 +15,10 @@
 // it must beat, so a tile in the wrong place or a plane out of Z order fails even when its pixels
 // are good.
 // - Full resolution: each tile within TOP_FLOOR_DB of its own source tile, and nearer it than any
-//   neighbour's or than the tile at its transposed position.
+//   neighbor's or than the tile at its transposed position.
 // - Every layer of a Z-stack: frame k nearer plane k than any other plane.
 // - Lower layers: each tile nearer a box reduction of its own position and plane than of a
-//   neighbour's. The encoder's Mitchell-Netravali kernel keeps more detail than a box, so the two
+//   neighbor's. The encoder's Mitchell-Netravali kernel keeps more detail than a box, so the two
 //   differ at every edge (25-28 dB measured on these goldens); the floor there is loose and the
 //   decoys do the placing.
 // Each AV1 frame's structure is checked on every run: frame 0 the key frame and every later frame
@@ -73,13 +73,13 @@ constexpr std::uint32_t GRID = 8;                // tiles across and down at ful
 constexpr std::size_t FULL = GRID * SIDE;        // 2048 pixels
 constexpr double TOP_FLOOR_DB = 33.0;            // measured 35.2 (JPEG) and 36.3 (AV1) worst on these goldens
 constexpr double LOWER_FLOOR_DB = 22.0;          // against a box reduction; measured 25-28 dB worst
-// JFIF's YCbCr to RGB (BT.601 at full range), the colour D22 writes AV1 tiles in.
+// JFIF's YCbCr to RGB (BT.601 at full range), the color D22 writes AV1 tiles in.
 constexpr double CR_TO_R = 1.402, CB_TO_G = 0.344136, CR_TO_G = 0.714136, CB_TO_B = 1.772;
 constexpr double CHROMA_ZERO = 128.0;
 constexpr int FULL_RANGE = 1;                    // dav1d's color_range for full range
 constexpr std::uint8_t WHITE = 0xFF;             // a derived layer's padding past the slide (D15)
 constexpr std::uint32_t STACK_PLANES = 5;        // the Z-stack goldens' focal planes
-constexpr int BLOCK = 3, RADIUS = BLOCK / 2, CENTRE = BLOCK * BLOCK / 2;   // a tile's 3 x 3 neighbourhood and its own place in it
+constexpr int BLOCK = 3, RADIUS = BLOCK / 2, CENTER = BLOCK * BLOCK / 2;   // a tile's 3 x 3 neighborhood and its own place in it
 
 /// The goldens, each one row of GOLDENS.
 enum GoldenId : std::size_t { JPEG_S2, AV1_S2, Z5_S2, JPEG_S4, AV1_S4, Z5_S4 };
@@ -309,14 +309,14 @@ std::vector<std::vector<std::uint8_t>> rgb_planes(const DecodedTile& tile)
     return out;
 }
 
-/// The tiles a misplaced tile @p t would most likely be: its neighbours and its transpose.
+/// The tiles a misplaced tile @p t would most likely be: its neighbors and its transpose.
 std::vector<std::uint32_t> decoy_tiles(std::uint32_t t, std::uint32_t across)
 {
     const int x = int(t % across), y = int(t / across), n = int(across);
     std::vector<std::uint32_t> out;
     for (int d = 0; d < BLOCK * BLOCK; ++d) {
         const int nx = x + d % BLOCK - RADIUS, ny = y + d / BLOCK - RADIUS;
-        if (d != CENTRE && nx >= 0 && ny >= 0 && nx < n && ny < n) out.push_back(std::uint32_t(ny * n + nx));
+        if (d != CENTER && nx >= 0 && ny >= 0 && nx < n && ny < n) out.push_back(std::uint32_t(ny * n + nx));
     }
     if (x != y) out.push_back(std::uint32_t(x * n + y));
     return out;

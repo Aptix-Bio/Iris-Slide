@@ -83,7 +83,7 @@ using ModelInference = std::function<void(const InferenceBatch& batch, Inference
 /// holds in memory as decoded tiles and their corrections, about 0.98 MB a 256 tile.
 constexpr std::uint32_t INFERENCE_BATCH_MAX = 256;
 
-/// What a trainer hands back: the model the slide carries, a serialised ONNX ModelProto that meets
+/// What a trainer hands back: the model the slide carries, a serialized ONNX ModelProto that meets
 /// the Iris File Extension's MODEL_CONTRACT_RGB_CORRECTIONS (input `tiles` and output `corrections`,
 /// each [N, 48, H, W] fp16: a tile as 4 x 4 cells of 48 channels, the value / 255 in and its
 /// correction out), its inference, and the batch its inference takes. Without `correct` the slide

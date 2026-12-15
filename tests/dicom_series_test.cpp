@@ -78,7 +78,7 @@ TEST_CASE("A series with no VOLUME instance is refused", "[Dicom_03]")
 
 TEST_CASE("Pixel Spacing is kept to the precision it was stored with", "[Dicom_03]")
 {
-    // DS values are decimal text, row spacing first, in millimetres (PS3.3 10.7.1.3).
+    // DS values are decimal text, row spacing first, in millimeters (PS3.3 10.7.1.3).
     const auto spacing = IrisSlide::parse_pixel_spacing("0.2501\\0.2502");
     CHECK(spacing.row_mm == 0.2501);
     CHECK(spacing.column_mm == 0.2502);

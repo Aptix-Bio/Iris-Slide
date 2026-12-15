@@ -23,18 +23,18 @@ using encoder_test::fnv1a;
 namespace {
 constexpr std::uint32_t CELLS = 4096;
 /// The correction cluster k's cells sit around: 0 for k = 0, otherwise a pattern of its own.
-float centre(std::uint32_t k, std::uint32_t v) { return k == 0 ? 0.0F : static_cast<float>(int((k * 7 + v * 3) % 23) - 11) * static_cast<float>(k); }
+float center(std::uint32_t k, std::uint32_t v) { return k == 0 ? 0.0F : static_cast<float>(int((k * 7 + v * 3) % 23) - 11) * static_cast<float>(k); }
 
 /// The cluster cell @p cell is drawn around: 0 for five cells in eight, else 1, 2 or 3.
 std::uint32_t cluster_of(std::uint32_t cell) { return cell % 8 < 5 ? 0 : cell % 8 - 4; }
-/// Cells drawn around the four centres, with a small deterministic jitter.
+/// Cells drawn around the four centers, with a small deterministic jitter.
 std::vector<float> residuals()
 {
     std::vector<float> r(std::size_t{CELLS} * C::VALUES);
     for (std::uint32_t cell = 0; cell < CELLS; ++cell)
         for (std::uint32_t v = 0; v < C::VALUES; ++v) {
             const float jitter = static_cast<float>(int((cell * 31 + v * 17) % 7) - 3) * 0.25F;
-            r[std::size_t{cell} * C::VALUES + v] = centre(cluster_of(cell), v) + jitter;
+            r[std::size_t{cell} * C::VALUES + v] = center(cluster_of(cell), v) + jitter;
         }
     return r;
 }
@@ -48,16 +48,16 @@ TEST_CASE("The codebook finds the corrections the cells sit around, entry 0 at z
     REQUIRE(fitted.entries == 4);
     REQUIRE(fitted.values.size() == std::size_t{4} * C::VALUES);
     for (std::uint32_t v = 0; v < C::VALUES; ++v) CHECK(fitted.values[v] == 0);   // entry 0 is the zero correction
-    // Each non-zero centre is some entry, to within the jitter's mean and fp16's rounding.
+    // Each non-zero center is some entry, to within the jitter's mean and fp16's rounding.
     for (std::uint32_t k = 1; k < 4; ++k) {
         bool found = false;
         for (std::uint32_t e = 1; e < 4 && !found; ++e) {
             bool close = true;
             for (std::uint32_t v = 0; v < C::VALUES; ++v)
-                close = close && std::abs(fitted.applied[std::size_t{e} * C::VALUES + v] - centre(k, v)) < 0.5;
+                close = close && std::abs(fitted.applied[std::size_t{e} * C::VALUES + v] - center(k, v)) < 0.5;
             found = close;
         }
-        INFO("centre " << k);
+        INFO("center " << k);
         CHECK(found);
     }
     // The table sums to 2^precision, and each entry's bits are its share's.

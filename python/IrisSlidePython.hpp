@@ -641,7 +641,7 @@ static inline void DEFINE_IRIS_SLIDE_SUBMODULE (pybind11::module_& base)
         .def_readonly("associated_images",  &Metadata::associatedImages)
         // RTM Bindings_01: a profile is binary (ICC.1), so it is bytes; text would fail to decode it.
         .def_property_readonly("icc_profile", [](const Metadata& metadata) { return py::bytes(metadata.ICC_profile); },
-             "The slide's ICC colour profile as bytes, copied; empty for none")
+             "The slide's ICC color profile as bytes, copied; empty for none")
         .def_readonly("annotations",        &Metadata::annotations)
         .def_readonly("annotation_groups",  &Metadata::annotationGroups)
         .def_readonly("microns_per_pixel",  &Metadata::micronsPerPixel)

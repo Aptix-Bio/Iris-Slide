@@ -4,8 +4,8 @@
 //
 //  A remote slide's tiles in the order their bytes lie in the file (ARCHITECTURE D13,
 //  ByteOrderIndex_20.2). IFE's tile offsets array is ordered by global tile index, and the encoder
-//  writes tile streams in any order, so tiles that are neighbours on the slide need not be
-//  neighbours in the file. The index also packs the sorted tiles into leaves when the phantom opens:
+//  writes tile streams in any order, so tiles that are neighbors on the slide need not be
+//  neighbors in the file. The index also packs the sorted tiles into leaves when the phantom opens:
 //  runs of tiles whose bytes lie next to each other, each spanning at most the bytes one request may span.
 //  A fetch is planned over the sorted order itself (IrisSlideFetchPlan.hpp), so it takes parts of
 //  leaves and crosses their boundaries.

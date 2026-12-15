@@ -28,7 +28,7 @@ Both live in the slide's **CIPHER** block, defined by the [Iris File Extension 1
 
 ### What the model and the codebook each correct
 
-Compression discards detail. Some of the loss leaves a trace in the decoded tile: blocking along the edges of the codec's blocks, ringing beside sharp edges, colours pulled toward their neighbours. The **model** is trained on the slide's own tiles to recognise these traces and undo them. It needs nothing stored for each tile: it looks at the decoded tile and predicts a correction for every value.
+Compression discards detail. Some of the loss leaves a trace in the decoded tile: blocking along the edges of the codec's blocks, ringing beside sharp edges, colors pulled toward their neighbors. The **model** is trained on the slide's own tiles to recognize these traces and undo them. It needs nothing stored for each tile: it looks at the decoded tile and predicts a correction for every value.
 
 Other detail leaves no trace, typically the finest, high-frequency texture. Nothing in the decoded tile says what was there, so no model can infer it. The encoder still has the original, so it measures what the model missed and stores it through the **codebook**, a vector-quantization (VQ) codebook: a short list of correction patterns, each covering one 4 × 4 cell (16 pixels × 3 channels, 48 values). For every cell the encoder picks the pattern that best matches what the model missed, weighing each pattern's fit against the bits its number costs to store, and stores only that number, the cell's index. Most cells take entry 0, which adds nothing, so a tile's indices compress to a fraction of a bit per cell.
 
@@ -142,7 +142,7 @@ flowchart TD
     E --> F["7 · Seal: the CIPHER run laid down, the slide's structure written and sealed,<br/>the file renamed into place"]
 ```
 
-1. **Candidates.** The finest layer is divided into a grid of at most 24 × 24 evenly spaced tiles. Each is read from the source on its own task and scored: the mean luminance step between neighbouring pixels over the pixels that are not glass (glass: luminance at least 220 and its channels within 20 of each other), divided by the tile's pixel count. A tile of glass scores 0.
+1. **Candidates.** The finest layer is divided into a grid of at most 24 × 24 evenly spaced tiles. Each is read from the source on its own task and scored: the mean luminance step between neighboring pixels over the pixels that are not glass (glass: luminance at least 220 and its channels within 20 of each other), divided by the tile's pixel count. A tile of glass scores 0.
 2. **Samples.** The highest-scoring tiles with tissue are kept, up to `samples` (576, every tile of the grid). Each is compressed exactly as the main encode will compress it (a tile's encode depends on that tile alone, so these are the bytes the slide will hold) and decoded by Iris Slide's own decoder, which gives a viewer's RGB bit for bit. Every sample is trained on and none is held out, each pixel's error weighed by its tissue weight, its opacity as a viewer draws it (decided 2026-12-13: the model is fitted to its own slide on purpose). The model's uint8 scales and the codebook are fitted to the first 64. **A slide with no tissue at all is written without a cipher.**
 3. **Trainer.** The samples go to the trainer with a completion handler. The reference model trains in about 10 s on 8 threads; a trainer of your own may take as long as it needs, on any thread. No encoder thread waits, and the encode resumes from the completion.
 4. **Validation** (when asked for): see [Validation in ONNX Runtime](#validation-in-onnx-runtime).
@@ -165,7 +165,7 @@ On the test slide (12,862 finest-layer tiles, AV1 at quality 80, 8 threads) the 
 
 - **Name `H` and `W` symbolically**, as the reference model does, so one model serves any tile length; IFE 1.1 allows any `TILE_LENGTH` that is a multiple of 4.
 - The viewer clamps after adding, so the model need not.
-- A cell may read its neighbours (the reference model reads a 3 × 3 neighbourhood of cells). Beyond the tile's edge it sees zeros, since a viewer corrects each tile on its own.
+- A cell may read its neighbors (the reference model reads a 3 × 3 neighborhood of cells). Beyond the tile's edge it sees zeros, since a viewer corrects each tile on its own.
 
 ## The reference model
 
@@ -189,9 +189,9 @@ By default the encoder trains Iris Slide's reference model, a deliberately small
 | Layers | 203 → 32, ReLU, 32 → 48; the outputs ÷ 4 are the corrections |
 | Parameters | 8,112 trained (15,440 in the folded graph) |
 | Loss | the mean squared error of the corrected cell against the source, in 8-bit units |
-| Optimiser | Adam (β 0.9, 0.999; ε 1e-8), learning rate on a cosine from 2e-3 to 1e-5, plus 1e-5 throughout |
+| Optimizer | Adam (β 0.9, 0.999; ε 1e-8), learning rate on a cosine from 2e-3 to 1e-5, plus 1e-5 throughout |
 | Steps | 3,000, each over every cell of 2 whole training tiles drawn by a seeded counter (8,192 cells for 256-pixel tiles): the tiles laid out as the model's own `[N, 48, cells, cells]` tensor, the layout ONNX Runtime runs it on, so training and inference share one definition (`Model::to_tensor`; decided 2026-12-11) |
-| Initialisation | the hidden layer Kaiming-normal from its fan-in, the output layer zero: it starts as no correction |
+| Initialization | the hidden layer Kaiming-normal from its fan-in, the output layer zero: it starts as no correction |
 | As it ships | int8 weights by output column, each column's scale fp16 (its largest magnitude / 127); fp16 biases |
 | Export | folded into the graph above (the patch, its mean and the × 4 into the 3 × 3 kernel, the ÷ 4 into the 1 × 1), written as ONNX IR 10, opset 21, fp16, as ONNX's own `ModelProto` (its library's classes, generated from `onnx.proto`), the same bytes every run; ONNX Runtime reads, checks and runs it |
 
@@ -210,7 +210,7 @@ By default the encoder trains Iris Slide's reference model, a deliberately small
 - **Across:** its stored size in MB, smaller slides to the left.
 - **Up:** its PSNR against the bar, in dB. The bar, the dashed line at 0, is the original slide as stored (JPEG q90, 157.9 MB) and decoded.
 
-Open marks are the tiles as decoded; filled marks add the slide's model without its codebook, and each is labelled with its quality and size. Every point is the PSNR of the tiles' pixels against the lossless source over the two windows, before a viewer's block encode. Decoded, nothing smaller than JPEG q90 reaches the bar. With its model, every quality shown clears it: AV1 q80 by 1.2 dB at 49.3 MB, about 70 % smaller than JPEG q90's 157.9 MB, and AV1 q70 by 0.2 dB at 34.4 MB, about 78 % smaller. The chart is drawn from [quality_against_size.json](figures/quality_against_size.json) by [quality_against_size.py](figures/quality_against_size.py) and follows the reader's light or dark theme.
+Open marks are the tiles as decoded; filled marks add the slide's model without its codebook, and each is labeled with its quality and size. Every point is the PSNR of the tiles' pixels against the lossless source over the two windows, before a viewer's block encode. Decoded, nothing smaller than JPEG q90 reaches the bar. With its model, every quality shown clears it: AV1 q80 by 1.2 dB at 49.3 MB, about 70 % smaller than JPEG q90's 157.9 MB, and AV1 q70 by 0.2 dB at 34.4 MB, about 78 % smaller. The chart is drawn from [quality_against_size.json](figures/quality_against_size.json) by [quality_against_size.py](figures/quality_against_size.py) and follows the reader's light or dark theme.
 
 ![PSNR against JPEG q90 as decoded, before a viewer's block encode, by stored size of the test slide, JPEG and AV1, decoded and with the model](figures/quality_against_size.svg)
 
@@ -260,7 +260,7 @@ sequenceDiagram
 | `InferenceBatch` | `tile_length`, `tiles`, `decoded` (that many whole tiles, RGB8 in row order, one after another) and `corrections` (as many floats, for you to write): for each value of `decoded`, the correction in 0..1, in the same order |
 | `InferenceDone` | `void(Result result)`: the inference's completion, called once after the batch's corrections are written |
 | `ModelInference` | `void(const InferenceBatch& batch, InferenceDone done)`: what your graph computes, in your own code, on any device; it may return before it completes |
-| `TrainedModel` | `onnx`: the serialised ModelProto the slide carries; `correct`: its `ModelInference`, optional; `batch_tiles`: the tiles `correct` takes a call, 1 to `INFERENCE_BATCH_MAX` (256), 1 by default |
+| `TrainedModel` | `onnx`: the serialized ModelProto the slide carries; `correct`: its `ModelInference`, optional; `batch_tiles`: the tiles `correct` takes a call, 1 to `INFERENCE_BATCH_MAX` (256), 1 by default |
 | `ModelTrained` | `void(Result result, TrainedModel model)`: the completion |
 | `ModelTrainer` | `void(const ModelTrainingInfo& info, ModelTrained trained)`: your trainer |
 | `EncoderCipher` | `model = MODEL_CALLER` and `trainer = <your trainer>` select it |
@@ -419,7 +419,7 @@ Validation runs in any build with ONNX Runtime, **`IRIS_SLIDE_ONNX_RUNTIME`**, o
 | `validate` | `--validate on\|off` | `validate=True` | off | needs `IRIS_SLIDE_ONNX_RUNTIME=ON` |
 | `log_ssim` | `--ssim on\|off` | `ssim=True` | off | the finest layer's SSIM in the log (`decoded_ssim`, `network_ssim`, `codebook_ssim`, `final_ssim`), scored by an SSIM graph in ONNX Runtime; PSNR is always scored; needs `IRIS_SLIDE_ONNX_RUNTIME=ON` (decided 2026-12-11: SSIM cost an encode more than its inference) |
 
-**A trainer from Python** is later work: the encoder calls a model's inference on its worker threads, several at once, for every finest-layer tile, and a Python callable would hold the interpreter lock on each call and serialise the workers. A Python caller trains elsewhere and adds the model to the written slide with `append_cipher` (below).
+**A trainer from Python** is later work: the encoder calls a model's inference on its worker threads, several at once, for every finest-layer tile, and a Python callable would hold the interpreter lock on each call and serialize the workers. A Python caller trains elsewhere and adds the model to the written slide with `append_cipher` (below).
 
 ## Adding a cipher to a slide already written
 
@@ -508,7 +508,7 @@ bool corrected = info.correction == IrisSlide::TileCorrection::CIPHER;
 
 The pieces are also there to read on their own, in `IrisSlideTiles.hpp`:
 
-- `get_cipher({.slide, .layer}, info)` hands back the entry serving a layer: the layers it serves, the model (contract and serialised bytes), the codebook (role, entries, values a cell, type, multiplier, stored values) and the tile streams' format. A slide or layer without one is a success with every field empty.
+- `get_cipher({.slide, .layer}, info)` hands back the entry serving a layer: the layers it serves, the model (contract and serialized bytes), the codebook (role, entries, values a cell, type, multiplier, stored values) and the tile streams' format. A slide or layer without one is a success with every field empty.
 - `read_tile_indices({.slide, .layer, .tile}, indices, info)` decodes a tile's indices, one a cell, row-major; a tile that stores none writes entry 0 throughout.
 
 Both read the slide's CIPHER block through the Iris File Extension's parser. A tile of length L has (L / `Cipher::CELL_SIDE`) squared cells, `CELL_SIDE` being 4.

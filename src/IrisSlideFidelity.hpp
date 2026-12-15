@@ -8,7 +8,7 @@
  * A tile is scored as RGB8 against its source's RGB8. PSNR is 10 log10(255^2 / MSE), the squared
  * error summed over every value of every tile scored. SSIM is Wang, Bovik, Sheikh and Simoncelli's
  * (IEEE Transactions on Image Processing 13(4), 2004, equation 13 with section III.C's window): an
- * 11 x 11 Gaussian window of sigma 1.5, normalised to sum 1, C1 = (0.01 x 255)^2 and C2 = (0.03 x
+ * 11 x 11 Gaussian window of sigma 1.5, normalized to sum 1, C1 = (0.01 x 255)^2 and C2 = (0.03 x
  * 255)^2, over every window lying wholly inside a tile, each RGB channel apart; the score is the
  * mean over every window of every channel of every tile. A Score sums a tile's terms, so a layer's
  * scores are its tiles' added in a fixed order, the same for any worker count. The squared error is summed
@@ -58,15 +58,15 @@ double psnr (const Score& total) noexcept;
 /// The mean SSIM of @p total's windows; 0 with none.
 double ssim (const Score& total) noexcept;
 
-/// SSIM's window: a Gaussian of SSIM_SIGMA sampled at its SSIM_WINDOW pixels and normalised to sum 1. Inline, since the
+/// SSIM's window: a Gaussian of SSIM_SIGMA sampled at its SSIM_WINDOW pixels and normalized to sum 1. Inline, since the
 /// library's SSIM graph (IrisSlideOnnx.cpp) reads it and the encoder's scoring is not linked there.
 inline std::array<double, SSIM_WINDOW> ssim_window () noexcept
 {
     std::array<double, SSIM_WINDOW> weights {};
     double sum = 0.0;
-    constexpr double centre = (SSIM_WINDOW - 1) / 2.0;
+    constexpr double center = (SSIM_WINDOW - 1) / 2.0;
     for (std::uint32_t at = 0; at < SSIM_WINDOW; ++at) {
-        const double offset = at - centre;
+        const double offset = at - center;
         weights[at] = std::exp(-(offset * offset) / (2.0 * SSIM_SIGMA * SSIM_SIGMA));
         sum += weights[at];
     }

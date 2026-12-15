@@ -22,7 +22,7 @@
 
 namespace IrisSlide {
 // RTM Encode_10
-/// What a source says about its pixels' physical size and colour, at its highest resolution.
+/// What a source says about its pixels' physical size and color, at its highest resolution.
 /// Patient and acquisition attributes are not read: the encoder writes only the caller's I2S
 /// attributes (decided 2026-11-27, D2).
 struct SourceMeasurements {
@@ -69,7 +69,7 @@ public:
         throw std::runtime_error("this source is not a grid of frames");
     }
     /// RTM Encode_36: frame (column, row) of focal plane @p plane as its HTJ2K codestream, for a GPU decode,
-    /// joined into @p joined where it lies in several fragments; empty for a frame that is not HTJ2K with the colour
+    /// joined into @p joined where it lies in several fragments; empty for a frame that is not HTJ2K with the color
     /// transform its photometric declares, which the caller decodes with decode_frame_rgb. Any thread.
     virtual std::span<const std::uint8_t> frame_codestream (std::uint32_t column, std::uint32_t row, std::uint32_t plane,
                                                             std::vector<std::uint8_t>& joined)
@@ -79,7 +79,7 @@ public:
     }
 };
 
-/// The Source for the slide at @p path: the first row of the source table whose kind recognises
+/// The Source for the slide at @p path: the first row of the source table whose kind recognizes
 /// the file opens it. Throws std::runtime_error naming the path and every kind that declined it.
 std::unique_ptr<Source> open_source (const std::filesystem::path& path);
 } // END IRIS SLIDE NAMESPACE

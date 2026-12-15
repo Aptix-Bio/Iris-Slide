@@ -27,7 +27,7 @@ namespace IrisSlide {
 /// alpha is opaque). The size is read from the stream's own header and must equal @p expected;
 /// @p pixels must hold exactly columns × rows × the format's bytes. Throws std::runtime_error
 /// naming both sizes on a mismatch, the format when it is not one of the four, the precision when it
-/// is not 8 bits, the colour space the stream stores when @p stored is given and differs, and
+/// is not 8 bits, the color space the stream stores when @p stored is given and differs, and
 /// libjpeg-turbo's message when the stream is malformed or truncated (a warning
 /// is an error, TJPARAM_STOPONWARNING).
 void decode_jpeg (std::span<const std::uint8_t> stream, FrameShape expected, Iris::Format format,
@@ -40,7 +40,7 @@ void decode_jpeg (std::span<const std::uint8_t> stream, FrameShape expected, Iri
 Iris::Buffer encode_jpeg (std::span<const std::uint8_t> pixels, Iris::Format format, Quality quality, Subsampling subsampling,
                           std::uint32_t width, std::uint32_t height);
 
-/// A source frame: decode_jpeg into interleaved 8-bit RGB, its stored colour checked against the
+/// A source frame: decode_jpeg into interleaved 8-bit RGB, its stored color checked against the
 /// instance's PhotometricInterpretation (@p stored).
 void decode_jpeg_frame (std::span<const std::uint8_t> stream, FrameColor stored, FrameShape expected,
                         std::span<std::uint8_t> rgb);

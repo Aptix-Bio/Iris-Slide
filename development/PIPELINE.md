@@ -255,7 +255,7 @@ flowchart LR
     reinstalls it for that tree's triplet.
 
     `cmake --workflow --preset asan` does the same in `build/asan` under AddressSanitizer and
-    UndefinedBehaviorSanitizer, any undefined behaviour ending its test (`-fno-sanitize-recover=all`). Its
+    UndefinedBehaviorSanitizer, any undefined behavior ending its test (`-fno-sanitize-recover=all`). Its
     triplet, `<host triplet>-asan`, compiles the same six ports with `-fsanitize=address`, because
     protobuf's containers mark their unused capacity for AddressSanitizer and their inline templates are
     compiled into both the library and Iris-Slide's code: compiled one way only, a container grown by one

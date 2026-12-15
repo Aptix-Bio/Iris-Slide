@@ -37,7 +37,7 @@ class DicomSource final : public Source {
 public:
     /// Throws std::runtime_error naming the file when it is not TILED_FULL, its codec is not one
     /// decode_frame decodes, its PhotometricInterpretation is not one its codec carries as 8-bit
-    /// colour, its Pixel Spacing is not square, its frame count is not one per position of each focal plane, or its
+    /// color, its Pixel Spacing is not square, its frame count is not one per position of each focal plane, or its
     /// frames cannot be indexed.
     explicit DicomSource (const DicomInstance& instance);
 

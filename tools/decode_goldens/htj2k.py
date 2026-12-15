@@ -2,7 +2,7 @@
 """Lossless HTJ2K frames, as the converter and the sources' Z-stack write them.
 
 DecodeGoldens_30 (GoldenRecipe_30.8). One set of settings serves both: OpenJPH's reversible 5/3 wavelet (through
-imagecodecs), the colour transform the source's PhotometricInterpretation signals, the source's
+imagecodecs), the color transform the source's PhotometricInterpretation signals, the source's
 bits, and under the RPCL syntax its progression order, TLM markers and a lowest resolution of at
 most 64 pixels on each side (DICOM PS3.5 10.18). Every frame is decoded again after it is encoded
 and must equal its pixels, so a frame that would not round-trip stops the step before anything is
@@ -37,7 +37,7 @@ RPCL_LOWEST_RESOLUTION = 64
 _RPCL = "RPCL"
 # PS3.5 8.2.14: a reversible multi-component transform is signalled as YBR_RCT; without one the
 # components are stored as RGB, or as a single monochrome plane, which takes no transform.
-COLOUR_TRANSFORM: Final[Mapping[str, bool | None]] = {
+COLOR_TRANSFORM: Final[Mapping[str, bool | None]] = {
     "YBR_RCT": True,
     "RGB": False,
     "MONOCHROME1": None,
@@ -55,7 +55,7 @@ class RoundTripError(RecipeError):
 
 @dataclass(frozen=True)
 class Htj2kOptions:
-    """How a frame is encoded: the colour transform (None for one plane), the bits per sample, and
+    """How a frame is encoded: the color transform (None for one plane), the bits per sample, and
     under the RPCL syntax the resolutions to encode (None under the plain syntax)."""
 
     rgb: bool | None
@@ -73,11 +73,11 @@ def options_for(syntax: str, photometric: str, bits_stored: int, rows: int, colu
     if syntax not in (TransferSyntax.HTJ2K_LOSSLESS, TransferSyntax.HTJ2K_LOSSLESS_RPCL):
         raise Refused(f"transfer syntax {syntax}; HTJ2K frames are written as {TransferSyntax.HTJ2K_LOSSLESS} "
                       f"or {TransferSyntax.HTJ2K_LOSSLESS_RPCL}")
-    if photometric not in COLOUR_TRANSFORM:
+    if photometric not in COLOR_TRANSFORM:
         raise Refused(f"PhotometricInterpretation {photometric} has no lossless HTJ2K form; "
-                      f"the recipe reads {', '.join(COLOUR_TRANSFORM)}")
+                      f"the recipe reads {', '.join(COLOR_TRANSFORM)}")
     resolutions = resolutions_for(rows, columns) if syntax == TransferSyntax.HTJ2K_LOSSLESS_RPCL else None
-    return Htj2kOptions(COLOUR_TRANSFORM[photometric], bits_stored, resolutions)
+    return Htj2kOptions(COLOR_TRANSFORM[photometric], bits_stored, resolutions)
 
 
 def decode_frame(frame: bytes, name: str) -> NDArray[np.uint8]:

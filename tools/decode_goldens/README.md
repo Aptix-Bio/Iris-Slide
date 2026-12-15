@@ -25,11 +25,11 @@ flowchart LR
   and the encoder re-cuts the frames to its tiles. Tissue is high-entropy, so a decoder or an
   encoder path that diverges shows. The window was chosen on 2026-11-28 by eye, on the slide's
   layer-3 thumbnail, inside its largest tissue section. The `window` step ranks the 9 x 9-frame
-  windows near the slide's centre, as a guide to choosing a window in another slide: a frame's
+  windows near the slide's center, as a guide to choosing a window in another slide: a frame's
   tissue is the share of its pixels darker than the glass (mean channel below 220), and a window
   ranks by the tissue of its sparsest frame, highest first, then by its frames' mean; by that
   measure the window at (36, 26) has a sparsest frame of 2 % at its top-left corner and ranks
-  464th of 4,356 within 33 frames of the centre (measured 2026-11-28).
+  464th of 4,356 within 33 frames of the center (measured 2026-11-28).
 - **The Z-stack.** Five focal planes made from the same window, in Z order -2 to +2, each the
   window moved by its own drift and blurred by its own Gaussian sigma (`make_sources.py`,
   `STACK`: sigmas 2.0, 1.0, 0, 0.6 and 1.4 pixels, drifts (-6, 4), (-3, 2), (0, 0), (2, -3) and
@@ -69,14 +69,14 @@ flowchart LR
   `cmake --build --preset ci --target IrisSlideEncoder` (development/PIPELINE.md, "Building
   locally").
 
-| Library | Version | Licence | Used for |
+| Library | Version | License | Used for |
 |---|---|---|---|
 | pydicom | 3.0.2 | MIT | reading and writing the DICOM instances |
-| imagecodecs | 2026.11.11 | BSD-3-Clause; its wheels bundle each codec under the codec's own licence, among them OpenJPEG 2.5.4 and OpenJPH 0.33.0, both BSD-2-Clause | decoding JPEG 2000 and HTJ2K frames (OpenJPEG), encoding HTJ2K (OpenJPH) |
+| imagecodecs | 2026.11.11 | BSD-3-Clause; its wheels bundle each codec under the codec's own license, among them OpenJPEG 2.5.4 and OpenJPH 0.33.0, both BSD-2-Clause | decoding JPEG 2000 and HTJ2K frames (OpenJPEG), encoding HTJ2K (OpenJPH) |
 | numpy | 2.5.5 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | the frames' pixels |
 | Pillow | 13.0.0 | MIT-CMU | the stack's Gaussian blur |
 
-Each licence is the one its package's metadata declares in the installed wheel, and the bundled
+Each license is the one its package's metadata declares in the installed wheel, and the bundled
 codecs' versions are imagecodecs' `htj2k_version()` and `jpeg2k_version()` (read 2026-11-28).
 
 ## The recipe
@@ -159,10 +159,10 @@ whole-slide images of rhabdomyosarcoma from Children's Oncology Group trials, co
 Series `1.3.6.1.4.1.5962.99.1.2183851124.724311964.1685811063924.4.0`, one instance, JPEG 2000
 Lossless (1.2.840.10008.1.2.4.90), 240-pixel frames, YBR_RCT, 8 bits.
 
-Licence: CC BY 4.0, as IDC's Zenodo records for the collection state
+License: CC BY 4.0, as IDC's Zenodo records for the collection state
 ([10.5281/zenodo.8225132](https://doi.org/10.5281/zenodo.8225132) and
 [10.5281/zenodo.22837347](https://doi.org/10.5281/zenodo.22837347), read 2026-11-28); the image
-files' own licence field *(to confirm)*.
+files' own license field *(to confirm)*.
 
 The records ask that a use cite:
 

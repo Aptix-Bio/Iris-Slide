@@ -156,7 +156,7 @@ TEST_CASE("A fetch never spans a tile that is already resident", "[Phantom_04]")
 
 TEST_CASE("A lone wanted tile is padded to the least request over the free tiles beside it", "[Phantom_04]")
 {
-    // One round trip costs the same for 10 bytes or 30, so a request takes free neighbours up to the
+    // One round trip costs the same for 10 bytes or 30, so a request takes free neighbors up to the
     // least request: with nothing wanted on either side, the end of the file first, as on a tie.
     Slide slide;
     const IrisSlide::ByteOrderIndex index(slide.tiles, LEAF_BYTES);

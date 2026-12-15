@@ -82,8 +82,8 @@ std::vector<std::byte> bytes_of (std::span<const std::int32_t> values)
     return bytes;
 }
 
-/// The inverse colour stage run on `device` over `y0`, `y1` and `y2`, its pixels read back.
-std::vector<std::uint8_t> gpu_inverse_colour (Device& device, const Device::Pipeline& pipeline, const std::vector<std::int32_t>& y0,
+/// The inverse color stage run on `device` over `y0`, `y1` and `y2`, its pixels read back.
+std::vector<std::uint8_t> gpu_inverse_color (Device& device, const Device::Pipeline& pipeline, const std::vector<std::int32_t>& y0,
                                               const std::vector<std::int32_t>& y1, const std::vector<std::int32_t>& y2)
 {
     const auto pixels          = static_cast<std::uint32_t>(y0.size());
@@ -196,11 +196,11 @@ TEST_CASE("More dispatches than a descriptor pool holds, between two submissions
     std::optional<Device::Pipeline> pipeline;
     REQUIRE(make_inverse_color(*device, pipeline).succeeded());
     constexpr std::uint32_t DISPATCHES = 150;  // past two pools of 64 sets
-    const std::vector<std::int32_t> grey{0};
+    const std::vector<std::int32_t> gray{0};
     std::vector<Device::Buffer> buffers;
     for (std::uint32_t at = 0; at < DISPATCHES; ++at) {
         const Device::Buffer component = made_buffer(*device, sizeof(std::int32_t), Memory::DEVICE_LOCAL);
-        REQUIRE(device->write_buffer(component, 0, bytes_of(grey)).succeeded());
+        REQUIRE(device->write_buffer(component, 0, bytes_of(gray)).succeeded());
         Device::Buffer rgb = made_buffer(*device, WORD_BYTES, Memory::DEVICE_LOCAL);
         REQUIRE(record_inverse_color(*device, *pipeline, ColorBuffers<Device>{component, component, component, rgb, 1}).succeeded());
         buffers.push_back(std::move(rgb));  // the component is dropped here, before its submission
@@ -222,7 +222,7 @@ TEST_CASE("More dispatches than a descriptor pool holds, between two submissions
     REQUIRE(device->validation_errors() == 0);
 }
 
-TEST_CASE("The inverse colour stage on the GPU equals the CPU kernel byte for byte", "[Encode_36]")
+TEST_CASE("The inverse color stage on the GPU equals the CPU kernel byte for byte", "[Encode_36]")
 {
     const IrisSlide::GpuDevice device = made_device();
     std::optional<Device::Pipeline> pipeline;
@@ -237,14 +237,14 @@ TEST_CASE("The inverse colour stage on the GPU equals the CPU kernel byte for by
         REQUIRE(Iris::SIMD::forward_reversible_color(source, Iris::SIMD::PixelLayout::RGB, y0, y1, y2).succeeded());
         std::vector<std::uint8_t> cpu(source.size());
         REQUIRE(Iris::SIMD::inverse_reversible_color(y0, y1, y2, cpu, Iris::SIMD::PixelLayout::RGB).succeeded());
-        const std::vector<std::uint8_t> gpu = gpu_inverse_colour(*device, *pipeline, y0, y1, y2);
+        const std::vector<std::uint8_t> gpu = gpu_inverse_color(*device, *pipeline, y0, y1, y2);
         REQUIRE(gpu == cpu);
         REQUIRE(gpu == source);
     }
     REQUIRE(device->validation_errors() == 0);
 }
 
-TEST_CASE("The inverse colour stage holds components past 8 bits to 0..255 as the CPU kernel does", "[Encode_36]")
+TEST_CASE("The inverse color stage holds components past 8 bits to 0..255 as the CPU kernel does", "[Encode_36]")
 {
     // Components no lossless 8-bit codestream carries, whose results fall below 0 and above 255.
     const IrisSlide::GpuDevice device = made_device();
@@ -262,7 +262,7 @@ TEST_CASE("The inverse colour stage holds components past 8 bits to 0..255 as th
     }
     std::vector<std::uint8_t> cpu(std::size_t{PIXELS} * Iris::SIMD::channels_of(Iris::SIMD::PixelLayout::RGB));
     REQUIRE(Iris::SIMD::inverse_reversible_color(y0, y1, y2, cpu, Iris::SIMD::PixelLayout::RGB).succeeded());
-    REQUIRE(gpu_inverse_colour(*device, *pipeline, y0, y1, y2) == cpu);
+    REQUIRE(gpu_inverse_color(*device, *pipeline, y0, y1, y2) == cpu);
     REQUIRE(device->validation_errors() == 0);
 }
 
@@ -415,9 +415,9 @@ TEST_CASE("The inverse wavelet stage on the GPU equals the CPU kernel sample for
     CHECK(device->validation_errors() == 0);
 }
 
-// RTM Encode_36: the inverse colour stage over a batch of frames whose planes lie in one buffer, against the CPU
+// RTM Encode_36: the inverse color stage over a batch of frames whose planes lie in one buffer, against the CPU
 // kernel frame by frame; frames of 35 pixels, so an invocation's four pixels straddle two frames.
-TEST_CASE("The inverse colour stage reads a batch's planes from one buffer as the CPU reads each frame's", "[Encode_36]")
+TEST_CASE("The inverse color stage reads a batch's planes from one buffer as the CPU reads each frame's", "[Encode_36]")
 {
     const IrisSlide::GpuDevice device = made_device();
     std::optional<Device::Pipeline> pipeline;

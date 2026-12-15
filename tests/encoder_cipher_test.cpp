@@ -58,11 +58,11 @@ constexpr IrisSlide::LayerSize SLIDE {.width = 6 * TILE, .height = 4 * TILE};   
 constexpr double FLAT_PLANE_PSNR_DB = 55.0;
 
 /// A Z-stack of three planes whose middle plane, the one Iris-Slide shows, is TissueSource's slide
-/// and whose outer planes are flat grey, which AV1 stores all but exactly.
+/// and whose outer planes are flat gray, which AV1 stores all but exactly.
 class FocusedStackSource final : public IrisSlide::Source {
 public:
     static constexpr std::uint32_t STACK_PLANES = 3;
-    static constexpr std::uint8_t  FLAT_GREY = 0xC0;   // the outer planes' every channel
+    static constexpr std::uint8_t  FLAT_GRAY = 0xC0;   // the outer planes' every channel
     explicit FocusedStackSource(IrisSlide::LayerSize size) : _focused(size) {}
     IrisSlide::LayerSize size() const noexcept override { return _focused.size(); }
     const IrisSlide::SourceMeasurements& measurements() const noexcept override { return _focused.measurements(); }
@@ -75,7 +75,7 @@ public:
             const auto out = rgba.subspan(plane * PLANE_BYTES, PLANE_BYTES);
             if (plane == STACK_PLANES / 2) { _focused.read_tile(x, y, out); continue; }
             for (std::size_t at = 0; at < PLANE_BYTES; at += IrisSlide::RGBA_BYTES) {
-                out[at] = out[at + 1] = out[at + 2] = FLAT_GREY;
+                out[at] = out[at + 1] = out[at + 2] = FLAT_GRAY;
                 out[at + 3] = 0xFF;   // opaque
             }
         }
@@ -743,7 +743,7 @@ TEST_CASE("A Z-stack's log scores its in-focus plane, the one Iris-Slide shows",
 {
     // Decided 2026-12-03: a Z-stack is scored on the plane a viewer opens on (shown_plane, the middle),
     // where it was scored on its first plane, in an emulated stack the most blurred. Here the outer
-    // planes are flat grey, so a score of the first plane is all but lossless.
+    // planes are flat gray, so a score of the first plane is all but lossless.
     ScratchFolder folder;
     IrisSlide::Encoder encoder;
     const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path,
@@ -803,7 +803,7 @@ TEST_CASE("A trainer that fails fails the encode with its message, and no slide 
     CHECK_FALSE(std::filesystem::exists(folder.path / "tissue.av1.iris"));
 }
 
-TEST_CASE("An encoder cipher the encoder cannot honour is refused by name before the source is read", "[Encode_22]")
+TEST_CASE("An encoder cipher the encoder cannot honor is refused by name before the source is read", "[Encode_22]")
 {
     ScratchFolder folder;
     const auto refused = [&folder](const IrisSlide::EncoderCipher& cipher, const std::string& names) {

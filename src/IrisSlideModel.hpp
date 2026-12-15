@@ -283,7 +283,7 @@ QuantizedGraph quantize (const ConvGraph& graph, std::span<const std::span<const
 /// QLinearConv, DequantizeLinear to output `corrections` [N, 48, H, W] binary16.
 std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph);
 
-/// SplitMix64 of @p key: a counter-based generator, the model's initialisation and the codebook's
+/// SplitMix64 of @p key: a counter-based generator, the model's initialization and the codebook's
 /// seeding drawing from it, so both are plain integer arithmetic and the same on every platform.
 constexpr std::uint64_t mix (std::uint64_t key) noexcept
 {

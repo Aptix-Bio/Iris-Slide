@@ -62,7 +62,7 @@ class TileReadTest(unittest.TestCase):
         self.assertEqual(decoded_info.correction, Slide.TileCorrection.DECODED)
         self.assertEqual(slide.get_tile_read_info(TOP_LAYER, 0).correction, Slide.TileCorrection.CIPHER)
         self.assertNotEqual(corrected.tobytes(), decoded.tobytes())
-        self.assertTrue((corrected[..., 3] == decoded[..., 3]).all())   # the cipher corrects colour alone; alpha is read as decoded
+        self.assertTrue((corrected[..., 3] == decoded[..., 3]).all())   # the cipher corrects color alone; alpha is read as decoded
 
     def test_a_named_focal_plane_is_read_and_reported(self) -> None:
         slide = self.open("iris/grid_8x8_z5.av1.iris")

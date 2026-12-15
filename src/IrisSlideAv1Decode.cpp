@@ -87,7 +87,7 @@ void check_frame (const Dav1dPicture& picture, std::uint32_t length)
         throw std::runtime_error("AV1 tile: " + std::to_string(picture.p.bpc) + "-bit, dav1d pixel layout " +
                                  std::to_string(int(picture.p.layout)) + ", where 8-bit 4:2:0 is read");
     if (picture.seq_hdr->mtrx != DAV1D_MC_BT601 || picture.seq_hdr->color_range != FULL_RANGE)
-        throw std::runtime_error("AV1 tile: matrix coefficients " + std::to_string(int(picture.seq_hdr->mtrx)) + ", colour range " +
+        throw std::runtime_error("AV1 tile: matrix coefficients " + std::to_string(int(picture.seq_hdr->mtrx)) + ", color range " +
                                  std::to_string(int(picture.seq_hdr->color_range)) + ", where BT.601 (" + std::to_string(int(DAV1D_MC_BT601)) +
                                  ") at full range (" + std::to_string(FULL_RANGE) + ") is read");
 }

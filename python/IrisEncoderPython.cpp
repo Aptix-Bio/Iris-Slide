@@ -62,7 +62,7 @@ EncoderHandle create (const std::string& source, const std::string& destination,
                                  .tier          = IrisSlide::tier_of(tier)};                 // RTM Encode_35
     // RTM Encode_22, Encode_24 (PythonEncodeTrains_32.7): the slide's model, the reference model or
     // none, and whether ONNX Runtime checks it first. A trainer of the caller's own stays C++'s: the
-    // encoder calls its inference on every worker at once, which a Python callable would serialise on
+    // encoder calls its inference on every worker at once, which a Python callable would serialize on
     // the interpreter lock (docs/slide_model.md).
     IrisSlide::EncoderCipher cipher;
     if (model == "reference") cipher.model = IrisSlide::EncoderModel::MODEL_REFERENCE;

@@ -441,7 +441,7 @@ TEST_CASE("Slides of one tile, one row and odd sizes get every layer down to one
     }
 }
 
-TEST_CASE("Measurements are written normalised to the lowest layer", "[Encode_10]")
+TEST_CASE("Measurements are written normalized to the lowest layer", "[Encode_10]")
 {
     // 5 layers: the lowest is 16x smaller, so 0.25 um/px becomes 4 and 40x becomes 2.5x.
     const ScratchFolder folder;

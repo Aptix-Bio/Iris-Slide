@@ -83,7 +83,7 @@
       "name": "asan",
       "inherits": "vcpkg",
       "displayName": "AddressSanitizer and UndefinedBehaviorSanitizer: the library, the encoder and the tests, RelWithDebInfo, by Clang on macOS and Linux (Presets_1.2)",
-      "description": "Iris-Slide's code under -fsanitize=address,undefined, any undefined behaviour ending the test; the ports the host's -asan triplet names (triplets/), protobuf and ONNX among them, under -fsanitize=address, so both sides of each container mark the same capacity; every test's timeout raised to 900 seconds",
+      "description": "Iris-Slide's code under -fsanitize=address,undefined, any undefined behavior ending the test; the ports the host's -asan triplet names (triplets/), protobuf and ONNX among them, under -fsanitize=address, so both sides of each container mark the same capacity; every test's timeout raised to 900 seconds",
       "condition": {
         "type": "inList",
         "string": "${hostSystemName}",

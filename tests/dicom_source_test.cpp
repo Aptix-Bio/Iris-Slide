@@ -1,7 +1,7 @@
 // RTM Encode_10, Dicom_03, Dicom_05, Dicom_06
 // DicomSourceSynthetic_24.12 (decided 2026-11-27): the DICOM source is tested on whole-slide
 // instances built in the test (dicom_builder.hpp), so CI covers it with no slide hosted: series
-// reading, the frame index, the codec and colour checks, the re-cut, and an encode through the
+// reading, the frame index, the codec and color checks, the re-cut, and an encode through the
 // public API. ClinicalSpacing_24.11: a pixel that is not square is refused naming both spacings,
 // since a slide's one microns-per-pixel value would misstate one axis.
 #include <chrono>
@@ -165,11 +165,11 @@ TEST_CASE("A pixel that is not square is refused naming both spacings", "[Dicom_
     std::filesystem::remove_all(path.parent_path());
 }
 
-TEST_CASE("Frames whose colour disagrees with the instance's PhotometricInterpretation are refused", "[Dicom_05]")
+TEST_CASE("Frames whose color disagrees with the instance's PhotometricInterpretation are refused", "[Dicom_05]")
 {
     auto built = slide();
     built.photometric = "RGB";   // the frames store YCbCr
-    const auto path = dicom_builder::write_instance(dicom_builder::whole_slide(built), "source_colour");
+    const auto path = dicom_builder::write_instance(dicom_builder::whole_slide(built), "source_color");
     auto source = IrisSlide::open_dicom_source(path);
     std::vector<std::uint8_t> tile(std::size_t{IrisSlide::RECUT_TILE} * IrisSlide::RECUT_TILE * RGBA);
     CHECK_THROWS_WITH(source->read_tile(0, 0, tile), ContainsSubstring("YCbCr") && ContainsSubstring("RGB"));

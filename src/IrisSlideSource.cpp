@@ -19,10 +19,10 @@
 
 namespace IrisSlide {
 namespace {
-/// One kind of source: its name, the test that recognises its files, and what opens one.
+/// One kind of source: its name, the test that recognizes its files, and what opens one.
 struct SourceKind {
     const char* name;
-    bool (*recognises) (const std::filesystem::path&);
+    bool (*recognizes) (const std::filesystem::path&);
     std::unique_ptr<Source> (*open) (const std::filesystem::path&);
 };
 // RTM Encode_10: one row per kind of source the encoder reads (Q23: DICOM first).
@@ -37,7 +37,7 @@ std::unique_ptr<Source> open_source (const std::filesystem::path& path)
         throw std::runtime_error("the encoder's source " + path.string() + " is not a file");
     std::string declined;
     for (const auto& kind : SOURCE_KINDS) {
-        if (kind.recognises(path)) return kind.open(path);
+        if (kind.recognizes(path)) return kind.open(path);
         declined += std::string(declined.empty() ? "" : ", ") + kind.name;
     }
     throw std::runtime_error("the encoder's source " + path.string() + " is no kind it reads (" + declined + ")");
@@ -66,7 +66,7 @@ void decode_frame (SourceCodec codec, FrameColor color, std::span<const std::uin
     switch (codec) {
         case SourceCodec::HTJ2K:
 #if IRIS_SLIDE_IRIS_HTJ2K
-            // Iris-HTJ2K decodes the subset it reads, a frame whose colour transform its YCbCr photometric says is
+            // Iris-HTJ2K decodes the subset it reads, a frame whose color transform its YCbCr photometric says is
             // on; OpenJPEG decodes, or refuses, any other (FramesThroughSimd_46.3).
             if (color == FrameColor::YCBCR && decode_htj2k_frame(bytes, shape, rgb).succeeded()) return;
 #endif

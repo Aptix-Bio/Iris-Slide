@@ -7,7 +7,7 @@
  *
  * Compiled without fused multiply-add (CMakeLists.txt): every product is rounded before it is added,
  * on every compiler and CPU, so the weights are the same bits everywhere. Loops that sum keep their
- * order; the compiler may vectorise across the units summed into, never within one sum.
+ * order; the compiler may vectorize across the units summed into, never within one sum.
  *
  * The Iris Slide Encoder is licensed under the MIT software license.
  */
@@ -36,7 +36,7 @@ constexpr std::uint64_t random_of (std::uint64_t seed, std::uint64_t stream, std
     return mix(mix(seed ^ mix(stream)) ^ counter);
 }
 /// A standard normal draw by Irwin-Hall: IRWIN_HALL_TERMS uniforms summed, less their mean, whose
-/// variance is then 1. Close enough for an initialisation, and plain arithmetic, so the same everywhere.
+/// variance is then 1. Close enough for an initialization, and plain arithmetic, so the same everywhere.
 double normal_of (std::uint64_t seed, std::uint64_t stream, std::uint64_t counter) noexcept
 {
     constexpr std::uint64_t IRWIN_HALL_TERMS = 12;   // twelve uniforms of variance 1/12 each

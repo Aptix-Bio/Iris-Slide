@@ -252,17 +252,17 @@ set (
     # scored, as Highway kernels; read_tile's cipher and the encoder both use them.
     ${SLIDE_SOURCE_DIR}/IrisSIMDTensor.cpp
 )
-# The Highway kernels and the reduction are optimised in every build type: at -O0 each vector
+# The Highway kernels and the reduction are optimized in every build type: at -O0 each vector
 # intrinsic is an out-of-line call, which makes a debug encode tens of times slower without making
 # it easier to debug, since the scalar reference beside each kernel is what a test compares against.
 # Source properties are scoped to a directory, so each directory that compiles them calls this.
-function(iris_slide_optimise_kernels)
+function(iris_slide_optimize_kernels)
     set_source_files_properties(
         ${PROJECT_SOURCE_DIR}/src/IrisSlideReduce.cpp
         ${PROJECT_SOURCE_DIR}/src/IrisSlideRetile.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<AND:$<CONFIG:Debug>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-O2>")   # MSVC refuses /O2 with its debug /RTC1
 endfunction()
-iris_slide_optimise_kernels()
+iris_slide_optimize_kernels()
 # RTM Encode_19, Encode_23 (AcrossPlatforms_32.11, ARCHITECTURE D40): the model and the codebook fit to the same bits on every
 # platform only if no product is fused into an add, so their files are compiled without contraction:
 # Clang and GCC contract by default, MSVC's /fp:precise does not since Visual Studio 2022; clang-cl
@@ -278,7 +278,7 @@ function(iris_slide_model_without_contraction)
         PROPERTIES COMPILE_OPTIONS
             "$<IF:$<CXX_COMPILER_ID:MSVC>,/fp:precise,$<IF:$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>,/clang:-ffp-contract=off,-ffp-contract=off>>")
     # TensorSimd_45.21: the drawn values' kernel multiplies then adds in double, as Model::drawn_value does, so it is
-    # compiled without contraction too, and optimised in every build type as the other kernels are.
+    # compiled without contraction too, and optimized in every build type as the other kernels are.
     set_source_files_properties(
         ${PROJECT_SOURCE_DIR}/src/IrisSIMDTensor.cpp
         PROPERTIES COMPILE_OPTIONS

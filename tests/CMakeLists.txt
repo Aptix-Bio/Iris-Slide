@@ -36,7 +36,7 @@ endif()
 iris_slide_compile_settings(IrisSlideTests)
 # The model and codebook without contraction here too, as the encoder compiles them (D40).
 iris_slide_model_without_contraction()
-iris_slide_optimise_kernels()
+iris_slide_optimize_kernels()
 target_link_libraries(
     IrisSlideTests
     PRIVATE Iris::IrisHeaders IrisFileExtensionStatic
@@ -93,7 +93,7 @@ if (IRIS_BUILD_ENCODER)
         "effort_out_of_range|-s,absent.dcm,-e,av1,--effort,7|1|effort 7 is outside 0-6"
         "jpeg_effort_refused|-s,absent.dcm,-e,jpeg,--effort,3|1|effort 3 is refused for TILE_ENCODING_JPEG"
         "write_order_unknown|-s,absent.dcm,--write-order,sideways|2|write order \"sideways\" is not row or completion"
-        "argument_unknown|-s,absent.dcm,--colour,red|2|unknown argument \"--colour\""
+        "argument_unknown|-s,absent.dcm,--color,red|2|unknown argument \"--color\""
         "source_missing|-q,90|2|a source slide is needed"
         "source_absent|-s,absent.dcm|1|absent.dcm is not a file"
         "model_unknown|-s,absent.dcm,--model,mlp|2|model \"mlp\" is not reference or none"
@@ -137,7 +137,7 @@ endif()
 # RTM Testing_01
 # LocalSlidesOptIn_22.10 (decided 2026-11-27): the tests on the maintainer's own slides decode and
 # encode whole real slides (a minute or more), so they are hidden from the default run ([.local])
-# and run together as one test labelled "local": ctest --preset local.
+# and run together as one test labeled "local": ctest --preset local.
 if (IRIS_BUILD_ENCODER)
     add_test(NAME local_slides COMMAND IrisSlideTests "[local]")
     set_tests_properties(local_slides PROPERTIES LABELS local)

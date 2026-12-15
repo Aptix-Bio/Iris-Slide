@@ -121,7 +121,7 @@ std::uint64_t gib_of (std::string_view text)
     const double gib = std::strtod(copy.c_str(), &end);
     const bool is_positive = end == copy.c_str() + copy.size() && std::isfinite(gib) && gib > 0;
     if (!is_positive) throw std::invalid_argument("memory budget \"" + copy + "\" is not a positive number of GiB");
-    // A double past 2^64 converted to uint64 is undefined behaviour: the largest budget is refused before it.
+    // A double past 2^64 converted to uint64 is undefined behavior: the largest budget is refused before it.
     constexpr double MAX_BYTES = 18446744073709549568.0;   // the largest double below 2^64
     const double bytes = gib * BYTES_PER_GIB;
     if (bytes > MAX_BYTES) throw std::invalid_argument("memory budget " + copy + " GiB is above 2^64 bytes");

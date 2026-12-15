@@ -4,7 +4,7 @@
 //  Iris
 //
 //  The open build's HTJ2K frame decode on its own device (IrisSlideGpuDevice.hpp): Iris-HTJ2K's three stages
-//  (the HT cleanup pass, the inverse 5/3 wavelet, the inverse colour transform), each frame equal byte for byte to the
+//  (the HT cleanup pass, the inverse 5/3 wavelet, the inverse color transform), each frame equal byte for byte to the
 //  CPU's decode. A worker lays its batch out (Iris-HTJ2K's take_frames) and hands it to the decode's own thread, which
 //  keeps its batches on the GPU in runs of buffers and mapped host memory, made as batches need them and freed with the
 //  decoder at the encode's end, and calls each batch's completion from there; no worker waits on the device (decided

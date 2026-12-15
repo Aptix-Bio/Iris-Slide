@@ -86,7 +86,7 @@ namespace {
 class TileArena {
 public:
     /// Each slot starts on a multiple of SLOT_ALIGNMENT bytes, a whole number of cache lines, so two workers writing
-    /// neighbouring slots at once never share a line.
+    /// neighboring slots at once never share a line.
     static constexpr std::size_t SLOT_ALIGNMENT = 256;
     /// @p bytes rounded up to a whole number of SLOT_ALIGNMENT.
     static constexpr std::size_t slot_bytes_of (std::size_t bytes) noexcept { return (bytes + SLOT_ALIGNMENT - 1) / SLOT_ALIGNMENT * SLOT_ALIGNMENT; }
@@ -1123,7 +1123,7 @@ std::uint32_t Encoder_t::finest_ife_layer () const noexcept
 // scored for tissue detail on its own task; the last to finish chooses.
 void Encoder_t::score_candidates ()
 {
-    // 1. The grid: at most CIPHER_CANDIDATES_ACROSS a side, each candidate at the centre of its cell of the layer.
+    // 1. The grid: at most CIPHER_CANDIDATES_ACROSS a side, each candidate at the center of its cell of the layer.
     const Layer& finest = _layers.front();
     const std::uint32_t grid_across = std::min(finest.tiles_across, CIPHER_CANDIDATES_ACROSS);
     const std::uint32_t grid_down   = std::min(finest.tiles_down, CIPHER_CANDIDATES_ACROSS);
@@ -2488,7 +2488,7 @@ void Encoder_t::finish ()
         .CODEC_BUILD       = static_cast<std::uint16_t>(codec.build),
         .ATTRIBUTES_OFFSET = attributes_at,
         .ICC_COLOR_OFFSET  = icc_at,
-        // IFE normalises both to layer scale 1, the lowest resolution.
+        // IFE normalizes both to layer scale 1, the lowest resolution.
         .MICRONS_PIXEL     = float(measured.microns_per_pixel) * to_lowest,
         .MAGNIFICATION     = float(measured.magnification) / to_lowest,
         .MICRONS_PLANE     = float(measured.microns_between_planes),   // RTM Encode_13; 0 for one plane
@@ -2739,7 +2739,7 @@ void check_desc (const EncoderDesc& desc)
     if (desc.quality < QUALITY_MIN || desc.quality > QUALITY_MAX)
         throw std::runtime_error("quality " + std::to_string(desc.quality) + " is outside 1-100");
     // RTM Encode_16: effort is AV1's speed setting (D25); the JPEG path sets nothing an effort could
-    // change today (libjpeg-turbo's optimised Huffman tables are not set), so it takes EFFORT_MIN alone.
+    // change today (libjpeg-turbo's optimized Huffman tables are not set), so it takes EFFORT_MIN alone.
     if (desc.effort > EFFORT_MAX)
         throw std::runtime_error("effort " + std::to_string(int(desc.effort)) + " is outside " + std::to_string(int(EFFORT_MIN)) +
                                  "-" + std::to_string(int(EFFORT_MAX)));

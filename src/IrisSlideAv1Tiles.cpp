@@ -26,14 +26,14 @@ constexpr std::uint32_t CHROMA_SIDE = RECUT_TILE / 2;   // 4:2:0 halves each axi
 constexpr int TIMEBASE_DENOMINATOR = 1;
 constexpr unsigned long FRAME_DURATION = 1;
 
-/// An initialised libaom encoder, destroyed at scope exit.
+/// An initialized libaom encoder, destroyed at scope exit.
 struct EncoderContext {
     aom_codec_ctx_t codec {};
-    bool            is_initialised = false;
+    bool            is_initialized = false;
     EncoderContext() = default;
     EncoderContext(const EncoderContext&) = delete;
     EncoderContext& operator=(const EncoderContext&) = delete;
-    ~EncoderContext() { if (is_initialised) aom_codec_destroy(&codec); }
+    ~EncoderContext() { if (is_initialized) aom_codec_destroy(&codec); }
 };
 
 /// Throws naming @p what and libaom's error when @p status is not AOM_CODEC_OK.
@@ -146,7 +146,7 @@ std::vector<std::uint8_t> encode_av1_tile_i420 (std::span<const std::vector<std:
     config.rc_min_quantizer = quantizer;
     config.rc_max_quantizer = quantizer;
     check(context.codec, aom_codec_enc_init(&context.codec, av1, &config, 0), "aom_codec_enc_init");
-    context.is_initialised = true;
+    context.is_initialized = true;
 
     check(context.codec, aom_codec_control(&context.codec, AOME_SET_CQ_LEVEL, static_cast<int>(quantizer)), "AOME_SET_CQ_LEVEL");
     check(context.codec, aom_codec_control(&context.codec, AOME_SET_CPUUSED, settings.cpu_used), "AOME_SET_CPUUSED");

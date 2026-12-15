@@ -130,7 +130,7 @@ void decode_jpeg2000_frame (std::span<const std::uint8_t> codestream,
     if (!info) refuse("its codestream information could not be read", errors);
     const FrameColor transformed = info->m_default_tile_info.mct ? FrameColor::YCBCR : FrameColor::RGB;
     if (transformed != stored)
-        refuse(std::string("its colour transform is ") + (info->m_default_tile_info.mct ? "on (YCbCr)" : "off (RGB)") +
+        refuse(std::string("its color transform is ") + (info->m_default_tile_info.mct ? "on (YCbCr)" : "off (RGB)") +
                " where the instance's PhotometricInterpretation declares " +
                (stored == FrameColor::YCBCR ? "YCbCr (YBR_ICT or YBR_RCT)" : "RGB"), errors);
     if (image->numcomps != RGB_COMPONENTS)

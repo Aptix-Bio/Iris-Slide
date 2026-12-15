@@ -275,7 +275,7 @@ concept OnTilesReleased = OnTilesReceived<F>;
 /// SlideError::REMOTE_FETCH_FAILED naming its layer and tile, and nothing is changed; no slide is
 /// REMOTE_FETCH_FAILED. For a slide opened from a local file nothing is wanted or let go. A tile reported let go
 /// may still arrive, when a read or a later want_tiles wants it again, or a fetch carries it beside a wanted
-/// neighbour, before it is set free; its arrival is then reported by drain_on_received_callbacks as any other.
+/// neighbor, before it is set free; its arrival is then reported by drain_on_received_callbacks as any other.
 /// A call that fails after taking reports from the slide loses them: the tiles are let go all the same, and a
 /// later read queues any of them again. A fetch that cannot keep a report for want of memory fails, and the
 /// tile is set free unreported, so a later read queues it again.

@@ -121,7 +121,7 @@ TEST_CASE("A JPEG stream decodes into each 8-bit layout the reader offers, RGBA 
                       ContainsSubstring("format 0"));
 }
 
-TEST_CASE("A JPEG frame whose stored colour disagrees with its PhotometricInterpretation is refused naming both",
+TEST_CASE("A JPEG frame whose stored color disagrees with its PhotometricInterpretation is refused naming both",
           "[Dicom_05]")
 {
     // libjpeg-turbo stores an RGB input as YCbCr by default: the instance would have to say YBR_FULL_422.

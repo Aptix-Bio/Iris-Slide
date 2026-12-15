@@ -118,7 +118,7 @@ Loader load_loader () noexcept
 #undef IRIS_GPU_LOAD
     return loader;
 }
-/// The process's one Loader, loaded by the first call. A function-local static is initialised exactly once even when
+/// The process's one Loader, loaded by the first call. A function-local static is initialized exactly once even when
 /// two encoders make their devices at once (C++ [stmt.dcl]) and is only read after. Its callers are cold paths,
 /// create_gpu_device once an encoder and lent() once an AV1 encoder, so the check the guard adds to each call costs
 /// nothing that matters.

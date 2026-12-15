@@ -1,5 +1,5 @@
 // What the tests read of ONNX models, through ONNX Runtime alone (OrtReads_45.25): a model loaded into a session with
-// every optimisation off and its nodes recorded, so a test reads its operators, inputs and outputs as ONNX Runtime does
+// every optimization off and its nodes recorded, so a test reads its operators, inputs and outputs as ONNX Runtime does
 // instead of parsing or searching its bytes; and the stub models the tests hand the encoder, written by Iris-Slide's
 // builder, so no test writes ONNX by hand. Plain types alone: ONNX Runtime's are used in onnx_test_support.cpp, the one
 // test translation unit that includes its headers (OneUnitAbi_45.33).
@@ -28,7 +28,7 @@ struct LoadedModel {
     std::vector<LoadedTensor>  inputs, outputs;
 };
 
-/// @p bytes loaded by ONNX Runtime's CPU provider with every optimisation off, so its nodes are the model's own; a test
+/// @p bytes loaded by ONNX Runtime's CPU provider with every optimization off, so its nodes are the model's own; a test
 /// fails here when ONNX Runtime refuses them.
 LoadedModel loaded_model(std::span<const std::uint8_t> bytes);
 
