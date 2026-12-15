@@ -69,6 +69,25 @@ private:
     Handle         _handle{};
 };
 
+/// The memory property flags a choice of memory type asks for, named as Vulkan's `VkMemoryPropertyFlagBits` and each
+/// equal to Vulkan's bit, which IrisSlideGpuDevice.cpp holds by `static_assert`; a set of them is their bitwise or. A
+/// device reports other bits too (protected, lazily allocated), which a type's flags keep and a request never names.
+enum class MemoryFlags : std::uint32_t {
+    NONE          = 0,
+    DEVICE_LOCAL  = 0x1,
+    HOST_VISIBLE  = 0x2,
+    HOST_COHERENT = 0x4,
+    HOST_CACHED   = 0x8,
+};
+[[nodiscard]] constexpr MemoryFlags operator| (MemoryFlags left, MemoryFlags right) noexcept
+{
+    return static_cast<MemoryFlags>(static_cast<std::uint32_t>(left) | static_cast<std::uint32_t>(right));
+}
+[[nodiscard]] constexpr MemoryFlags operator& (MemoryFlags left, MemoryFlags right) noexcept
+{
+    return static_cast<MemoryFlags>(static_cast<std::uint32_t>(left) & static_cast<std::uint32_t>(right));
+}
+
 /// What choosing a memory type reads of Vulkan's `VkPhysicalDeviceMemoryProperties`: its count of types and each type's
 /// property flags.
 template <class Properties>
@@ -77,17 +96,17 @@ concept MemoryProperties = requires (const Properties& types, std::uint32_t type
     { types.memoryTypes[type].propertyFlags } -> std::convertible_to<std::uint32_t>;
 };
 
-/// The first memory type of `allowed` (a resource's `memoryTypeBits`) with every flag of `required`, preferring one with
-/// every flag of `preferred` too; empty when no allowed type has `required`, which the caller refuses naming both. A
-/// preferred flag is a speed-up a device may lack (host-cached memory for a buffer the host reads), so its absence
-/// falls back to a type with `required` alone, decided here by the types the device reports.
+/// The first memory type of `allowed` (a resource's `memoryTypeBits`, one bit a type index) with every flag of
+/// `required`, preferring one with every flag of `preferred` too; empty when no allowed type has `required`, which the
+/// caller refuses naming both. A preferred flag is a speed-up a device may lack (host-cached memory for a buffer the
+/// host reads), so its absence falls back to a type with `required` alone, decided here by the types the device reports.
 template <MemoryProperties Properties>
-[[nodiscard]] std::optional<std::uint32_t> memory_type_of (const Properties& types, std::uint32_t allowed, std::uint32_t required,
-                                                           std::uint32_t preferred) noexcept
+[[nodiscard]] std::optional<std::uint32_t> memory_type_of (const Properties& types, std::uint32_t allowed, MemoryFlags required,
+                                                           MemoryFlags preferred) noexcept
 {
     std::optional<std::uint32_t> found;
     for (std::uint32_t type = 0; type < types.memoryTypeCount; ++type) {
-        const std::uint32_t flags = types.memoryTypes[type].propertyFlags;
+        const auto flags = static_cast<MemoryFlags>(static_cast<std::uint32_t>(types.memoryTypes[type].propertyFlags));
         if ((allowed & (1U << type)) == 0 || (flags & required) != required) continue;
         if ((flags & preferred) == preferred) return type;
         if (!found.has_value()) found = type;

@@ -171,11 +171,11 @@ struct Av1Encoder::Impl {
 
     /// Memory for `needs` of a type with every flag of `required`, of one with `preferred` too where the device has one
     /// (memory_type_of); a failed allocation throws with Vulkan's code.
-    Owned<VkDeviceMemory> allocate (VkMemoryRequirements needs, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred = 0)
+    Owned<VkDeviceMemory> allocate (VkMemoryRequirements needs, MemoryFlags required, MemoryFlags preferred = MemoryFlags::NONE)
     {
         const std::optional<std::uint32_t> type = memory_type_of(memory, needs.memoryTypeBits, required, preferred);
         if (!type.has_value())
-            throw std::runtime_error("Vulkan video: no memory type with properties " + std::to_string(required) + " among the allowed types " +
+            throw std::runtime_error("Vulkan video: no memory type with properties " + std::to_string(static_cast<std::uint32_t>(required)) + " among the allowed types " +
                                      std::to_string(needs.memoryTypeBits));
         VkMemoryAllocateInfo info {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         info.allocationSize = needs.size;
@@ -258,7 +258,7 @@ struct Av1Encoder::Impl {
         vk.vkGetVideoSessionMemoryRequirementsKHR(device, session.get(), &needs_count, needs.data());
         std::vector<VkBindVideoSessionMemoryInfoKHR> binds;
         for (const auto& need : needs) {
-            session_memory.push_back(allocate(need.memoryRequirements, 0));
+            session_memory.push_back(allocate(need.memoryRequirements, MemoryFlags::NONE));
             VkBindVideoSessionMemoryInfoKHR bind {VK_STRUCTURE_TYPE_BIND_VIDEO_SESSION_MEMORY_INFO_KHR};
             bind.memoryBindIndex = need.memoryBindIndex;
             bind.memory = session_memory.back().get();
@@ -312,7 +312,7 @@ struct Av1Encoder::Impl {
         vk_check(vk.vkCreateBuffer(device, &buffer, nullptr, slot.staging.out(*this)), "vkCreateBuffer (staging)");
         VkMemoryRequirements needs {};
         vk.vkGetBufferMemoryRequirements(device, slot.staging.get(), &needs);
-        slot.staging_memory = allocate(needs, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        slot.staging_memory = allocate(needs, MemoryFlags::HOST_VISIBLE | MemoryFlags::HOST_COHERENT);
         vk_check(vk.vkBindBufferMemory(device, slot.staging.get(), slot.staging_memory.get(), 0), "vkBindBufferMemory (staging)");
         vk_check(vk.vkMapMemory(device, slot.staging_memory.get(), 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&slot.staging_map)), "vkMapMemory (staging)");
         buffer.pNext = &profile_list;
@@ -321,7 +321,7 @@ struct Av1Encoder::Impl {
         vk_check(vk.vkCreateBuffer(device, &buffer, nullptr, slot.bitstream.out(*this)), "vkCreateBuffer (bitstream)");
         vk.vkGetBufferMemoryRequirements(device, slot.bitstream.get(), &needs);
         // The host reads each encoded tile back, so host-cached memory is preferred where the device has it.
-        slot.bitstream_memory = allocate(needs, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        slot.bitstream_memory = allocate(needs, MemoryFlags::HOST_VISIBLE | MemoryFlags::HOST_COHERENT, MemoryFlags::HOST_CACHED);
         vk_check(vk.vkBindBufferMemory(device, slot.bitstream.get(), slot.bitstream_memory.get(), 0), "vkBindBufferMemory (bitstream)");
         vk_check(vk.vkMapMemory(device, slot.bitstream_memory.get(), 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&slot.bitstream_map)), "vkMapMemory (bitstream)");
         VkImageCreateInfo image {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -336,12 +336,12 @@ struct Av1Encoder::Impl {
         image.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         vk_check(vk.vkCreateImage(device, &image, nullptr, slot.source.out(*this)), "vkCreateImage (source)");
         vk.vkGetImageMemoryRequirements(device, slot.source.get(), &needs);
-        slot.source_memory = allocate(needs, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        slot.source_memory = allocate(needs, MemoryFlags::DEVICE_LOCAL);
         vk_check(vk.vkBindImageMemory(device, slot.source.get(), slot.source_memory.get(), 0), "vkBindImageMemory (source)");
         image.usage = VK_IMAGE_USAGE_VIDEO_ENCODE_DPB_BIT_KHR;
         vk_check(vk.vkCreateImage(device, &image, nullptr, slot.dpb.out(*this)), "vkCreateImage (dpb)");
         vk.vkGetImageMemoryRequirements(device, slot.dpb.get(), &needs);
-        slot.dpb_memory = allocate(needs, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        slot.dpb_memory = allocate(needs, MemoryFlags::DEVICE_LOCAL);
         vk_check(vk.vkBindImageMemory(device, slot.dpb.get(), slot.dpb_memory.get(), 0), "vkBindImageMemory (dpb)");
         VkImageViewCreateInfo view {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         view.viewType = VK_IMAGE_VIEW_TYPE_2D;

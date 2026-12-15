@@ -213,11 +213,11 @@ TEST_CASE("More dispatches than a descriptor pool holds, between two submissions
         REQUIRE(device->copy_buffer(buffers[at], hosts.back()).succeeded());
     }
     require_flushed(*device);
-    const std::array<std::uint8_t, 3> mid_grey{128, 128, 128};
+    const std::array<std::uint8_t, 3> mid_gray{128, 128, 128};
     for (const Device::Buffer& host : hosts) {
         std::span<const std::byte> read;
         REQUIRE(device->mapped(host, read).succeeded());
-        REQUIRE(std::memcmp(read.data(), mid_grey.data(), mid_grey.size()) == 0);
+        REQUIRE(std::memcmp(read.data(), mid_gray.data(), mid_gray.size()) == 0);
     }
     REQUIRE(device->validation_errors() == 0);
 }

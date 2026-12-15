@@ -96,33 +96,39 @@ TEST_CASE("A pixel's tissue weight is its opacity: 255 less its darkest channel,
 }
 
 namespace {
-// Vulkan's VkMemoryPropertyFlagBits, as a device reports them.
-constexpr std::uint32_t DEVICE_LOCAL = 0x1, HOST_VISIBLE = 0x2, HOST_COHERENT = 0x4, HOST_CACHED = 0x8;
-constexpr std::uint32_t EVERY_TYPE = 0xF;
+using IrisSlide::MemoryFlags;
+constexpr std::uint32_t STAND_IN_TYPES = 4;
+// Every one of the stand-in's memory types allowed, as a resource's memoryTypeBits names them, one bit a type.
+constexpr std::uint32_t EVERY_TYPE = (1U << STAND_IN_TYPES) - 1;
+
+/// A type's property flags as a device reports them, Vulkan's bits.
+constexpr std::uint32_t reported (MemoryFlags flags) noexcept { return static_cast<std::uint32_t>(flags); }
 
 struct StandInType {
     std::uint32_t propertyFlags = 0;
 };
 struct StandInProperties {
     std::uint32_t                memoryTypeCount = 0;
-    std::array<StandInType, 4>   memoryTypes {};
+    std::array<StandInType, STAND_IN_TYPES> memoryTypes {};
 };
 } // namespace
 
 TEST_CASE("A memory type is the first allowed one with the required flags, one with the preferred flags too first, and none where no allowed type has the required flags", "[Encode_37]")
 {
     // Type 1 has the required flags alone, type 2 the preferred flag as well, type 3 the preferred flag without coherence.
-    const StandInProperties types {4, {{{DEVICE_LOCAL}, {HOST_VISIBLE | HOST_COHERENT},
-                                        {HOST_VISIBLE | HOST_COHERENT | HOST_CACHED}, {HOST_VISIBLE | HOST_CACHED}}}};
-    constexpr std::uint32_t READ_BACK = HOST_VISIBLE | HOST_COHERENT;
+    const StandInProperties types {STAND_IN_TYPES, {{{reported(MemoryFlags::DEVICE_LOCAL)},
+                                                     {reported(MemoryFlags::HOST_VISIBLE | MemoryFlags::HOST_COHERENT)},
+                                                     {reported(MemoryFlags::HOST_VISIBLE | MemoryFlags::HOST_COHERENT | MemoryFlags::HOST_CACHED)},
+                                                     {reported(MemoryFlags::HOST_VISIBLE | MemoryFlags::HOST_CACHED)}}}};
+    constexpr MemoryFlags READ_BACK = MemoryFlags::HOST_VISIBLE | MemoryFlags::HOST_COHERENT;
     const std::uint32_t without_type_2 = EVERY_TYPE & ~(1U << 2);
 
-    CHECK(IrisSlide::memory_type_of(types, EVERY_TYPE, READ_BACK, HOST_CACHED) == std::optional<std::uint32_t> {2});
-    CHECK(IrisSlide::memory_type_of(types, without_type_2, READ_BACK, HOST_CACHED) == std::optional<std::uint32_t> {1});
-    CHECK(IrisSlide::memory_type_of(types, 1U << 3, HOST_VISIBLE, HOST_CACHED) == std::optional<std::uint32_t> {3});
-    CHECK_FALSE(IrisSlide::memory_type_of(types, EVERY_TYPE, DEVICE_LOCAL | HOST_VISIBLE, 0).has_value());
+    CHECK(IrisSlide::memory_type_of(types, EVERY_TYPE, READ_BACK, MemoryFlags::HOST_CACHED) == std::optional<std::uint32_t> {2});
+    CHECK(IrisSlide::memory_type_of(types, without_type_2, READ_BACK, MemoryFlags::HOST_CACHED) == std::optional<std::uint32_t> {1});
+    CHECK(IrisSlide::memory_type_of(types, 1U << 3, MemoryFlags::HOST_VISIBLE, MemoryFlags::HOST_CACHED) == std::optional<std::uint32_t> {3});
+    CHECK_FALSE(IrisSlide::memory_type_of(types, EVERY_TYPE, MemoryFlags::DEVICE_LOCAL | MemoryFlags::HOST_VISIBLE, MemoryFlags::NONE).has_value());
 
     // Types past the device's count are never chosen, whatever the array holds.
     const StandInProperties two_types {2, types.memoryTypes};
-    CHECK(IrisSlide::memory_type_of(two_types, EVERY_TYPE, READ_BACK, HOST_CACHED) == std::optional<std::uint32_t> {1});
+    CHECK(IrisSlide::memory_type_of(two_types, EVERY_TYPE, READ_BACK, MemoryFlags::HOST_CACHED) == std::optional<std::uint32_t> {1});
 }

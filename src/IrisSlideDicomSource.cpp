@@ -20,7 +20,7 @@
 
 namespace IrisSlide {
 namespace {
-constexpr double MICRONS_PER_MILLIMETRE = 1000.0;
+constexpr double MICRONS_PER_MILLIMETER = 1000.0;
 
 [[noreturn]] void refuse (const DicomInstance& instance, const std::string& why)
 {
@@ -50,9 +50,9 @@ _codec          (source_codec(instance.transfer_syntax)),   // refuses a syntax 
 _color          (frame_color(_codec, instance.photometric)),
 _grid           {.width = instance.total_columns, .height = instance.total_rows,
                  .frame = {.columns = instance.columns, .rows = instance.rows}},
-_measurements   {.microns_per_pixel = instance.spacing ? instance.spacing->column_mm * MICRONS_PER_MILLIMETRE : 0.0,
+_measurements   {.microns_per_pixel = instance.spacing ? instance.spacing->column_mm * MICRONS_PER_MILLIMETER : 0.0,
                  .magnification     = instance.objective_power,
-                 .microns_between_planes = instance.focal_planes > 1 ? instance.plane_spacing_mm * MICRONS_PER_MILLIMETRE : 0.0,
+                 .microns_between_planes = instance.focal_planes > 1 ? instance.plane_spacing_mm * MICRONS_PER_MILLIMETER : 0.0,
                  .icc_profile       = instance.icc_profile},
 _index          (instance.path, instance.frames)
 {

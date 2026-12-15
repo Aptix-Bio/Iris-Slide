@@ -1,13 +1,13 @@
 # RTM Build_01, Decode_15: Iris-HTJ2K at a commit, verified by the archive's SHA-512, as Iris-Headers is (its
-# port). The commit is the head of Iris-HTJ2K's paired branch feature/VisibleFirst_43, pinned until it merges, then
-# main's merge (development/PIPELINE.md, rule 4). Its tests are not built here; its package, IrisHtj2k, says in
+# port). The commit is main's merge of Aptix-Bio/Iris-HTJ2K#1, the paired branch feature/VisibleFirst_43
+# (development/PIPELINE.md, rule 4). Its tests are not built here; its package, IrisHtj2k, says in
 # IrisHtj2k_GPU whether it carries the GPU stages, which the gpu feature builds.
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO Aptix-Bio/Iris-HTJ2K
-    REF 018237edf1d91739bb3e7604908cce56d6373d03
-    SHA512 41238a7ccd0dabcfa20f4bab13bfb75d4fd777cd99d02baff8001f94e893f752e0b978adc48b9274ede08a1dbc9f504667483d6ea6912883b08d3b29022cb64f
-    HEAD_REF feature/VisibleFirst_43
+    REF 36d2be0d11b97f1688131eac9eda3fb58f771b17
+    SHA512 8a7b87133f18ccd86c62cb61871e388dda2b027ce3fd60c896d7187b13e069ff083b255c650b707dbffe87c41f51ea689d157af64f318b8731ea2840e61c126a
+    HEAD_REF main
 )
 vcpkg_check_features(OUT_FEATURE_OPTIONS feature_options FEATURES gpu IRIS_HTJ2K_GPU)
 # Iris-HTJ2K's dependencies are this build's packages (iris-headers, highway), found, never fetched.

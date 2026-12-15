@@ -67,7 +67,7 @@ std::vector<std::uint8_t> in_focus_tile()
         }
     return rgba;
 }
-/// The k-th of 2·radius + 1 samples centerd on @p i, clamped to the tile.
+/// The k-th of 2·radius + 1 samples centered on @p i, clamped to the tile.
 std::size_t window_sample(std::size_t i, std::size_t k, std::size_t radius)
 {
     if (i + k < radius) return 0;

@@ -488,11 +488,20 @@ void make_device (State& state, const GpuDeviceDesc& desc)
     check("vkCreateSemaphore", state.table.vkCreateSemaphore(device, &semaphore, nullptr, state.timeline.out(state)));
 }
 
+// MemoryFlags names Vulkan's memory property bits (IrisSlideVulkanOwned.hpp), each held equal to Vulkan's here, for this
+// file and IrisSlideVulkanVideo.cpp, which are compiled together.
+static_assert(static_cast<VkMemoryPropertyFlags>(MemoryFlags::DEVICE_LOCAL) == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+static_assert(static_cast<VkMemoryPropertyFlags>(MemoryFlags::HOST_VISIBLE) == VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+static_assert(static_cast<VkMemoryPropertyFlags>(MemoryFlags::HOST_COHERENT) == VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+static_assert(static_cast<VkMemoryPropertyFlags>(MemoryFlags::HOST_CACHED) == VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+
 /// The first memory type of `allowed` with every flag of `required`, preferring one with `preferred` too.
-std::uint32_t memory_type (const VkPhysicalDeviceMemoryProperties& types, std::uint32_t allowed, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred)
+std::uint32_t memory_type (const VkPhysicalDeviceMemoryProperties& types, std::uint32_t allowed, MemoryFlags required, MemoryFlags preferred)
 {
     const std::optional<std::uint32_t> found = memory_type_of(types, allowed, required, preferred);
-    if (!found.has_value()) fail("no memory type with property flags " + std::to_string(required) + " among the buffer's allowed types " + std::to_string(allowed));
+    if (!found.has_value())
+        fail("no memory type with property flags " + std::to_string(static_cast<std::uint32_t>(required)) + " among the buffer's allowed types " +
+             std::to_string(allowed));
     return *found;
 }
 
@@ -538,8 +547,8 @@ std::uint32_t GpuDevice_t::State::make_buffer (std::uint32_t bytes, Memory memor
     VkMemoryRequirements needs{};
     table.vkGetBufferMemoryRequirements(device.get(), made.buffer.get(), &needs);
     const bool host = memory == Memory::HOST_COHERENT;
-    const VkMemoryPropertyFlags required  = host ? (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) : VkMemoryPropertyFlags{0};
-    const VkMemoryPropertyFlags preferred = host ? required | VK_MEMORY_PROPERTY_HOST_CACHED_BIT : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    const MemoryFlags required  = host ? MemoryFlags::HOST_VISIBLE | MemoryFlags::HOST_COHERENT : MemoryFlags::NONE;
+    const MemoryFlags preferred = host ? required | MemoryFlags::HOST_CACHED : MemoryFlags::DEVICE_LOCAL;
     const VkMemoryAllocateInfo allocation{.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = needs.size,
                                           .memoryTypeIndex = memory_type(memory_types, needs.memoryTypeBits, required, preferred)};
     check("vkAllocateMemory", table.vkAllocateMemory(device.get(), &allocation, nullptr, made.memory.out(*this)));

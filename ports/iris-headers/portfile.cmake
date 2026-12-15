@@ -8,8 +8,8 @@ set(VCPKG_BUILD_TYPE release)   # headers and sources only: nothing is compiled 
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO Aptix-Bio/Iris-Headers
-    REF 6d8f54d4cf01e9d619eb7f6e18f975e6f666b00e
-    SHA512 66aa9fc45b728c6f8b82433d6d1aaf9dcd66c7bb82c500c8002a16795f3ee102fdac5fdabc88f84d135d244974724f70438b072dc35752ff423abb393dee9579
+    REF 4d662609c04a4ad2608362329bb72dc0ded13fac
+    SHA512 ff067f834e77c6f6fa507d3b6fd9411c383d160842d1e93d1e92a4a24cbb72e68757c31c30658544f0c44922d887fadc09a068934ea8002fb00c3aaa0dc1be4e
     HEAD_REF feature/VisibleFirst_43
 )
 vcpkg_cmake_configure(SOURCE_PATH "${SOURCE_PATH}" OPTIONS -DIRIS_HEADERS_CHECK_STANDALONE=OFF)

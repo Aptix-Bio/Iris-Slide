@@ -36,7 +36,7 @@ constexpr int QUALITY = 95;
 constexpr std::size_t RGB = IrisSlide::RGB_BYTES, RGBA = IrisSlide::RGBA_BYTES;
 constexpr std::uint8_t WHITE = 0xFF;
 constexpr double PSNR_FLOOR_DB = 36.0;                    // quality 95, 4:4:4, a smooth pattern
-constexpr double MICRONS_PER_MILLIMETRE = 1000.0;
+constexpr double MICRONS_PER_MILLIMETER = 1000.0;
 
 std::uint8_t pattern(std::uint64_t x, std::uint64_t y, std::size_t channel, std::uint8_t lift = 0)
 {
@@ -141,7 +141,7 @@ TEST_CASE("A synthetic JPEG whole-slide instance is read as 256-pixel tiles from
     auto source = IrisSlide::open_dicom_source(path);
     CHECK(source->size().width == WIDTH);
     CHECK(source->size().height == HEIGHT);
-    CHECK(source->measurements().microns_per_pixel == 0.00025 * MICRONS_PER_MILLIMETRE);
+    CHECK(source->measurements().microns_per_pixel == 0.00025 * MICRONS_PER_MILLIMETER);
     std::vector<std::uint8_t> tile(std::size_t{IrisSlide::RECUT_TILE} * IrisSlide::RECUT_TILE * RGBA);
     std::size_t not_white = 0;
     for (std::uint32_t ty = 0; ty < 2; ++ty)
