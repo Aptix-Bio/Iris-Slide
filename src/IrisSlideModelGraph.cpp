@@ -31,7 +31,9 @@
 
 namespace IrisSlide::Model {
 namespace {
-namespace OnnxGraph {
+// The model's graph built as ONNX's ModelProto. ONNX Runtime's graph builder, OrtGraph in src/IrisSlideOnnx.cpp, makes
+// the log's SSIM graph; the two stay apart, each in the one translation unit its library is confined to (RTM Build_10).
+namespace ProtoGraph {
 
 constexpr std::int64_t IR_VERSION = 10;   ///< ONNX IR 10
 constexpr std::int64_t OPSET      = 21;   ///< the default domain's opset 21
@@ -134,13 +136,13 @@ inline std::vector<std::uint8_t> serialized (onnx::GraphProto graph)
     return bytes;
 }
 
-} // namespace OnnxGraph
+} // namespace ProtoGraph
 
 /// The contract's tensor, binary16 [N, 48, H, W]: the batch and the tile's edge in cells named, so one model serves any
 /// batch and any tile length; the channels fixed.
 void contract_tensor (onnx::ValueInfoProto& value, std::string_view name)
 {
-    OnnxGraph::tensor(value, name, onnx::TensorProto::FLOAT16, {{.name = "N"}, {.size = OUTPUTS}, {.name = "H"}, {.name = "W"}});
+    ProtoGraph::tensor(value, name, onnx::TensorProto::FLOAT16, {{.name = "N"}, {.size = OUTPUTS}, {.name = "H"}, {.name = "W"}});
 }
 
 /// @p values as binary16, little-endian, as IFE stores it, for a binary16 initializer.
@@ -155,9 +157,9 @@ std::vector<std::uint8_t> halves_of (std::span<const float> values)
 void conv (onnx::GraphProto& graph, std::string_view input, std::string_view weight, std::string_view bias, std::string_view output,
            std::int64_t kernel, std::int64_t pad)
 {
-    onnx::NodeProto& node = OnnxGraph::node(graph, "Conv", {input, weight, bias}, {output});
-    OnnxGraph::attribute(node, "kernel_shape", {kernel, kernel});
-    OnnxGraph::attribute(node, "pads", {pad, pad, pad, pad});
+    onnx::NodeProto& node = ProtoGraph::node(graph, "Conv", {input, weight, bias}, {output});
+    ProtoGraph::attribute(node, "kernel_shape", {kernel, kernel});
+    ProtoGraph::attribute(node, "pads", {pad, pad, pad, pad});
 }
 
 /// A QLinearConv node reading @p input, its scale and zero point named `<input>.scale` and `<input>.zero`, through
@@ -166,12 +168,12 @@ void conv (onnx::GraphProto& graph, std::string_view input, std::string_view wei
 void qlinear_conv (onnx::GraphProto& graph, const std::string& input, const std::string& layer, const std::string& output, std::int64_t kernel,
                    std::int64_t pad)
 {
-    onnx::NodeProto& node = OnnxGraph::node(graph, "QLinearConv",
+    onnx::NodeProto& node = ProtoGraph::node(graph, "QLinearConv",
                                             {input, input + ".scale", input + ".zero", layer + ".weight", layer + ".weight.scale",
                                              layer + ".weight.zero", output + ".scale", output + ".zero", layer + ".bias"},
                                             {output});
-    OnnxGraph::attribute(node, "kernel_shape", {kernel, kernel});
-    OnnxGraph::attribute(node, "pads", {pad, pad, pad, pad});
+    ProtoGraph::attribute(node, "kernel_shape", {kernel, kernel});
+    ProtoGraph::attribute(node, "pads", {pad, pad, pad, pad});
 }
 
 } // namespace
@@ -182,20 +184,20 @@ std::vector<std::uint8_t> onnx_model (const ConvGraph& graph)
     constexpr std::int64_t POINTWISE_SIDE = 1, POINTWISE_PAD = 0;
     onnx::GraphProto body;
     conv(body, "tiles", "first.weight", "first.bias", "hidden", CONV_SIDE, (CONV_SIDE - 1) / 2);
-    OnnxGraph::node(body, "Relu", {"hidden"}, {"rectified"});
+    ProtoGraph::node(body, "Relu", {"hidden"}, {"rectified"});
     conv(body, "rectified", "second.weight", "second.bias", "corrections", POINTWISE_SIDE, POINTWISE_PAD);
     body.set_name("slide_network");
     const std::array<std::int64_t, 4> first_dims {HIDDEN, OUTPUTS, CONV_SIDE, CONV_SIDE};
     const std::array<std::int64_t, 1> first_bias_dims {HIDDEN};
     const std::array<std::int64_t, 4> second_dims {OUTPUTS, HIDDEN, POINTWISE_SIDE, POINTWISE_SIDE};
     const std::array<std::int64_t, 1> second_bias_dims {OUTPUTS};
-    OnnxGraph::initializer(body, "first.weight", first_dims, onnx::TensorProto::FLOAT16, halves_of(graph.first));
-    OnnxGraph::initializer(body, "first.bias", first_bias_dims, onnx::TensorProto::FLOAT16, halves_of(graph.first_bias));
-    OnnxGraph::initializer(body, "second.weight", second_dims, onnx::TensorProto::FLOAT16, halves_of(graph.second));
-    OnnxGraph::initializer(body, "second.bias", second_bias_dims, onnx::TensorProto::FLOAT16, halves_of(graph.second_bias));
+    ProtoGraph::initializer(body, "first.weight", first_dims, onnx::TensorProto::FLOAT16, halves_of(graph.first));
+    ProtoGraph::initializer(body, "first.bias", first_bias_dims, onnx::TensorProto::FLOAT16, halves_of(graph.first_bias));
+    ProtoGraph::initializer(body, "second.weight", second_dims, onnx::TensorProto::FLOAT16, halves_of(graph.second));
+    ProtoGraph::initializer(body, "second.bias", second_bias_dims, onnx::TensorProto::FLOAT16, halves_of(graph.second_bias));
     contract_tensor(*body.add_input(), "tiles");
     contract_tensor(*body.add_output(), "corrections");
-    return OnnxGraph::serialized(std::move(body));
+    return ProtoGraph::serialized(std::move(body));
 }
 
 std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph)
@@ -203,10 +205,10 @@ std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph)
     constexpr std::int64_t POINTWISE_SIDE = 1, POINTWISE_PAD = 0;
     onnx::GraphProto body;
     // The contract's binary16 tiles to their uint8 values at 1/255, which QLinearConv reads.
-    OnnxGraph::node(body, "QuantizeLinear", {"tiles", "tiles.scale", "tiles.zero"}, {"levels"});
+    ProtoGraph::node(body, "QuantizeLinear", {"tiles", "tiles.scale", "tiles.zero"}, {"levels"});
     qlinear_conv(body, "levels", "first", "hidden", CONV_SIDE, (CONV_SIDE - 1) / 2);
     qlinear_conv(body, "hidden", "second", "quantized", POINTWISE_SIDE, POINTWISE_PAD);
-    OnnxGraph::node(body, "DequantizeLinear", {"quantized", "corrections.scale", "quantized.zero"}, {"corrections"});
+    ProtoGraph::node(body, "DequantizeLinear", {"quantized", "corrections.scale", "quantized.zero"}, {"corrections"});
     body.set_name("slide_model_quantized");
 
     // Each scale as float32: the input's 1/255, each layer's a power of two times it (D41).
@@ -237,28 +239,28 @@ std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph)
     const std::array<std::uint8_t, 1> output_zero {OUTPUT_ZERO_POINT};
     const std::array<float, 1> dequantization {dequantization_scale(graph)};
     const auto add = [&body](std::string_view name, std::span<const std::int64_t> dims, onnx::TensorProto::DataType type,
-                             std::span<const std::uint8_t> bytes) { OnnxGraph::initializer(body, name, dims, type, bytes); };
+                             std::span<const std::uint8_t> bytes) { ProtoGraph::initializer(body, name, dims, type, bytes); };
     constexpr auto FLOAT = onnx::TensorProto::FLOAT, UINT8 = onnx::TensorProto::UINT8, INT32 = onnx::TensorProto::INT32;
     add("tiles.scale", scalar, onnx::TensorProto::FLOAT16, halves_of(input_scale));   // binary16, as QuantizeLinear takes the tiles' type
     add("tiles.zero", scalar, UINT8, one_zero);
-    add("levels.scale", scalar, FLOAT, OnnxGraph::little_endian<float>(input_scale));
+    add("levels.scale", scalar, FLOAT, ProtoGraph::little_endian<float>(input_scale));
     add("levels.zero", scalar, UINT8, one_zero);
     add("first.weight", first_dims, UINT8, first_stored);
-    add("first.weight.scale", hidden_dims, FLOAT, OnnxGraph::little_endian<float>(first_scales));
+    add("first.weight.scale", hidden_dims, FLOAT, ProtoGraph::little_endian<float>(first_scales));
     add("first.weight.zero", hidden_dims, UINT8, std::span(weight_zero.data(), HIDDEN));
-    add("hidden.scale", scalar, FLOAT, OnnxGraph::little_endian<float>(hidden_scale));
+    add("hidden.scale", scalar, FLOAT, ProtoGraph::little_endian<float>(hidden_scale));
     add("hidden.zero", scalar, UINT8, one_zero);
-    add("first.bias", hidden_dims, INT32, OnnxGraph::little_endian<std::int32_t>(graph.first_bias));
+    add("first.bias", hidden_dims, INT32, ProtoGraph::little_endian<std::int32_t>(graph.first_bias));
     add("second.weight", second_dims, UINT8, second_stored);
-    add("second.weight.scale", output_dims, FLOAT, OnnxGraph::little_endian<float>(second_scales));
+    add("second.weight.scale", output_dims, FLOAT, ProtoGraph::little_endian<float>(second_scales));
     add("second.weight.zero", output_dims, UINT8, weight_zero);
-    add("quantized.scale", scalar, FLOAT, OnnxGraph::little_endian<float>(output_scale));
+    add("quantized.scale", scalar, FLOAT, ProtoGraph::little_endian<float>(output_scale));
     add("quantized.zero", scalar, UINT8, output_zero);
     add("corrections.scale", scalar, onnx::TensorProto::FLOAT16, halves_of(dequantization));   // binary16, so the output is binary16 as the contract's tensors are
-    add("second.bias", output_dims, INT32, OnnxGraph::little_endian<std::int32_t>(graph.second_bias));
+    add("second.bias", output_dims, INT32, ProtoGraph::little_endian<std::int32_t>(graph.second_bias));
     contract_tensor(*body.add_input(), "tiles");
     contract_tensor(*body.add_output(), "corrections");
-    return OnnxGraph::serialized(std::move(body));
+    return ProtoGraph::serialized(std::move(body));
 }
 
 } // namespace IrisSlide::Model

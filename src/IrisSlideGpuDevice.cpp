@@ -17,6 +17,7 @@
 //  each public call returns it as a Result.
 //
 #include "IrisSlideGpuDevice.hpp"
+#include "IrisSlideVulkanOwned.hpp"
 
 #include <concepts>
 #include <type_traits>
@@ -45,8 +46,10 @@ using Iris::HeadersError;
 
 namespace IrisSlide {
 namespace {
-// The entry points, as volk declares them: a pointer of each function's own name, loaded at run time, so the code
-// below calls them as Vulkan's own functions. Global and instance-level ones here; a device's in its State's table.
+// The entry points, as volk declares them: a pointer of each function's own name, loaded at run time. The global ones
+// are the process's one Loader's, read-only once it is loaded; an instance's are in its State's InstanceTable and a
+// device's in its State's DeviceTable. No entry point is a process-wide variable written per device, which two
+// encoders making their devices at once would both write.
 #define IRIS_GPU_GLOBAL(X) X(vkCreateInstance) X(vkEnumerateInstanceExtensionProperties) X(vkEnumerateInstanceLayerProperties) \
     X(vkEnumerateInstanceVersion)
 #define IRIS_GPU_INSTANCE(X) X(vkDestroyInstance) X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties)            \
@@ -63,50 +66,82 @@ namespace {
     X(vkGetBufferMemoryRequirements) X(vkGetDeviceQueue) X(vkGetSemaphoreCounterValue) X(vkMapMemory) X(vkQueueSubmit2)   \
     X(vkResetCommandBuffer) X(vkResetDescriptorPool) X(vkUpdateDescriptorSets) X(vkWaitSemaphores)
 #define IRIS_GPU_DECLARE(name) PFN_##name name = nullptr;
-PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr = nullptr;
-IRIS_GPU_GLOBAL(IRIS_GPU_DECLARE)
-IRIS_GPU_INSTANCE(IRIS_GPU_DECLARE)
+/// The Vulkan loader library and its global entry points.
+struct Loader {
+#if defined(_WIN32)
+    using Library = HMODULE;
+#else
+    using Library = void*;
+#endif
+    // The loader library, set only once vkGetInstanceProcAddr was found in it, and held for the process: it is never
+    // released, because a device still alive while the process exits (one a static or a Python object holds) would
+    // then call into an unloaded library.
+    Library library = nullptr;
+    PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr = nullptr;
+    IRIS_GPU_GLOBAL(IRIS_GPU_DECLARE)
+};
+/// An instance's entry points (volk's instance-level functions).
+struct InstanceTable {
+    IRIS_GPU_INSTANCE(IRIS_GPU_DECLARE)
+};
 /// A device's entry points (volk's VolkDeviceTable).
 struct DeviceTable {
     IRIS_GPU_DEVICE(IRIS_GPU_DECLARE)
 };
 #undef IRIS_GPU_DECLARE
 
-/// The loader's vkGetInstanceProcAddr and the global entry points; VK_ERROR_INITIALIZATION_FAILED with no loader.
-VkResult load_loader () noexcept
+/// The system's Vulkan loader and its global entry points; a Loader with no library where there is none.
+Loader load_loader () noexcept
 {
-    if (vkGetInstanceProcAddr != nullptr) return VK_SUCCESS;
+    Loader loader;
 #if defined(_WIN32)
-    const HMODULE loader = LoadLibraryA("vulkan-1.dll");
-    if (loader == nullptr) return VK_ERROR_INITIALIZATION_FAILED;
-    vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(reinterpret_cast<void*>(GetProcAddress(loader, "vkGetInstanceProcAddr")));
+    const HMODULE library = LoadLibraryA("vulkan-1.dll");
+    if (library == nullptr) return loader;
+    loader.vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(reinterpret_cast<void*>(GetProcAddress(library, "vkGetInstanceProcAddr")));
+    if (loader.vkGetInstanceProcAddr == nullptr) {
+        FreeLibrary(library);
+        return loader;
+    }
 #else
-    void* loader = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
-    if (loader == nullptr) loader = dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
-    if (loader == nullptr) return VK_ERROR_INITIALIZATION_FAILED;
-    vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(loader, "vkGetInstanceProcAddr"));
+    void* library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (library == nullptr) library = dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
+    if (library == nullptr) return loader;
+    loader.vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(library, "vkGetInstanceProcAddr"));
+    if (loader.vkGetInstanceProcAddr == nullptr) {
+        dlclose(library);
+        return loader;
+    }
 #endif
-    if (vkGetInstanceProcAddr == nullptr) return VK_ERROR_INITIALIZATION_FAILED;
-#define IRIS_GPU_LOAD(name) name = reinterpret_cast<PFN_##name>(vkGetInstanceProcAddr(nullptr, #name));
+    loader.library = library;
+#define IRIS_GPU_LOAD(name) loader.name = reinterpret_cast<PFN_##name>(loader.vkGetInstanceProcAddr(nullptr, #name));
     IRIS_GPU_GLOBAL(IRIS_GPU_LOAD)
 #undef IRIS_GPU_LOAD
-    return VK_SUCCESS;
+    return loader;
+}
+/// The process's one Loader, loaded by the first call. A function-local static is initialised exactly once even when
+/// two encoders make their devices at once (C++ [stmt.dcl]) and is only read after. Its callers are cold paths,
+/// create_gpu_device once an encoder and lent() once an AV1 encoder, so the check the guard adds to each call costs
+/// nothing that matters.
+const Loader& loader () noexcept
+{
+    static const Loader loaded = load_loader();
+    return loaded;
 }
 std::uint32_t instance_version () noexcept
 {
     std::uint32_t version = VK_API_VERSION_1_0;
-    if (vkEnumerateInstanceVersion != nullptr) (void)vkEnumerateInstanceVersion(&version);
+    if (loader().vkEnumerateInstanceVersion != nullptr) (void)loader().vkEnumerateInstanceVersion(&version);
     return version;
 }
-void load_instance (VkInstance instance) noexcept
+void load_instance_table (InstanceTable& table, VkInstance instance) noexcept
 {
-#define IRIS_GPU_LOAD(name) name = reinterpret_cast<PFN_##name>(vkGetInstanceProcAddr(instance, #name));
+#define IRIS_GPU_LOAD(name) table.name = reinterpret_cast<PFN_##name>(loader().vkGetInstanceProcAddr(instance, #name));
     IRIS_GPU_INSTANCE(IRIS_GPU_LOAD)
 #undef IRIS_GPU_LOAD
 }
-void load_device_table (DeviceTable& table, VkDevice device) noexcept
+void load_device_table (DeviceTable& table, const InstanceTable& instance, VkDevice device) noexcept
 {
-#define IRIS_GPU_LOAD(name) table.name = reinterpret_cast<PFN_##name>(vkGetDeviceProcAddr(device, #name));
+#define IRIS_GPU_LOAD(name) table.name = reinterpret_cast<PFN_##name>(instance.vkGetDeviceProcAddr(device, #name));
     IRIS_GPU_DEVICE(IRIS_GPU_LOAD)
 #undef IRIS_GPU_LOAD
 }
@@ -177,56 +212,9 @@ Result guarded (const char* call, Body&& body) noexcept
 
 namespace {
 
-void destroy (const GpuDevice_t::State& state, VkInstance handle) noexcept;
-void destroy (const GpuDevice_t::State& state, VkDebugUtilsMessengerEXT handle) noexcept;
-void destroy (const GpuDevice_t::State& state, VkDevice handle) noexcept;
-void destroy (const GpuDevice_t::State& state, VkCommandPool handle) noexcept;
-void destroy (const GpuDevice_t::State& state, VkSemaphore handle) noexcept;
-void destroy (const GpuDevice_t::State& state, VkBuffer handle) noexcept;
-void destroy (const GpuDevice_t::State& state, VkDeviceMemory handle) noexcept;
-void destroy (const GpuDevice_t::State& state, VkDescriptorSetLayout handle) noexcept;
-void destroy (const GpuDevice_t::State& state, VkPipelineLayout handle) noexcept;
-void destroy (const GpuDevice_t::State& state, VkPipeline handle) noexcept;
-void destroy (const GpuDevice_t::State& state, VkShaderModule handle) noexcept;
-void destroy (const GpuDevice_t::State& state, VkDescriptorPool handle) noexcept;
-
-/// The one owner of a Vulkan object: destroys it when it goes or is reset, so nothing is freed by
-/// hand and a step that throws frees what it made.
+/// Every Vulkan object the device makes is held by one (IrisSlideVulkanOwned.hpp), destroyed through the State.
 template <class Handle>
-    requires std::is_pointer_v<Handle>   // a Vulkan handle, dispatchable or not, on a 64-bit target
-class Owned {
-public:
-    Owned () noexcept = default;
-    Owned (const Owned&) = delete;
-    Owned& operator= (const Owned&) = delete;
-    Owned (Owned&& other) noexcept : _state(std::exchange(other._state, nullptr)), _handle(std::exchange(other._handle, Handle{})) {}
-    Owned& operator= (Owned&& other) noexcept
-    {
-        if (this == &other) return *this;
-        reset();
-        _state  = std::exchange(other._state, nullptr);
-        _handle = std::exchange(other._handle, Handle{});
-        return *this;
-    }
-    ~Owned () { reset(); }
-    [[nodiscard]] Handle get () const noexcept { return _handle; }
-    /// Where a vkCreate call writes the object `state` owns from now on.
-    [[nodiscard]] Handle* out (const GpuDevice_t::State& state) noexcept
-    {
-        reset();
-        _state = &state;
-        return &_handle;
-    }
-    void reset () noexcept
-    {
-        if (_state != nullptr && _handle != Handle{}) destroy(*_state, _handle);
-        _state  = nullptr;
-        _handle = Handle{};
-    }
-private:
-    const GpuDevice_t::State* _state = nullptr;
-    Handle                       _handle{};
-};
+using Owned = VulkanOwned<GpuDevice_t::State, Handle>;
 
 } // namespace
 
@@ -270,6 +258,7 @@ struct GpuDevice_t::State {
     /// messenger and the instance.
     ~State ();
 
+    InstanceTable                    instance_table{};   // declared first, since the instance's owner destroys it through it
     Owned<VkInstance>                instance;
     Owned<VkDebugUtilsMessengerEXT>  messenger;
     std::uint64_t                    validation_errors = 0;
@@ -300,6 +289,20 @@ struct GpuDevice_t::State {
     /// that returns a Result fails with it.
     std::string                      lost;  // reserved at creation, so assigning a reason allocates nothing
 
+    /// Destroys one of the device's objects, for the Owned that holds it.
+    void destroy (VkInstance handle) const noexcept;
+    void destroy (VkDebugUtilsMessengerEXT handle) const noexcept;
+    void destroy (VkDevice handle) const noexcept;
+    void destroy (VkCommandPool handle) const noexcept;
+    void destroy (VkSemaphore handle) const noexcept;
+    void destroy (VkBuffer handle) const noexcept;
+    void destroy (VkDeviceMemory handle) const noexcept;
+    void destroy (VkDescriptorSetLayout handle) const noexcept;
+    void destroy (VkPipelineLayout handle) const noexcept;
+    void destroy (VkPipeline handle) const noexcept;
+    void destroy (VkShaderModule handle) const noexcept;
+    void destroy (VkDescriptorPool handle) const noexcept;
+
     void check_alive () const { if (!lost.empty()) fail("the device was lost: " + lost); }
     [[nodiscard]] Ticket completed () const;
     void release_completed ();
@@ -309,22 +312,22 @@ struct GpuDevice_t::State {
     void barrier (VkCommandBuffer commands, VkPipelineStageFlags2 after, VkAccessFlags2 written) const;
 };
 
+void GpuDevice_t::State::destroy (VkInstance handle) const noexcept { instance_table.vkDestroyInstance(handle, nullptr); }
+void GpuDevice_t::State::destroy (VkDebugUtilsMessengerEXT handle) const noexcept { instance_table.vkDestroyDebugUtilsMessengerEXT(instance.get(), handle, nullptr); }
+void GpuDevice_t::State::destroy (VkDevice handle) const noexcept { table.vkDestroyDevice(handle, nullptr); }
+void GpuDevice_t::State::destroy (VkCommandPool handle) const noexcept { table.vkDestroyCommandPool(device.get(), handle, nullptr); }
+void GpuDevice_t::State::destroy (VkSemaphore handle) const noexcept { table.vkDestroySemaphore(device.get(), handle, nullptr); }
+void GpuDevice_t::State::destroy (VkBuffer handle) const noexcept { table.vkDestroyBuffer(device.get(), handle, nullptr); }
+void GpuDevice_t::State::destroy (VkDeviceMemory handle) const noexcept { table.vkFreeMemory(device.get(), handle, nullptr); }
+void GpuDevice_t::State::destroy (VkDescriptorSetLayout handle) const noexcept { table.vkDestroyDescriptorSetLayout(device.get(), handle, nullptr); }
+void GpuDevice_t::State::destroy (VkPipelineLayout handle) const noexcept { table.vkDestroyPipelineLayout(device.get(), handle, nullptr); }
+void GpuDevice_t::State::destroy (VkPipeline handle) const noexcept { table.vkDestroyPipeline(device.get(), handle, nullptr); }
+void GpuDevice_t::State::destroy (VkShaderModule handle) const noexcept { table.vkDestroyShaderModule(device.get(), handle, nullptr); }
+void GpuDevice_t::State::destroy (VkDescriptorPool handle) const noexcept { table.vkDestroyDescriptorPool(device.get(), handle, nullptr); }
+
 namespace {
 
 using State = GpuDevice_t::State;
-
-void destroy (const State&, VkInstance handle) noexcept { vkDestroyInstance(handle, nullptr); }
-void destroy (const State& state, VkDebugUtilsMessengerEXT handle) noexcept { vkDestroyDebugUtilsMessengerEXT(state.instance.get(), handle, nullptr); }
-void destroy (const State& state, VkDevice handle) noexcept { state.table.vkDestroyDevice(handle, nullptr); }
-void destroy (const State& state, VkCommandPool handle) noexcept { state.table.vkDestroyCommandPool(state.device.get(), handle, nullptr); }
-void destroy (const State& state, VkSemaphore handle) noexcept { state.table.vkDestroySemaphore(state.device.get(), handle, nullptr); }
-void destroy (const State& state, VkBuffer handle) noexcept { state.table.vkDestroyBuffer(state.device.get(), handle, nullptr); }
-void destroy (const State& state, VkDeviceMemory handle) noexcept { state.table.vkFreeMemory(state.device.get(), handle, nullptr); }
-void destroy (const State& state, VkDescriptorSetLayout handle) noexcept { state.table.vkDestroyDescriptorSetLayout(state.device.get(), handle, nullptr); }
-void destroy (const State& state, VkPipelineLayout handle) noexcept { state.table.vkDestroyPipelineLayout(state.device.get(), handle, nullptr); }
-void destroy (const State& state, VkPipeline handle) noexcept { state.table.vkDestroyPipeline(state.device.get(), handle, nullptr); }
-void destroy (const State& state, VkShaderModule handle) noexcept { state.table.vkDestroyShaderModule(state.device.get(), handle, nullptr); }
-void destroy (const State& state, VkDescriptorPool handle) noexcept { state.table.vkDestroyDescriptorPool(state.device.get(), handle, nullptr); }
 
 VKAPI_ATTR VkBool32 VKAPI_CALL on_validation_message (VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT,
                                                       const VkDebugUtilsMessengerCallbackDataEXT*, void* errors)
@@ -356,17 +359,17 @@ bool lists (const std::vector<VkExtensionProperties>& extensions, const char* na
 /// Makes the instance; returns why no device can be made (no loader, no driver), or nothing.
 [[nodiscard]] std::string make_instance (State& state, const GpuDeviceDesc& desc)
 {
-    if (load_loader() != VK_SUCCESS) return "no Vulkan loader on this system";
+    if (loader().library == nullptr) return "no Vulkan loader on this system";
     if (instance_version() < VULKAN_VERSION) return "the Vulkan loader offers an instance below Vulkan 1.3";
     std::vector<const char*> layers;
     std::vector<const char*> extensions;
     const bool portability = lists(listed<VkExtensionProperties>("vkEnumerateInstanceExtensionProperties",
-        [](std::uint32_t* count, VkExtensionProperties* items) { return vkEnumerateInstanceExtensionProperties(nullptr, count, items); }),
+        [](std::uint32_t* count, VkExtensionProperties* items) { return loader().vkEnumerateInstanceExtensionProperties(nullptr, count, items); }),
         PORTABILITY_ENUMERATION);
     if (portability) extensions.push_back(PORTABILITY_ENUMERATION);
     if (desc.validation) {
         const auto offered = listed<VkLayerProperties>("vkEnumerateInstanceLayerProperties",
-            [](std::uint32_t* count, VkLayerProperties* items) { return vkEnumerateInstanceLayerProperties(count, items); });
+            [](std::uint32_t* count, VkLayerProperties* items) { return loader().vkEnumerateInstanceLayerProperties(count, items); });
         const bool has = std::ranges::any_of(offered, [](const VkLayerProperties& layer) { return std::strcmp(layer.layerName, VALIDATION_LAYER) == 0; });
         if (!has) fail(std::string("validation was asked for and ") + VALIDATION_LAYER + " is not installed");
         layers.push_back(VALIDATION_LAYER);
@@ -381,12 +384,12 @@ bool lists (const std::vector<VkExtensionProperties>& extensions, const char* na
         .ppEnabledLayerNames     = layers.data(),
         .enabledExtensionCount   = static_cast<std::uint32_t>(extensions.size()),
         .ppEnabledExtensionNames = extensions.data()};
-    const VkResult created = vkCreateInstance(&info, nullptr, state.instance.out(state));
+    const VkResult created = loader().vkCreateInstance(&info, nullptr, state.instance.out(state));
     // The loader returns VK_ERROR_INCOMPATIBLE_DRIVER when it finds no driver it can use (Vulkan
     // specification, vkCreateInstance), portability drivers having been asked for above.
     if (created == VK_ERROR_INCOMPATIBLE_DRIVER) return "no Vulkan driver: vkCreateInstance returned VK_ERROR_INCOMPATIBLE_DRIVER";
     check("vkCreateInstance", created);
-    load_instance(state.instance.get());
+    load_instance_table(state.instance_table, state.instance.get());
     if (desc.validation) {
         const VkDebugUtilsMessengerCreateInfoEXT messenger{
             .sType           = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
@@ -394,21 +397,21 @@ bool lists (const std::vector<VkExtensionProperties>& extensions, const char* na
             .messageType     = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT,
             .pfnUserCallback = on_validation_message,
             .pUserData       = &state.validation_errors};
-        check("vkCreateDebugUtilsMessengerEXT", vkCreateDebugUtilsMessengerEXT(state.instance.get(), &messenger, nullptr, state.messenger.out(state)));
+        check("vkCreateDebugUtilsMessengerEXT", state.instance_table.vkCreateDebugUtilsMessengerEXT(state.instance.get(), &messenger, nullptr, state.messenger.out(state)));
     }
     return {};
 }
 
 /// Chooses the most preferred device with Vulkan 1.3 and a compute queue; returns why none fits, or nothing.
 /// The queue family of `device` that encodes AV1 (VK_KHR_video_encode_av1), if it has one.
-std::optional<std::uint32_t> av1_encode_family (VkPhysicalDevice device)
+std::optional<std::uint32_t> av1_encode_family (const InstanceTable& instance, VkPhysicalDevice device)
 {
     std::uint32_t count = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties2(device, &count, nullptr);
+    instance.vkGetPhysicalDeviceQueueFamilyProperties2(device, &count, nullptr);
     std::vector<VkQueueFamilyVideoPropertiesKHR> video(count, {.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR});
     std::vector<VkQueueFamilyProperties2> families(count, {.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2});
     for (std::uint32_t family = 0; family < count; ++family) families[family].pNext = &video[family];
-    vkGetPhysicalDeviceQueueFamilyProperties2(device, &count, families.data());
+    instance.vkGetPhysicalDeviceQueueFamilyProperties2(device, &count, families.data());
     for (std::uint32_t family = 0; family < count; ++family)
         // Transfers too: the open AV1 encoder copies each tile into its source picture on this queue.
         if ((families[family].queueFamilyProperties.queueFlags & VK_QUEUE_VIDEO_ENCODE_BIT_KHR) != 0 &&
@@ -421,21 +424,21 @@ std::optional<std::uint32_t> av1_encode_family (VkPhysicalDevice device)
 [[nodiscard]] std::string choose_physical_device (State& state, const GpuDeviceDesc& desc)
 {
     const auto devices = listed<VkPhysicalDevice>("vkEnumeratePhysicalDevices",
-        [&state](std::uint32_t* count, VkPhysicalDevice* items) { return vkEnumeratePhysicalDevices(state.instance.get(), count, items); });
+        [&state](std::uint32_t* count, VkPhysicalDevice* items) { return state.instance_table.vkEnumeratePhysicalDevices(state.instance.get(), count, items); });
     std::size_t best = PREFERENCE.size();
     for (const VkPhysicalDevice device : devices) {
         VkPhysicalDeviceProperties properties{};
-        vkGetPhysicalDeviceProperties(device, &properties);
+        state.instance_table.vkGetPhysicalDeviceProperties(device, &properties);
         const auto rank = static_cast<std::size_t>(std::ranges::find(PREFERENCE, properties.deviceType) - PREFERENCE.begin());
         if (properties.apiVersion < VULKAN_VERSION || rank >= best) continue;
         const auto families = listed<VkQueueFamilyProperties>("vkGetPhysicalDeviceQueueFamilyProperties",
-            [device](std::uint32_t* count, VkQueueFamilyProperties* items) {
-                vkGetPhysicalDeviceQueueFamilyProperties(device, count, items);
+            [&state, device](std::uint32_t* count, VkQueueFamilyProperties* items) {
+                state.instance_table.vkGetPhysicalDeviceQueueFamilyProperties(device, count, items);
                 return VK_SUCCESS;
             });
         const auto compute = std::ranges::find_if(families, [](const VkQueueFamilyProperties& family) { return (family.queueFlags & VK_QUEUE_COMPUTE_BIT) != 0; });
         if (compute == families.end()) continue;
-        const std::optional<std::uint32_t> encode = desc.encodes_av1 ? av1_encode_family(device) : std::nullopt;
+        const std::optional<std::uint32_t> encode = desc.encodes_av1 ? av1_encode_family(state.instance_table, device) : std::nullopt;
         if (desc.encodes_av1 && (!encode.has_value() || *encode == static_cast<std::uint32_t>(compute - families.begin()))) continue;
         state.encode_family = encode.value_or(State::NO_FAMILY);
         best           = rank;
@@ -448,7 +451,7 @@ std::optional<std::uint32_t> av1_encode_family (VkPhysicalDevice device)
         return "no Vulkan device: " + std::to_string(devices.size()) + " physical devices, none with Vulkan 1.3 and a compute queue" +
                (desc.encodes_av1 ? std::string(" and a queue family of its own that encodes AV1") : std::string());
     }
-    vkGetPhysicalDeviceMemoryProperties(state.physical, &state.memory_types);
+    state.instance_table.vkGetPhysicalDeviceMemoryProperties(state.physical, &state.memory_types);
     return {};
 }
 
@@ -464,7 +467,7 @@ void make_device (State& state, const GpuDeviceDesc& desc)
         VkDeviceQueueCreateInfo{.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = state.encode_family, .queueCount = 1, .pQueuePriorities = &QUEUE_PRIORITY}};
     std::vector<const char*> extensions;
     const auto offered = listed<VkExtensionProperties>("vkEnumerateDeviceExtensionProperties",
-        [&state](std::uint32_t* count, VkExtensionProperties* items) { return vkEnumerateDeviceExtensionProperties(state.physical, nullptr, count, items); });
+        [&state](std::uint32_t* count, VkExtensionProperties* items) { return state.instance_table.vkEnumerateDeviceExtensionProperties(state.physical, nullptr, count, items); });
     if (lists(offered, PORTABILITY_SUBSET)) extensions.push_back(PORTABILITY_SUBSET);
     if (desc.encodes_av1)
         for (const char* name : {VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME})
@@ -473,8 +476,8 @@ void make_device (State& state, const GpuDeviceDesc& desc)
                                   .queueCreateInfoCount = desc.encodes_av1 ? 2U : 1U, .pQueueCreateInfos = queues.data(),
                                   .enabledExtensionCount = static_cast<std::uint32_t>(extensions.size()), .ppEnabledExtensionNames = extensions.data()};
     VkDevice device = VK_NULL_HANDLE;
-    check("vkCreateDevice", vkCreateDevice(state.physical, &info, nullptr, &device));
-    load_device_table(state.table, device);  // the table first, since the owner destroys the device through it
+    check("vkCreateDevice", state.instance_table.vkCreateDevice(state.physical, &info, nullptr, &device));
+    load_device_table(state.table, state.instance_table, device);  // the table first, since the owner destroys the device through it
     *state.device.out(state) = device;
     state.table.vkGetDeviceQueue(device, state.family, 0, &state.queue);
     if (desc.encodes_av1) state.table.vkGetDeviceQueue(device, state.encode_family, 0, &state.encode_queue);
@@ -918,7 +921,7 @@ GpuDevice_t::LentVulkan GpuDevice_t::lent () const noexcept
 {
     if (_state->encode_family == State::NO_FAMILY) return {};
     return {.instance = _state->instance.get(), .physical_device = _state->physical, .device = _state->device.get(),
-            .get_instance_proc_addr = reinterpret_cast<void*>(vkGetInstanceProcAddr), .encode_family = _state->encode_family,
+            .get_instance_proc_addr = reinterpret_cast<void*>(loader().vkGetInstanceProcAddr), .encode_family = _state->encode_family,
             .encode_queue = _state->encode_queue};
 }
 

@@ -72,29 +72,41 @@ IrisSlide::EncoderProgress progress;   // poll encoder_progress until progress.s
 
 ## Options
 
-- `-s, --source`: the slide, a DICOM whole-slide instance (JPEG, JPEG 2000 or HTJ2K frames)
-- `-o, --outdir`: the folder `<source stem>.<encoding>.iris` is written to (default: the source's)
-- `-e, --encoding`: the tile encoding, `jpeg` or `av1` (default `av1`)
-- `--effort`: how hard the encoder works on each tile, `0` (fastest, the default) to `6` (the slowest, and usually the
-  smallest at the same quality); `av1` on the CPU only, through libaom's speed setting
-- `-q, --quality`: tile quality, 1-100 (default 80)
-- `--subsampling`: chroma subsampling, `444`, `422` or `420` (default `422` for `jpeg`; `av1` tiles are `420` alone)
-- `--layer-step`: the scale between written layers, a power of two from 2 (default 2)
-- `--tier`: where one-plane AV1 tiles are made: `first`, the fastest the build carries that starts (the default), or
+| Python | Command line | Default | What it sets |
+|---|---|---|---|
+| `source` | `-s, --source` | — | the DICOM whole-slide instance (JPEG, JPEG 2000 or HTJ2K frames) |
+| `outdir` | `-o, --outdir` | the source's folder | where `<source stem>.<encoding>.iris` is written |
+| `encoding` | `-e, --encoding` | `av1` | the tile encoding, `av1` or `jpeg` |
+| `quality` | `-q, --quality` | 80 | tile quality, 1 to 100 |
+| `subsampling` | `--subsampling` | `422` (JPEG), `420` (AV1) | chroma subsampling, `444`, `422` or `420`; AV1 tiles are `420` alone |
+| `effort` | `--effort` | 0 | AV1 on the CPU: 0, the fastest, to 6, the slowest and usually the smallest |
+| `layer_step` | `--layer-step` | 2 | the scale between written layers, a power of two from 2 |
+| `tier` | `--tier` | `first` | where one-plane AV1 tiles are made: `first` (the fastest the build carries that starts), `parent`, `vulkan` or `cpu` ([below](#builds-and-their-speed)) |
+| `write_order` | `--write-order` | `row` | `row`: the same bytes every run; `completion`: each tile as it is made |
+| `memory_budget` | `--memory-budget` | half of physical memory | the most held at once (bytes in Python, GiB on the command line); less under memory pressure |
+| `concurrency` | `-c, --concurrency` | every core | worker threads |
+| `model` | `--model` | `reference` | the slide's model, `reference` or `none` |
+| `precision` | `--precision` | `fp16` | the reference model's arithmetic, `fp16` or `uint8` (the same slide on every machine) |
+| `codebook_entries` | `--codebook` | 16 | the codebook's entries; 0 for the model alone |
+| `codebook_lambda` | `--lambda` | 10 | the codebook's rate weight |
+| `samples` | `--samples` | 576 | the tissue tiles the model trains on |
+| `validate` | `--validate on` | off | runs the trained model through ONNX Runtime before it is embedded |
+| `ssim` | `--ssim on` | off | scores SSIM beside PSNR in the log |
+| `i2s_attributes`, `i2s_version` | `--i2s KEY=VALUE`, `--i2s-version M.N` | none | the slide's I2S attributes; Python's version is `major << 8 \| minor` |
+| `show_progress` | — | `True` | prints progress (`encode_slide_file` only) |
+
+The model and codebook options (`model` to `ssim`) are described in full in [slide_model.md, Options](slide_model.md#options), and the I2S attributes [below](#clinical-records-and-attributes).
+
+Two of them need more than a line:
+
+- **`--tier`**: where one-plane AV1 tiles are made: `first`, the fastest the build carries that starts (the default), or
   `parent`, `vulkan` or `cpu` ([below](#builds-and-their-speed)); one the build does not carry, or one that does not
   apply to the encode (a device's tier for JPEG tiles, a Z-stack or a source not stored as frames), is refused by name.
   `EncoderDesc::tier` in C++, `tier=` in Python
-- `--write-order`: the tiles' order in the file: `row` (the default), each layer's rows in order, so the same source and
+- **`--write-order`**: the tiles' order in the file: `row` (the default), each layer's rows in order, so the same source and
   options give the same bytes every run and a row of tiles is one range of the file; or `completion`, each tile as it is
   made, for an encode the disk's writes limit, whose bytes then vary from run to run though its tiles are the same.
   `EncoderDesc::write_order` in C++, `write_order=` in Python
-- `--memory-budget`: GiB held at once at most (default: half of physical memory); under the system's memory pressure
-  the encoder holds less
-- `-c, --concurrency`: worker threads (default: every core)
-- `--model`, `--precision`, `--codebook`, `--lambda`, `--samples`, `--validate`, `--ssim`: the slide's model and
-  codebook, and how their quality is scored ([slide_model.md, Options](slide_model.md#options))
-- `--i2s KEY=VALUE` and `--i2s-version M.N`: the slide's I2S attributes
-  ([below](#clinical-records-and-attributes))
 
 ## Builds and their speed
 
@@ -113,24 +125,11 @@ says why. `--tier` asks for one.
 
 ![Seconds per GB of HTJ2K source on each build, over 15 slides](figures/encode_speed.svg)
 
-¹ Every build: AV1 through libaom, decoding through dav1d, the model, the layers and the HTJ2K frames through Highway's
-SIMD kernels.<br>
-² Iris Slide's open build on its own Vulkan device: AV1 tiles through Vulkan video (`VK_KHR_video_encode_av1`) and the
-HTJ2K frames on the GPU, the rest on the CPU.<br>
-³ Iris Slide's encoder built by Iris-Core, Aptix's private rendering engine.
-
-Each bar is a build's whole run over 15 H&E slides, its total time divided by their 32.1 GB of lossless HTJ2K source;
-its error bar runs from the build's fastest slide to its slowest. Measured 2026-12-14 on one machine: Windows 11, an
-AMD Ryzen 7 5800X (8 cores, 16 threads) and an NVIDIA GeForce RTX 5070, idle, the [example slides](../README.md#example-slides)'
-sources each encoded once on each build, one encode at a time, with the encoder's defaults (AV1 at quality 80 with the
-slide's model and codebook). [figures/encode_speed.py](figures/encode_speed.py) draws the figure from each slide's time
-and size in [figures/encode_speed.json](figures/encode_speed.json).
-
-| Build | Seconds per GB | Fastest to slowest slide | CPU-seconds per GB | The 15 slides |
-|---|---|---|---|---|
-| CPU only | 34.2 | 30.2 to 41.3 | 472 | 18.3 minutes |
-| GPU accelerated Open Source Encoding | 24.1 | 20.9 to 30.8 | 290 | 12.9 minutes |
-| Iris-Core Engine Enhanced (proprietary) | 5.4 | 4.3 to 7.9 | 14 | 2.9 minutes |
+Each bar is a build's total time over 15 H&E slides of the RMS-Mutation-Prediction collection (32.1 GB of lossless HTJ2K
+source), each encoded once on each build with the encoder's defaults, one encode at a time; its error bar runs from the
+fastest slide to the slowest. Measured 2026-12-14 on Windows 11 with an AMD Ryzen 7 5800X (8 cores, 16 threads) and an
+NVIDIA GeForce RTX 5070. [figures/encode_speed.py](figures/encode_speed.py) draws it from each slide's time and size in
+[figures/encode_speed.json](figures/encode_speed.json).
 
 The GPU's AV1 slides are 2.5 to 8.4 % smaller than libaom's on these slides (5.3 % in all), and decode 0.16 to 0.33 dB lower before
 the slide's model; the CPU path's tiles are byte for byte the same in every build. A Mac has no AV1 hardware encoder,

@@ -285,7 +285,7 @@ TEST_CASE("A Z-stacked slide is written with every focal plane of every tile, in
     for (std::size_t k = 0; k < STACK_PLANES; ++k) {
         INFO("frame and plane " << k);
         const auto plane = std::span<const std::uint8_t>(planes).subspan(k * SIDE * SIDE * RGBA, SIDE * SIDE * RGBA);
-        const auto source_luma = IrisSlide::tile_to_i420(plane);
+        const auto source_luma = IrisSlide::tile_to_i420(plane, IrisSlide::TileLayout::RGBA);
         CHECK(luma_psnr(decoded[k].luma, std::span(source_luma).first(SIDE * SIDE)) > LUMA_PSNR_FLOOR_DB);
     }
 }
@@ -379,7 +379,7 @@ TEST_CASE("One focal plane is a bare AV1 stream dav1d decodes: BT.601 full range
     CHECK(sequence.still_picture == 1);
     CHECK(sequence.reduced_still_picture_header == 0);
     CHECK(decoded.front().frame_type == DAV1D_FRAME_TYPE_KEY);
-    const auto source = IrisSlide::tile_to_i420(tile);
+    const auto source = IrisSlide::tile_to_i420(tile, IrisSlide::TileLayout::RGBA);
     CHECK(luma_psnr(decoded.front().luma, std::span(source).first(SIDE * SIDE)) > LUMA_PSNR_FLOOR_DB);
 }
 
@@ -406,7 +406,7 @@ TEST_CASE("An emulated Z-stack is one AV1 stream: the first plane the key frame,
         if (plane > 0) CHECK(decoded[plane].frame_type == DAV1D_FRAME_TYPE_INTER);
         CHECK(decoded[plane].sequence.mtrx == DAV1D_MC_BT601);
         CHECK(decoded[plane].sequence.color_range == FULL_RANGE);
-        const auto source = IrisSlide::tile_to_i420(planes[plane]);
+        const auto source = IrisSlide::tile_to_i420(planes[plane], IrisSlide::TileLayout::RGBA);
         CHECK(luma_psnr(decoded[plane].luma, std::span(source).first(SIDE * SIDE)) > LUMA_PSNR_FLOOR_DB);
     }
 }
@@ -440,7 +440,7 @@ TEST_CASE("Every effort encodes a plane at the quantizer its quality names, and 
     REQUIRE(fastest.size() == 1);
     REQUIRE(slowest.size() == 1);
     CHECK(slowest.front().q_index == fastest.front().q_index);
-    const auto source = IrisSlide::tile_to_i420(tile);
+    const auto source = IrisSlide::tile_to_i420(tile, IrisSlide::TileLayout::RGBA);
     CHECK(luma_psnr(slowest.front().luma, std::span(source).first(SIDE * SIDE)) > LUMA_PSNR_FLOOR_DB);
     CHECK_THROWS_WITH(IrisSlide::encode_av1_tile(one, QUALITY, static_cast<IrisSlide::Effort>(IrisSlide::EFFORT_MAX + 1)),
                       ContainsSubstring("effort 7"));

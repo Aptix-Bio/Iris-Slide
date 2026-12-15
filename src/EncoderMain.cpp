@@ -48,6 +48,13 @@ constexpr auto POLL_INTERVAL = std::chrono::milliseconds(5);   // between checks
 constexpr int COLUMNS_UNKNOWN = 80;      // a terminal's width when it does not say
 constexpr int PIPE_BAR_WIDTH = 20;       // the bar's width in a pipe or a file
 constexpr int BAR_WIDTH_MIN = 10;
+constexpr int BAR_SHARE = 2;             // a terminal's bar takes at most 1 / BAR_SHARE of its width
+constexpr int BAR_BRACKETS = 2;          // the bar's '[' and ']'
+// The terminal's last column is left empty: a character written there moves the cursor onto the next line on some
+// consoles, and the next redraw in place would then start a line too low.
+constexpr int LAST_COLUMN = 1;
+constexpr double PERCENT = 100.0;
+constexpr std::chrono::seconds::rep SECONDS_PER_MINUTE = 60;
 // The bar's filled cell: a full block where the terminal reads UTF-8; '#' on Windows, whose console code page may not.
 #if defined(_WIN32)
 constexpr std::string_view BAR_FILLED = "#";
@@ -83,8 +90,7 @@ std::string help ()
         "      --memory-budget GIB  memory held at once at most, less under memory pressure (default: half of physical memory)\n"
         "  -c, --concurrency N      worker threads (default: every core, {} here)\n"
         "      --model NAME         the slide's model, trained on its own tiles and written in its cipher: reference or none (default reference)\n"
-        "      --precision NAME     the reference model's arithmetic: uint8 quantized, or fp16 (default uint8 for one\n"
-        "                           focal plane, fp16 for a Z-stack)\n"
+        "      --precision NAME     the reference model's arithmetic: fp16, or uint8 quantized (default fp16)\n"
         "      --codebook N         the codebook's entries, added after the model; 0 for none (default {})\n"
         "      --lambda X           the codebook's rate weight: a cell's entry costs its squared error plus X times its bits (default {})\n"
         "      --samples N          the tiles the model trains on, none held out (default {})\n"
@@ -187,7 +193,7 @@ Output output_of_stdout ()
 std::string clock_of (std::chrono::steady_clock::duration span)
 {
     const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(span).count();
-    return std::format("{:02}:{:02}", seconds / 60, seconds % 60);
+    return std::format("{:02}:{:02}", seconds / SECONDS_PER_MINUTE, seconds % SECONDS_PER_MINUTE);
 }
 /// The progress line, as Iris-Codec's command drew it: a bar, the fraction done, the time elapsed and the time left
 /// at the rate so far (--:-- before any tile is written), and the tile bytes held. On a terminal the bar takes half
@@ -198,10 +204,10 @@ std::string progress_line (const IrisSlide::EncoderProgress& progress, std::chro
     const std::string remaining = done > 0.0
         ? clock_of(std::chrono::duration_cast<std::chrono::steady_clock::duration>(elapsed * ((1.0 - done) / done)))
         : std::string("--:--");
-    const std::string text = std::format(" {:5.1f}%  {} elapsed, {} remaining  {} MiB held", done * 100.0, clock_of(elapsed),
+    const std::string text = std::format(" {:5.1f}%  {} elapsed, {} remaining  {} MiB held", done * PERCENT, clock_of(elapsed),
                                          remaining, progress.resident_bytes / BYTES_PER_MIB);
     const int width = output.is_terminal
-        ? std::max(BAR_WIDTH_MIN, std::min(output.columns / 2, output.columns - int(text.size()) - 3))
+        ? std::max(BAR_WIDTH_MIN, std::min(output.columns / BAR_SHARE, output.columns - int(text.size()) - BAR_BRACKETS - LAST_COLUMN))
         : PIPE_BAR_WIDTH;
     const int filled = int(done * width);
     std::string line = "[";
@@ -217,7 +223,7 @@ void print_progress (const std::string& line, const Output& output)
         std::cout << line << "\n" << std::flush;
         return;
     }
-    std::cout << "\r" << line << std::string(std::size_t(std::max(0, output.columns - 1 - int(line.size()))), ' ') << std::flush;
+    std::cout << "\r" << line << std::string(std::size_t(std::max(0, output.columns - LAST_COLUMN - int(line.size()))), ' ') << std::flush;
 }
 
 /// What the command line asks for: the encode, and the slide's cipher (RTM Encode_22).

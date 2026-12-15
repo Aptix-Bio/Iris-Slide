@@ -143,9 +143,8 @@ constexpr std::uint32_t MODEL_SAMPLES_DEFAULT  = 576;
 struct EncoderCipher {
     EncoderModel     model            = EncoderModel::MODEL_REFERENCE;
     /// The reference model's precision; a caller's model (MODEL_CALLER) brings its own, so one set with any other
-    /// model is refused naming it. Unset, it is MODEL_UINT8 for a slide of one focal plane, the same slide on every
-    /// machine, and MODEL_FP16 for a Z-stack, whose model is quantized on its in-focus plane and corrects the
-    /// other planes better in fp16 (decided 2026-12-11).
+    /// model is refused naming it. Unset, it is MODEL_FP16 (decided 2026-12-14); MODEL_UINT8, the quantized model, gives
+    /// the same slide on every machine (D41).
     std::optional<ModelPrecision> precision {};
     /// Codebook entries, entry 0 the zero correction; 0 writes the model alone.
     std::uint32_t    codebook_entries = CODEBOOK_ENTRIES_DEFAULT;

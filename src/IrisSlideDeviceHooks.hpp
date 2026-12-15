@@ -93,11 +93,13 @@ struct FramesWritten {
     std::vector<std::uint8_t> written;
     std::vector<TileSlot>     slots;
 };
+/// The tiles along each side of the window below a tile reduced 2x: the 2 under it and the bicubic halo's one each side.
+constexpr std::uint32_t REDUCE_WINDOW_SIDE = 4;
 /// A tile above the base reduced on the device (D15's reduction, the same bytes as reduce_2x): the slots of its window
-/// below, rows and columns from (first_column, first_row), 4 x 4 row-major, NO_TILE_SLOT outside the layer below; the
-/// layer below's size and this layer's, and the tile's column and row.
+/// below, rows and columns from (first_column, first_row), REDUCE_WINDOW_SIDE x REDUCE_WINDOW_SIDE row-major,
+/// NO_TILE_SLOT outside the layer below; the layer below's size and this layer's, and the tile's column and row.
 struct TileReduce {
-    std::array<TileSlot, 16> window {};
+    std::array<TileSlot, std::size_t{REDUCE_WINDOW_SIDE} * REDUCE_WINDOW_SIDE> window {};
     std::uint32_t            first_column = 0, first_row = 0;
     std::uint32_t            below_width = 0, below_height = 0;
     std::uint32_t            width = 0, height = 0;

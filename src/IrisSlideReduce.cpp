@@ -71,7 +71,6 @@ HWY_EXPORT(reduce_target_name);
 namespace {
 constexpr std::size_t REGION_VALUES = std::size_t{REDUCE_REGION} * RGBA_BYTES;   // values in a region row
 constexpr std::size_t TILE_VALUES   = std::size_t{RECUT_TILE} * RGBA_BYTES;      // values in a tile row
-constexpr std::uint8_t WHITE = 0xFF;
 
 void check_sizes (std::span<const std::uint8_t> region, std::span<std::uint8_t> tile)
 {

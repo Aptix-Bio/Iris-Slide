@@ -26,14 +26,15 @@
 #include "IFE_Bytes.hpp"       // Iris::File::float_to_half and half_to_float, the scalar tails' binary16
 
 #include "IrisSIMDTensor.hpp"
-#include "IrisSlideCell.hpp"   // Model::drawn_value, the scalar formula the kernels equal
+#include "IrisSlideCell.hpp"   // Model::drawn_value, the scalar formula the kernels equal, and the model's constants
 
 #ifndef IRIS_SIMD_TENSOR_ONCE
 #define IRIS_SIMD_TENSOR_ONCE
 namespace Iris::SIMD::detail {
-constexpr std::size_t CELL_SIDE = 4;   ///< a cell's edge, the space-to-depth's factor
-constexpr std::size_t CHANNELS  = 3;   ///< RGB
-constexpr float       EIGHT_BIT = 255.0F;
+// The model's own constants, so the kernels' layout follows the model's definition of it.
+using IrisSlide::Model::CELL_SIDE;   // a cell's edge, the space-to-depth's factor
+using IrisSlide::Model::CHANNELS;    // RGB
+constexpr float EIGHT_BIT = static_cast<float>(IrisSlide::Fidelity::PEAK);   // an 8-bit value's range, in float32
 /// The tensor's plane for channel @p ch at phase (@p row_phase, @p column_phase) of a cell: (r * 4 + c) * 3 + ch.
 constexpr std::size_t plane_of (std::size_t row_phase, std::size_t column_phase, std::size_t ch) noexcept
 {
@@ -189,7 +190,7 @@ std::uint64_t drawn_values (const std::uint8_t* decoded, const float* correction
     const hn::Rebind<std::int32_t, decltype(dd)> d32;
     const hn::Rebind<std::uint8_t, decltype(dd)> d8;
     const std::size_t lanes = hn::Lanes(dd);
-    const auto peak = hn::Set(dd, 255.0), zero = hn::Zero(dd), one = hn::Set(dd, 1.0), half = hn::Set(dd, 0.5);
+    const auto peak = hn::Set(dd, IrisSlide::Fidelity::PEAK), zero = hn::Zero(dd), one = hn::Set(dd, 1.0), half = hn::Set(dd, 0.5);
     auto squared = hn::Zero(dd);
     std::size_t at = 0;
     for (; at + lanes <= count; at += lanes) {

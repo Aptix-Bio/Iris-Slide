@@ -7,8 +7,8 @@
 //
 //  Each option that is a word (the tile encoding, the reference model's precision, the chroma
 //  subsampling) has one table of word and enumerator, with a function from the word to the value,
-//  which throws naming text it does not know, and one from the value back to the word. The defaults
-//  that depend on another option (default_precision, default_subsampling) and the quality range sit
+//  which throws naming text it does not know, and one from the value back to the word. The precision's
+//  default, the default that depends on another option (default_subsampling) and the quality range sit
 //  beside them, and `narrowed` refuses a number too large for the field it fills.
 //
 #ifndef IrisSlideEncoderOptions_hpp
@@ -104,15 +104,12 @@ inline ModelPrecision precision_of (std::string_view text)
 static_assert(std::ranges::all_of(PRECISION_NAMES, [](const PrecisionName& row) {
     return static_cast<std::size_t>(row.precision) == static_cast<std::size_t>(&row - PRECISION_NAMES.data());
 }));
-/// The precision an encode of @p planes focal planes takes when the caller names none (OrtInference_45.14,
-/// decided 2026-12-11): the quantized model for one plane, whose integer inference gives the same slide on every
-/// machine; fp16 for a Z-stack, whose model is quantized on its in-focus plane and corrects the other planes
-/// better in fp16 (measured that day on the 5-plane golden: plane 0 read 0.08 dB below decoded with uint8).
+/// The precision an encode takes when the caller names none: fp16 for every slide (decided 2026-12-14 by the
+/// maintainer, where OrtInference_45.14 had a slide of one focal plane quantized, only so that its encode gave the same
+/// bytes on every machine). Measured that day on RMS2485 at AV1 quality 80 with the tissue-weighted model: fp16 scored
+/// 39.60 dB against the lossless source where uint8 scored 39.25 dB, in 0.7 % fewer bytes.
 // RTM Encode_20
-constexpr ModelPrecision default_precision (std::uint32_t planes) noexcept
-{
-    return planes > 1 ? ModelPrecision::MODEL_FP16 : ModelPrecision::MODEL_UINT8;
-}
+constexpr ModelPrecision PRECISION_DEFAULT = ModelPrecision::MODEL_FP16;
 /// The word callers type for @p precision.
 constexpr std::string_view precision_name (ModelPrecision precision) noexcept
 {

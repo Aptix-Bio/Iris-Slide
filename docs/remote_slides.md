@@ -160,7 +160,7 @@ for again.
 
 Not yet in this form. Today the npm module opens a hosted slide with `openIrisSlide(url)` (after
 `validateFileStructure(url)`) and `getSlideTile(layer, tile)` fetches each tile with its own range request; see the
-[README](../README.md#reading-slides). The remote API above, with the browser's `fetch()` as the network function, is
+[JavaScript examples](reading.md#javascript). The remote API above, with the browser's `fetch()` as the network function, is
 planned for it.
 
 ## How a remote read works
@@ -204,7 +204,7 @@ sequenceDiagram
 ```
 
 > [!CAUTION]
-> Do not run the callback code on the network thread. That can slow down the network fetches as the networking thread attempts to invoke your `on_received` callback instead of draining the network buffer. Dedicate a thread / web-worker to this task.
+> Run your `on_tiles_received` callback, the one `drain_on_received_callbacks` calls, on a thread of your own, such as a worker or a web worker, and keep it off the network thread: the network thread calls `FetchCompletion::on_received` and `complete` as bytes arrive, and caller code run there would slow its draining of the network buffer.
 
 ## Pre-Built ASIO Drop-in
 

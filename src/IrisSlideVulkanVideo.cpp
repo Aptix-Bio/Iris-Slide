@@ -12,6 +12,7 @@
 //  that thread owns every Vulkan object and waits only on its own fences, or, with nothing to do, on `_pending`.
 //
 #include "IrisSlideVulkanVideo.hpp"
+#include "IrisSlideVulkanOwned.hpp"
 
 #include <algorithm>
 #include <array>
@@ -58,25 +59,34 @@ void vk_check (VkResult result, const char* what)
     if (result != VK_SUCCESS) throw std::runtime_error(std::string("Vulkan video: ") + what + " failed with VkResult " + std::to_string(int(result)));
 }
 
+// D22's samples: 8 bits, as the profile's VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR states.
+constexpr std::uint8_t BIT_DEPTH = 8;
+// The sequence header's order hint width: AV1's usual 7 bits (libaom's default). Every tile is a key frame, so the
+// hint orders no frames; it is present because enable_order_hint is set.
+constexpr std::uint8_t ORDER_HINT_BITS = 7;
+// A shown key frame refreshes every one of AV1's eight reference frames: its uncompressed header takes
+// refresh_frame_flags as allFrames (AV1 specification 5.9.2).
+constexpr std::uint8_t ALL_REFERENCE_FRAMES = 0xFF;
+
+// AV1's OBU header byte (AV1 specification 5.3.2): obu_type in bits 6 to 3, obu_has_size_field in bit 1.
+enum class ObuType : std::uint8_t { SEQUENCE_HEADER = 1, TEMPORAL_DELIMITER = 2 };
+constexpr unsigned OBU_TYPE_SHIFT = 3;
+constexpr std::uint8_t OBU_TYPE_MASK = 0xF;
+constexpr std::uint8_t OBU_HAS_SIZE_FIELD = 0x02;
+constexpr std::uint8_t OBU_SIZE_EMPTY = 0x00;   // a temporal delimiter's obu_size: it carries no payload
+/// The temporal delimiter that opens each tile's stream: its header, with a size field, and its size of 0.
+constexpr std::array<std::uint8_t, 2> TEMPORAL_DELIMITER = {
+    std::uint8_t(std::uint8_t(ObuType::TEMPORAL_DELIMITER) << OBU_TYPE_SHIFT | OBU_HAS_SIZE_FIELD), OBU_SIZE_EMPTY};
+/// The obu_type of the OBU whose header byte is @p header.
+constexpr ObuType obu_type_of (std::uint8_t header) noexcept
+{
+    return ObuType(header >> OBU_TYPE_SHIFT & OBU_TYPE_MASK);
+}
+
 struct Pending {
     std::vector<std::uint8_t> nv12;
     std::uint32_t             qindex = 0;
     Av1TileDone               done;
-};
-
-/// One submission's objects: the tile's NV12 staging, its source picture, the reconstruction slot, its bitstream and query.
-struct Slot {
-    VkBuffer        staging = VK_NULL_HANDLE, bitstream = VK_NULL_HANDLE;
-    VkDeviceMemory  staging_memory = VK_NULL_HANDLE, bitstream_memory = VK_NULL_HANDLE;
-    std::uint8_t*   staging_map = nullptr;
-    std::uint8_t*   bitstream_map = nullptr;
-    VkImage         source = VK_NULL_HANDLE, dpb = VK_NULL_HANDLE;
-    VkDeviceMemory  source_memory = VK_NULL_HANDLE, dpb_memory = VK_NULL_HANDLE;
-    VkImageView     source_view = VK_NULL_HANDLE, dpb_view = VK_NULL_HANDLE;
-    VkQueryPool     query = VK_NULL_HANDLE;
-    VkCommandBuffer command = VK_NULL_HANDLE;
-    VkFence         fence = VK_NULL_HANDLE;
-    std::optional<Pending> tile;   ///< in flight while set
 };
 } // namespace
 
@@ -90,7 +100,6 @@ struct Av1Encoder::Impl {
     VkDevice device = VK_NULL_HANDLE;
     std::uint32_t family = 0;
     VkQueue queue = VK_NULL_HANDLE;
-    VkCommandPool pool = VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties memory {};
     VkVideoEncodeAV1ProfileInfoKHR av1_profile {VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_PROFILE_INFO_KHR};
     VkVideoProfileInfoKHR profile {VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR};
@@ -98,12 +107,46 @@ struct Av1Encoder::Impl {
     VkVideoCapabilitiesKHR caps {VK_STRUCTURE_TYPE_VIDEO_CAPABILITIES_KHR};
     VkVideoEncodeCapabilitiesKHR encode_caps {VK_STRUCTURE_TYPE_VIDEO_ENCODE_CAPABILITIES_KHR};
     VkVideoEncodeAV1CapabilitiesKHR av1_caps {VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_CAPABILITIES_KHR};
-    VkVideoSessionKHR session = VK_NULL_HANDLE;
-    VkVideoSessionParametersKHR parameters = VK_NULL_HANDLE;
-    std::vector<VkDeviceMemory> session_memory;
+    // The encoder's own objects are each held by an Owned (IrisSlideVulkanOwned.hpp), destroyed through the Impl,
+    // whose table and device are declared before every owner, so they outlive them.
+    template <class Handle>
+    using Owned = VulkanOwned<Impl, Handle>;
+    void destroy (VkBuffer handle) const noexcept { vk.vkDestroyBuffer(device, handle, nullptr); }
+    void destroy (VkDeviceMemory handle) const noexcept { vk.vkFreeMemory(device, handle, nullptr); }
+    void destroy (VkImage handle) const noexcept { vk.vkDestroyImage(device, handle, nullptr); }
+    void destroy (VkImageView handle) const noexcept { vk.vkDestroyImageView(device, handle, nullptr); }
+    void destroy (VkQueryPool handle) const noexcept { vk.vkDestroyQueryPool(device, handle, nullptr); }
+    void destroy (VkFence handle) const noexcept { vk.vkDestroyFence(device, handle, nullptr); }
+    void destroy (VkCommandPool handle) const noexcept { vk.vkDestroyCommandPool(device, handle, nullptr); }
+    void destroy (VkVideoSessionKHR handle) const noexcept { vk.vkDestroyVideoSessionKHR(device, handle, nullptr); }
+    void destroy (VkVideoSessionParametersKHR handle) const noexcept { vk.vkDestroyVideoSessionParametersKHR(device, handle, nullptr); }
+
+    /// One submission's objects: the tile's NV12 staging, its source picture, the reconstruction slot, its bitstream and query.
+    /// Each object goes before the memory it is bound to and each view before its image: the owners go in reverse order of
+    /// declaration. The command buffer is freed with the command pool.
+    struct Slot {
+        Owned<VkDeviceMemory> staging_memory, bitstream_memory, source_memory, dpb_memory;
+        Owned<VkBuffer>       staging, bitstream;
+        Owned<VkImage>        source, dpb;
+        Owned<VkImageView>    source_view, dpb_view;
+        Owned<VkQueryPool>    query;
+        Owned<VkFence>        fence;
+        std::uint8_t*         staging_map = nullptr;     // mapped for the memory's life
+        std::uint8_t*         bitstream_map = nullptr;
+        VkCommandBuffer       command = VK_NULL_HANDLE;
+        std::optional<Pending> tile;   ///< in flight while set
+    };
+
     std::vector<std::uint8_t> sequence_header;
     VkDeviceSize tile_room = 0;
     bool is_reset = false;
+    // The encoder's own objects, each freed by its owner after ~Impl has waited for the device, in reverse order of
+    // declaration: the slots, the session's parameters, the session, its memory and the command pool. The device and
+    // the instance are the GpuDevice's, held by `gpu` until they have gone.
+    Owned<VkCommandPool> pool;
+    std::vector<Owned<VkDeviceMemory>> session_memory;
+    Owned<VkVideoSessionKHR> session;
+    Owned<VkVideoSessionParametersKHR> parameters;
     std::array<Slot, IN_FLIGHT> slots;
     Iris::FIFO::Queue<Pending> pending_tiles;
     std::atomic<std::uint64_t> pending {0};
@@ -123,31 +166,18 @@ struct Av1Encoder::Impl {
         pending.fetch_add(1);
         pending.notify_one();
         if (thread.joinable()) thread.join();
-        if (!device) return;
-        vk.vkDeviceWaitIdle(device);
-        for (Slot& slot : slots) {
-            for (VkImageView view : {slot.source_view, slot.dpb_view}) if (view) vk.vkDestroyImageView(device, view, nullptr);
-            for (VkImage image : {slot.source, slot.dpb}) if (image) vk.vkDestroyImage(device, image, nullptr);
-            for (VkBuffer buffer : {slot.staging, slot.bitstream}) if (buffer) vk.vkDestroyBuffer(device, buffer, nullptr);
-            for (VkDeviceMemory m : {slot.staging_memory, slot.bitstream_memory, slot.source_memory, slot.dpb_memory}) if (m) vk.vkFreeMemory(device, m, nullptr);
-            if (slot.query) vk.vkDestroyQueryPool(device, slot.query, nullptr);
-            if (slot.fence) vk.vkDestroyFence(device, slot.fence, nullptr);
-        }
-        if (parameters) vk.vkDestroyVideoSessionParametersKHR(device, parameters, nullptr);
-        if (session) vk.vkDestroyVideoSessionKHR(device, session, nullptr);
-        for (VkDeviceMemory m : session_memory) vk.vkFreeMemory(device, m, nullptr);
-        if (pool) vk.vkDestroyCommandPool(device, pool, nullptr);   // the device and instance are the GpuDevice's
+        if (device) vk.vkDeviceWaitIdle(device);   // then the owners free the encoder's objects
     }
 
-    VkDeviceMemory allocate (VkMemoryRequirements needs, VkMemoryPropertyFlags wanted)
+    Owned<VkDeviceMemory> allocate (VkMemoryRequirements needs, VkMemoryPropertyFlags wanted)
     {
         for (std::uint32_t i = 0; i < memory.memoryTypeCount; ++i)
             if ((needs.memoryTypeBits & (1u << i)) && (memory.memoryTypes[i].propertyFlags & wanted) == wanted) {
                 VkMemoryAllocateInfo info {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
                 info.allocationSize = needs.size;
                 info.memoryTypeIndex = i;
-                VkDeviceMemory made = VK_NULL_HANDLE;
-                vk_check(vk.vkAllocateMemory(device, &info, nullptr, &made), "vkAllocateMemory");
+                Owned<VkDeviceMemory> made;
+                vk_check(vk.vkAllocateMemory(device, &info, nullptr, made.out(*this)), "vkAllocateMemory");
                 return made;
             }
         throw std::runtime_error("Vulkan video: no memory type with properties " + std::to_string(wanted));
@@ -206,7 +236,7 @@ struct Av1Encoder::Impl {
         VkCommandPoolCreateInfo pool_info {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         pool_info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         pool_info.queueFamilyIndex = family;
-        vk_check(vk.vkCreateCommandPool(device, &pool_info, nullptr, &pool), "vkCreateCommandPool");
+        vk_check(vk.vkCreateCommandPool(device, &pool_info, nullptr, pool.out(*this)), "vkCreateCommandPool");
 
         // The session: one reference slot (VUID-VkVideoSessionCreateInfoKHR-maxDpbSlots-04850: with one, one active).
         static const VkExtensionProperties header {VK_STD_VULKAN_VIDEO_CODEC_AV1_ENCODE_EXTENSION_NAME, VK_STD_VULKAN_VIDEO_CODEC_AV1_ENCODE_SPEC_VERSION};
@@ -219,26 +249,26 @@ struct Av1Encoder::Impl {
         session_info.maxDpbSlots = 1;
         session_info.maxActiveReferencePictures = 1;
         session_info.pStdHeaderVersion = &header;
-        vk_check(vk.vkCreateVideoSessionKHR(device, &session_info, nullptr, &session), "vkCreateVideoSessionKHR");
+        vk_check(vk.vkCreateVideoSessionKHR(device, &session_info, nullptr, session.out(*this)), "vkCreateVideoSessionKHR");
         std::uint32_t needs_count = 0;
-        vk.vkGetVideoSessionMemoryRequirementsKHR(device, session, &needs_count, nullptr);
+        vk.vkGetVideoSessionMemoryRequirementsKHR(device, session.get(), &needs_count, nullptr);
         std::vector<VkVideoSessionMemoryRequirementsKHR> needs(needs_count, {VK_STRUCTURE_TYPE_VIDEO_SESSION_MEMORY_REQUIREMENTS_KHR});
-        vk.vkGetVideoSessionMemoryRequirementsKHR(device, session, &needs_count, needs.data());
+        vk.vkGetVideoSessionMemoryRequirementsKHR(device, session.get(), &needs_count, needs.data());
         std::vector<VkBindVideoSessionMemoryInfoKHR> binds;
         for (const auto& need : needs) {
             session_memory.push_back(allocate(need.memoryRequirements, 0));
             VkBindVideoSessionMemoryInfoKHR bind {VK_STRUCTURE_TYPE_BIND_VIDEO_SESSION_MEMORY_INFO_KHR};
             bind.memoryBindIndex = need.memoryBindIndex;
-            bind.memory = session_memory.back();
+            bind.memory = session_memory.back().get();
             bind.memorySize = need.memoryRequirements.size;
             binds.push_back(bind);
         }
-        vk_check(vk.vkBindVideoSessionMemoryKHR(device, session, std::uint32_t(binds.size()), binds.data()), "vkBindVideoSessionMemoryKHR");
+        vk_check(vk.vkBindVideoSessionMemoryKHR(device, session.get(), std::uint32_t(binds.size()), binds.data()), "vkBindVideoSessionMemoryKHR");
         // D22's sequence header: Main, 8-bit 4:2:0, BT.601 matrix at full range.
         StdVideoAV1ColorConfig color {};
         color.flags.color_range = 1;
         color.flags.color_description_present_flag = 1;
-        color.BitDepth = 8;
+        color.BitDepth = BIT_DEPTH;
         color.subsampling_x = color.subsampling_y = 1;
         color.color_primaries = STD_VIDEO_AV1_COLOR_PRIMARIES_UNSPECIFIED;
         color.transfer_characteristics = STD_VIDEO_AV1_TRANSFER_CHARACTERISTICS_UNSPECIFIED;
@@ -253,16 +283,16 @@ struct Av1Encoder::Impl {
         while ((1u << bits) < length) ++bits;
         sequence.frame_width_bits_minus_1 = sequence.frame_height_bits_minus_1 = std::uint8_t(bits - 1);
         sequence.max_frame_width_minus_1 = sequence.max_frame_height_minus_1 = std::uint16_t(length - 1);
-        sequence.order_hint_bits_minus_1 = 6;
+        sequence.order_hint_bits_minus_1 = ORDER_HINT_BITS - 1;
         sequence.pColorConfig = &color;
         VkVideoEncodeAV1SessionParametersCreateInfoKHR av1_parameters {VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_SESSION_PARAMETERS_CREATE_INFO_KHR};
         av1_parameters.pStdSequenceHeader = &sequence;
         VkVideoSessionParametersCreateInfoKHR parameters_info {VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_CREATE_INFO_KHR};
         parameters_info.pNext = &av1_parameters;
-        parameters_info.videoSession = session;
-        vk_check(vk.vkCreateVideoSessionParametersKHR(device, &parameters_info, nullptr, &parameters), "vkCreateVideoSessionParametersKHR");
+        parameters_info.videoSession = session.get();
+        vk_check(vk.vkCreateVideoSessionParametersKHR(device, &parameters_info, nullptr, parameters.out(*this)), "vkCreateVideoSessionParametersKHR");
         VkVideoEncodeSessionParametersGetInfoKHR get {VK_STRUCTURE_TYPE_VIDEO_ENCODE_SESSION_PARAMETERS_GET_INFO_KHR};
-        get.videoSessionParameters = parameters;
+        get.videoSessionParameters = parameters.get();
         std::size_t size = 0;
         vk_check(vk.vkGetEncodedVideoSessionParametersKHR(device, &get, nullptr, &size, nullptr), "vkGetEncodedVideoSessionParametersKHR");
         sequence_header.resize(size);
@@ -277,24 +307,24 @@ struct Av1Encoder::Impl {
         VkBufferCreateInfo buffer {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         buffer.size = nv12_bytes;
         buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        vk_check(vk.vkCreateBuffer(device, &buffer, nullptr, &slot.staging), "vkCreateBuffer (staging)");
+        vk_check(vk.vkCreateBuffer(device, &buffer, nullptr, slot.staging.out(*this)), "vkCreateBuffer (staging)");
         VkMemoryRequirements needs {};
-        vk.vkGetBufferMemoryRequirements(device, slot.staging, &needs);
+        vk.vkGetBufferMemoryRequirements(device, slot.staging.get(), &needs);
         slot.staging_memory = allocate(needs, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        vk_check(vk.vkBindBufferMemory(device, slot.staging, slot.staging_memory, 0), "vkBindBufferMemory (staging)");
-        vk_check(vk.vkMapMemory(device, slot.staging_memory, 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&slot.staging_map)), "vkMapMemory (staging)");
+        vk_check(vk.vkBindBufferMemory(device, slot.staging.get(), slot.staging_memory.get(), 0), "vkBindBufferMemory (staging)");
+        vk_check(vk.vkMapMemory(device, slot.staging_memory.get(), 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&slot.staging_map)), "vkMapMemory (staging)");
         buffer.pNext = &profile_list;
         buffer.size = tile_room;
         buffer.usage = VK_BUFFER_USAGE_VIDEO_ENCODE_DST_BIT_KHR;
-        vk_check(vk.vkCreateBuffer(device, &buffer, nullptr, &slot.bitstream), "vkCreateBuffer (bitstream)");
-        vk.vkGetBufferMemoryRequirements(device, slot.bitstream, &needs);
+        vk_check(vk.vkCreateBuffer(device, &buffer, nullptr, slot.bitstream.out(*this)), "vkCreateBuffer (bitstream)");
+        vk.vkGetBufferMemoryRequirements(device, slot.bitstream.get(), &needs);
         try {
             slot.bitstream_memory = allocate(needs, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
         } catch (const std::exception&) {
             slot.bitstream_memory = allocate(needs, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         }
-        vk_check(vk.vkBindBufferMemory(device, slot.bitstream, slot.bitstream_memory, 0), "vkBindBufferMemory (bitstream)");
-        vk_check(vk.vkMapMemory(device, slot.bitstream_memory, 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&slot.bitstream_map)), "vkMapMemory (bitstream)");
+        vk_check(vk.vkBindBufferMemory(device, slot.bitstream.get(), slot.bitstream_memory.get(), 0), "vkBindBufferMemory (bitstream)");
+        vk_check(vk.vkMapMemory(device, slot.bitstream_memory.get(), 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&slot.bitstream_map)), "vkMapMemory (bitstream)");
         VkImageCreateInfo image {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         image.pNext = &profile_list;
         image.imageType = VK_IMAGE_TYPE_2D;
@@ -305,23 +335,23 @@ struct Av1Encoder::Impl {
         image.tiling = VK_IMAGE_TILING_OPTIMAL;
         image.usage = VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         image.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        vk_check(vk.vkCreateImage(device, &image, nullptr, &slot.source), "vkCreateImage (source)");
-        vk.vkGetImageMemoryRequirements(device, slot.source, &needs);
+        vk_check(vk.vkCreateImage(device, &image, nullptr, slot.source.out(*this)), "vkCreateImage (source)");
+        vk.vkGetImageMemoryRequirements(device, slot.source.get(), &needs);
         slot.source_memory = allocate(needs, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        vk_check(vk.vkBindImageMemory(device, slot.source, slot.source_memory, 0), "vkBindImageMemory (source)");
+        vk_check(vk.vkBindImageMemory(device, slot.source.get(), slot.source_memory.get(), 0), "vkBindImageMemory (source)");
         image.usage = VK_IMAGE_USAGE_VIDEO_ENCODE_DPB_BIT_KHR;
-        vk_check(vk.vkCreateImage(device, &image, nullptr, &slot.dpb), "vkCreateImage (dpb)");
-        vk.vkGetImageMemoryRequirements(device, slot.dpb, &needs);
+        vk_check(vk.vkCreateImage(device, &image, nullptr, slot.dpb.out(*this)), "vkCreateImage (dpb)");
+        vk.vkGetImageMemoryRequirements(device, slot.dpb.get(), &needs);
         slot.dpb_memory = allocate(needs, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        vk_check(vk.vkBindImageMemory(device, slot.dpb, slot.dpb_memory, 0), "vkBindImageMemory (dpb)");
+        vk_check(vk.vkBindImageMemory(device, slot.dpb.get(), slot.dpb_memory.get(), 0), "vkBindImageMemory (dpb)");
         VkImageViewCreateInfo view {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         view.viewType = VK_IMAGE_VIEW_TYPE_2D;
         view.format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
         view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        view.image = slot.source;
-        vk_check(vk.vkCreateImageView(device, &view, nullptr, &slot.source_view), "vkCreateImageView (source)");
-        view.image = slot.dpb;
-        vk_check(vk.vkCreateImageView(device, &view, nullptr, &slot.dpb_view), "vkCreateImageView (dpb)");
+        view.image = slot.source.get();
+        vk_check(vk.vkCreateImageView(device, &view, nullptr, slot.source_view.out(*this)), "vkCreateImageView (source)");
+        view.image = slot.dpb.get();
+        vk_check(vk.vkCreateImageView(device, &view, nullptr, slot.dpb_view.out(*this)), "vkCreateImageView (dpb)");
         VkQueryPoolVideoEncodeFeedbackCreateInfoKHR feedback {VK_STRUCTURE_TYPE_QUERY_POOL_VIDEO_ENCODE_FEEDBACK_CREATE_INFO_KHR};
         feedback.pNext = &profile;
         feedback.encodeFeedbackFlags = VK_VIDEO_ENCODE_FEEDBACK_BITSTREAM_BUFFER_OFFSET_BIT_KHR | VK_VIDEO_ENCODE_FEEDBACK_BITSTREAM_BYTES_WRITTEN_BIT_KHR;
@@ -329,14 +359,14 @@ struct Av1Encoder::Impl {
         query.pNext = &feedback;
         query.queryType = VK_QUERY_TYPE_VIDEO_ENCODE_FEEDBACK_KHR;
         query.queryCount = 1;
-        vk_check(vk.vkCreateQueryPool(device, &query, nullptr, &slot.query), "vkCreateQueryPool");
+        vk_check(vk.vkCreateQueryPool(device, &query, nullptr, slot.query.out(*this)), "vkCreateQueryPool");
         VkCommandBufferAllocateInfo command {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        command.commandPool = pool;
+        command.commandPool = pool.get();
         command.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         command.commandBufferCount = 1;
         vk_check(vk.vkAllocateCommandBuffers(device, &command, &slot.command), "vkAllocateCommandBuffers");
         VkFenceCreateInfo fence {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        vk_check(vk.vkCreateFence(device, &fence, nullptr, &slot.fence), "vkCreateFence");
+        vk_check(vk.vkCreateFence(device, &fence, nullptr, slot.fence.out(*this)), "vkCreateFence");
     }
 
     void barrier (VkCommandBuffer command, VkImage image, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 src_stage,
@@ -367,7 +397,8 @@ struct Av1Encoder::Impl {
             if (slot.tile) { finish(slot); --in_flight; }
             const std::uint64_t seen = pending.load();
             std::atomic_thread_fence(std::memory_order_seq_cst);   // IrisQueue.hpp: a consumer about to sleep
-            if (std::optional<Pending> tile = consumer.pop()) {
+            std::optional<Pending> tile = consumer.pop();
+            if (tile) {
                 slot.tile = std::move(*tile);
                 submit(slot);
                 if (slot.tile) ++in_flight;   // a failed submit delivered its tile's error and cleared the slot
@@ -401,7 +432,7 @@ struct Av1Encoder::Impl {
             VkCommandBufferBeginInfo begin {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
             begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
             vk_check(vk.vkBeginCommandBuffer(command, &begin), "vkBeginCommandBuffer");
-            barrier(command, slot.source, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
+            barrier(command, slot.source.get(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
                     VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
             VkBufferImageCopy copies[2] {};
             copies[0].imageSubresource = {VK_IMAGE_ASPECT_PLANE_0_BIT, 0, 0, 1};
@@ -409,15 +440,15 @@ struct Av1Encoder::Impl {
             copies[1].bufferOffset = luma;
             copies[1].imageSubresource = {VK_IMAGE_ASPECT_PLANE_1_BIT, 0, 0, 1};
             copies[1].imageExtent = {length / 2, length / 2, 1};
-            vk.vkCmdCopyBufferToImage(command, slot.staging, slot.source, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 2, copies);
-            barrier(command, slot.source, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_VIDEO_ENCODE_SRC_KHR, VK_PIPELINE_STAGE_2_COPY_BIT,
+            vk.vkCmdCopyBufferToImage(command, slot.staging.get(), slot.source.get(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 2, copies);
+            barrier(command, slot.source.get(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_VIDEO_ENCODE_SRC_KHR, VK_PIPELINE_STAGE_2_COPY_BIT,
                     VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR, VK_ACCESS_2_VIDEO_ENCODE_READ_BIT_KHR);
-            barrier(command, slot.dpb, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_VIDEO_ENCODE_DPB_KHR, VK_PIPELINE_STAGE_2_NONE, 0,
+            barrier(command, slot.dpb.get(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_VIDEO_ENCODE_DPB_KHR, VK_PIPELINE_STAGE_2_NONE, 0,
                     VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR, VK_ACCESS_2_VIDEO_ENCODE_READ_BIT_KHR | VK_ACCESS_2_VIDEO_ENCODE_WRITE_BIT_KHR);
-            vk.vkCmdResetQueryPool(command, slot.query, 0, 1);
+            vk.vkCmdResetQueryPool(command, slot.query.get(), 0, 1);
             VkVideoPictureResourceInfoKHR dpb {VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR};
             dpb.codedExtent = {length, length};
-            dpb.imageViewBinding = slot.dpb_view;
+            dpb.imageViewBinding = slot.dpb_view.get();
             VkVideoReferenceSlotInfoKHR bound {VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR};
             bound.slotIndex = -1;
             bound.pPictureResource = &dpb;
@@ -425,8 +456,8 @@ struct Av1Encoder::Impl {
             rate.rateControlMode = VK_VIDEO_ENCODE_RATE_CONTROL_MODE_DISABLED_BIT_KHR;
             VkVideoBeginCodingInfoKHR coding {VK_STRUCTURE_TYPE_VIDEO_BEGIN_CODING_INFO_KHR};
             coding.pNext = is_reset ? &rate : nullptr;
-            coding.videoSession = session;
-            coding.videoSessionParameters = parameters;
+            coding.videoSession = session.get();
+            coding.videoSessionParameters = parameters.get();
             coding.referenceSlotCount = 1;
             coding.pReferenceSlots = &bound;
             vk.vkCmdBeginVideoCodingKHR(command, &coding);
@@ -445,7 +476,7 @@ struct Av1Encoder::Impl {
             std_picture.flags.show_frame = 1;
             std_picture.frame_type = STD_VIDEO_AV1_FRAME_TYPE_KEY;
             std_picture.primary_ref_frame = STD_VIDEO_AV1_PRIMARY_REF_NONE;
-            std_picture.refresh_frame_flags = 0xFF;
+            std_picture.refresh_frame_flags = ALL_REFERENCE_FRAMES;
             std_picture.render_width_minus_1 = std_picture.render_height_minus_1 = std::uint16_t(length - 1);
             std_picture.TxMode = STD_VIDEO_AV1_TX_MODE_SELECT;
             std_picture.pQuantization = &quantization;
@@ -465,15 +496,15 @@ struct Av1Encoder::Impl {
             setup.pPictureResource = &dpb;
             VkVideoEncodeInfoKHR encode {VK_STRUCTURE_TYPE_VIDEO_ENCODE_INFO_KHR};
             encode.pNext = &av1_picture;
-            encode.dstBuffer = slot.bitstream;
+            encode.dstBuffer = slot.bitstream.get();
             encode.dstBufferRange = tile_room;
             encode.srcPictureResource.sType = VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR;
             encode.srcPictureResource.codedExtent = {length, length};
-            encode.srcPictureResource.imageViewBinding = slot.source_view;
+            encode.srcPictureResource.imageViewBinding = slot.source_view.get();
             encode.pSetupReferenceSlot = &setup;
-            vk.vkCmdBeginQuery(command, slot.query, 0, 0);
+            vk.vkCmdBeginQuery(command, slot.query.get(), 0, 0);
             vk.vkCmdEncodeVideoKHR(command, &encode);
-            vk.vkCmdEndQuery(command, slot.query, 0);
+            vk.vkCmdEndQuery(command, slot.query.get(), 0);
             VkVideoEndCodingInfoKHR end {VK_STRUCTURE_TYPE_VIDEO_END_CODING_INFO_KHR};
             vk.vkCmdEndVideoCodingKHR(command, &end);
             vk_check(vk.vkEndCommandBuffer(command), "vkEndCommandBuffer");
@@ -482,7 +513,7 @@ struct Av1Encoder::Impl {
             VkSubmitInfo2 submit_info {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
             submit_info.commandBufferInfoCount = 1;
             submit_info.pCommandBufferInfos = &buffer_info;
-            vk_check(vk.vkQueueSubmit2(queue, 1, &submit_info, slot.fence), "vkQueueSubmit2");
+            vk_check(vk.vkQueueSubmit2(queue, 1, &submit_info, slot.fence.get()), "vkQueueSubmit2");
         } catch (const std::exception& error) {
             Pending tile = std::move(*slot.tile);
             slot.tile.reset();
@@ -497,20 +528,23 @@ struct Av1Encoder::Impl {
         try {
             // Bounded, so a hung GPU fails the tile by name in place of hanging the encode (VK_TIMEOUT throws).
             constexpr std::uint64_t FENCE_TIMEOUT_NS = 60'000'000'000ull;
-            vk_check(vk.vkWaitForFences(device, 1, &slot.fence, VK_TRUE, FENCE_TIMEOUT_NS), "vkWaitForFences (60 s)");
-            vk_check(vk.vkResetFences(device, 1, &slot.fence), "vkResetFences");
+            const VkFence fence = slot.fence.get();
+            vk_check(vk.vkWaitForFences(device, 1, &fence, VK_TRUE, FENCE_TIMEOUT_NS), "vkWaitForFences (60 s)");
+            vk_check(vk.vkResetFences(device, 1, &fence), "vkResetFences");
             std::int32_t result[3] {};
-            vk_check(vk.vkGetQueryPoolResults(device, slot.query, 0, 1, sizeof(result), result, sizeof(result), VK_QUERY_RESULT_WITH_STATUS_BIT_KHR),
+            vk_check(vk.vkGetQueryPoolResults(device, slot.query.get(), 0, 1, sizeof(result), result, sizeof(result), VK_QUERY_RESULT_WITH_STATUS_BIT_KHR),
                      "vkGetQueryPoolResults");
             const auto offset = std::uint32_t(result[0]), bytes = std::uint32_t(result[1]);
             if (result[2] != VK_QUERY_RESULT_STATUS_COMPLETE_KHR || bytes == 0)
                 throw std::runtime_error("the tile's encode ended with query status " + std::to_string(result[2]));
             const std::uint8_t* frame = slot.bitstream_map + offset;
             std::vector<std::uint8_t> stream;
-            stream.reserve(2 + sequence_header.size() + bytes);
-            const bool has_delimiter = bytes >= 2 && frame[0] == 0x12 && frame[1] == 0x00;        // OBU_TEMPORAL_DELIMITER
-            if (!has_delimiter) stream.insert(stream.end(), {std::uint8_t(0x12), std::uint8_t(0x00)});
-            if ((frame[has_delimiter ? 2 : 0] >> 3 & 0xF) != 1) stream.insert(stream.end(), sequence_header.begin(), sequence_header.end());   // OBU_SEQUENCE_HEADER
+            stream.reserve(TEMPORAL_DELIMITER.size() + sequence_header.size() + bytes);
+            // The stream opens with a temporal delimiter and the sequence header, each added where the driver wrote none.
+            const bool has_delimiter = bytes >= TEMPORAL_DELIMITER.size() && std::equal(TEMPORAL_DELIMITER.begin(), TEMPORAL_DELIMITER.end(), frame);
+            if (!has_delimiter) stream.insert(stream.end(), TEMPORAL_DELIMITER.begin(), TEMPORAL_DELIMITER.end());
+            const std::uint8_t first_header = frame[has_delimiter ? TEMPORAL_DELIMITER.size() : 0];
+            if (obu_type_of(first_header) != ObuType::SEQUENCE_HEADER) stream.insert(stream.end(), sequence_header.begin(), sequence_header.end());
             stream.insert(stream.end(), frame, frame + bytes);
             tile.done(std::move(stream), {});
         } catch (const std::exception& error) {

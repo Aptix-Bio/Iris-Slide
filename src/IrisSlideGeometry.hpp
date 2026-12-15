@@ -35,6 +35,8 @@ constexpr std::size_t bytes_per_pixel (Iris::Format format) noexcept
 }
 /// A tile's alpha: every pixel opaque. Named ALPHA_OPAQUE since <wingdi.h> defines OPAQUE as a macro.
 constexpr std::uint8_t ALPHA_OPAQUE = 0xFF;
+/// White in every 8-bit channel (and opaque, as alpha): what a tile holds where no source pixel is (D15).
+constexpr std::uint8_t WHITE = 0xFF;
 
 // RTM Dicom_05
 /// The pixel size an instance declares for each of its frames (DICOM Columns and Rows).

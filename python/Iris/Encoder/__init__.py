@@ -43,8 +43,8 @@ def encode_slide_file(source: str, outdir: str = "", quality: int | None = None,
     encoder calls a model's inference on all its workers at once, which a Python callable would
     serialize on the interpreter lock. precision is the reference model's arithmetic, 'uint8',
     quantized as the Iris File Extension's contract allows, whose integer inference gives the same slide
-    on every machine, or 'fp16', the reference model's alone, refused with any other; left as None it is uint8 for a slide
-    of one focal plane and fp16 for a Z-stack. A cipher with the reference
+    on every machine, or 'fp16', the reference model's alone, refused with any other; left as None it is fp16. A cipher
+    with the reference
     model needs a build with ONNX Runtime, which runs its inference. ssim scores the finest layer's SSIM through
     ONNX Runtime and writes it in the encode's log beside the PSNR, which is always scored; off by default, and
     refused in a build without ONNX Runtime.

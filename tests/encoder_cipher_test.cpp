@@ -489,9 +489,10 @@ TEST_CASE("The reference model trains on the slide's tissue and is written with 
     REQUIRE(got.model.serialized);
     const auto* model = static_cast<const std::uint8_t*>(got.model.serialized->data());
     CHECK(got.codebook.entries == IrisSlide::CODEBOOK_ENTRIES_DEFAULT);
-    // uint8 by default for a slide of one focal plane (OrtInference_45.14): ONNX Runtime loads a QLinearConv graph.
+    // fp16 by default for every slide (decided 2026-12-14 by the maintainer, where a slide of one focal plane was
+    // uint8): ONNX Runtime loads the unquantized graph.
     const encoder_test::LoadedModel loaded = encoder_test::loaded_model(std::span(model, got.model.serialized->size()));
-    CHECK(std::ranges::count(loaded.ops, "QLinearConv") == 2);
+    CHECK(loaded.ops == std::vector<std::string> {"Conv", "Relu", "Conv"});
 }
 
 TEST_CASE("A slide encoded with its cipher is written once: FILE_REVISION 0, the cipher laid down before the slide is sealed",
@@ -556,27 +557,89 @@ LogLines scores_of(const LogLines& lines)
         if (line.first.ends_with("_db") || line.first.starts_with("codebook")) scores.push_back(line);
     return scores;
 }
+
+/// A device as the test plays one: each batch its inference is handed runs on a thread of its own after a
+/// pause, after the call has returned, through the model's own inference; the tiles of each call
+/// are recorded. Every call after the first `free_calls` (the samples' runs, which come first) completes
+/// only once `held` is cleared, so the test can see what the encoder does while finest tiles are still
+/// being inferred. The threads are joined when the device goes.
+struct PlayedDevice {
+    std::mutex                 mutex;
+    std::vector<std::uint32_t> calls;
+    std::vector<std::thread>   threads;
+    std::size_t                free_calls = 0;
+    std::atomic<bool>          held {false};
+    ~PlayedDevice()
+    {
+        held.store(false);
+        for (std::thread& thread : threads) thread.join();
+    }
+};
+
+/// The steps of the reference model's training the batched trainer takes, against its recipe's 3,000: enough for weights
+/// whose corrections differ from tile to tile, so a tile scored with another tile's corrections changes the slide. The
+/// model's quality is not what its tests check, and the whole recipe took two encodes past the tests' 180 s cap on CI's
+/// arm runner (2026-12-14).
+constexpr std::uint32_t BATCHED_TRAINER_STEPS = 20;
+
+/// The reference model trained for BATCHED_TRAINER_STEPS steps of one tile, fp16, its inference handed @p batch_tiles
+/// tiles a call: completed inline when @p device is null, else on @p device's threads.
+IrisSlide::ModelTrainer batched_trainer(std::uint32_t batch_tiles, std::shared_ptr<PlayedDevice> device)
+{
+    return [batch_tiles, device](const IrisSlide::ModelTrainingInfo& info, IrisSlide::ModelTrained trained) {
+        namespace N = IrisSlide::Model;
+        std::vector<N::TrainingTile> tiles;
+        for (const IrisSlide::ModelSample& sample : info.train) tiles.push_back({.decoded = sample.decoded, .source = sample.source});
+        const N::TrainResult result = N::train({.train = tiles, .tile_length = info.tile_length,
+                                                .recipe = {.steps = BATCHED_TRAINER_STEPS, .tiles = 1}, .threads = info.concurrency});
+        IrisSlide::TrainedModel model = IrisSlide::model_of(result.weights, info.tile_length);
+        model.batch_tiles = batch_tiles;
+        if (device)
+            model.correct = [device, inference = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
+                                                                            IrisSlide::InferenceDone done) {
+                const std::lock_guard lock(device->mutex);
+                const bool is_held = device->calls.size() >= device->free_calls;
+                device->calls.push_back(batch.tiles);
+                // The thread names the device and owns no share of it: the test owns it, and its
+                // destructor joins the threads, which a thread holding the last share would join itself.
+                PlayedDevice* const played = device.get();
+                device->threads.emplace_back([played, is_held, inference, batch, done = std::move(done)] {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    while (is_held && played->held.load()) std::this_thread::sleep_for(encoder_test::POLL);
+                    inference(batch, done);
+                });
+            };
+        trained(Iris::Result::success(), std::move(model));
+    };
+}
 } // namespace
 
 TEST_CASE("Every encode writes a log beside the slide with its finest layer's final PSNR, and no SSIM, the same for any worker count",
           "[Encode_25]")
 {
+    // Two worker counts, 2 and 4, where it was 1 and 4 (decided 2026-12-14 by the maintainer): an encode is
+    // unlikely ever to run on one worker, so the log is held the same across counts encodes are run with, and one
+    // worker's whole training had taken the encode past the tests' 180 s cap on CI's slower runners.
+    // The CPU trainer at BATCHED_TRAINER_STEPS, threaded at the encode's worker count, in place of the reference
+    // model's whole recipe, which took the two encodes 81 s on a Ryzen 7 5800X (2026-12-14): the log, and that it is
+    // the same at any worker count, are what this test checks. The reference model's precision and gain are the
+    // precision tests' (encoded_model), and its trainer's name the Z-stack's.
     std::vector<LogLines> scores;
-    for (const std::uint32_t workers : {1U, 4U}) {
+    for (const std::uint32_t workers : {2U, 4U}) {
         ScratchFolder folder;
         IrisSlide::Encoder encoder;
         const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path,
                                            .encoding = IrisSlide::TILE_ENCODING_AV1, .quality = 80,
                                            .subsampling = IrisSlide::SUBSAMPLE_420, .concurrency = workers};
-        REQUIRE(IrisSlide::create_encoder(desc, {.samples = 8}, std::make_unique<TissueSource>(SLIDE), encoder).succeeded());
+        const IrisSlide::EncoderCipher cipher {.model = EncoderModel::MODEL_CALLER, .samples = 8, .trainer = batched_trainer(1, nullptr)};
+        REQUIRE(IrisSlide::create_encoder(desc, cipher, std::make_unique<TissueSource>(SLIDE), encoder).succeeded());
         REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
         const IrisSlide::EncoderProgress progress = wait_for(encoder);
         INFO(progress.error);
         REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
         const LogLines lines = read_log(folder.path / "tissue.av1.log");
         CHECK(value_of(lines, "slide") == "tissue.av1.iris");
-        CHECK(value_of(lines, "trainer") == "cpu");
-        CHECK(value_of(lines, "model_precision") == "uint8");   // the default for one focal plane
+        CHECK(value_of(lines, "trainer") == "caller");
         CHECK(value_of(lines, "finest_tiles") == "24");
         const double decoded = std::stod(value_of(lines, "decoded_psnr_db"));
         const double model = std::stod(value_of(lines, "network_psnr_db"));
@@ -621,47 +684,59 @@ TEST_CASE("An encode asked for SSIM scores it through ONNX Runtime and writes it
 }
 #endif
 
+namespace {
+/// D41, amended 2026-12-06: the reference model is fp16 or quantized uint8, inside the contract's binary16 tensors, its
+/// codebook fitted against the encoder's integer inference. An encode of the reference model at @p precision: the
+/// graph's operators as ONNX Runtime loads it (OrtReads_45.25), and @p log its log's `model_precision`. Each precision
+/// a test case of its own, since each trains the reference model to its whole recipe (2026-12-14: the two in one case
+/// took past the tests' 180 s cap on CI's arm runner).
+std::vector<std::string> encoded_model(IrisSlide::ModelPrecision precision, std::string& log)
+{
+    ScratchFolder folder;
+    const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, {.precision = precision, .samples = 8});
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    INFO(progress.error);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    const IrisSlide::Slide slide = open_written(folder.path);
+    IrisSlide::SlideInfo info;
+    REQUIRE(IrisSlide::get_slide_info(slide, info).succeeded());
+    IrisSlide::CipherGetInfo got;
+    REQUIRE(IrisSlide::get_cipher({.slide = slide, .layer = static_cast<std::uint32_t>(info.extent.layers.size() - 1)}, got).succeeded());
+    CHECK(got.model.contract == Iris::File::constants::ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS);
+    CHECK(got.codebook.entries == IrisSlide::CODEBOOK_ENTRIES_DEFAULT);
+    REQUIRE(got.model.serialized);
+    const auto* bytes = static_cast<const std::uint8_t*>(got.model.serialized->data());
+    for (const auto& entry : std::filesystem::directory_iterator(folder.path)) {
+        if (entry.path().extension() != ".log") continue;
+        const LogLines lines = read_log(entry.path());
+        log = value_of(lines, "model_precision");
+        const double decoded = std::stod(value_of(lines, "decoded_psnr_db")), model = std::stod(value_of(lines, "network_psnr_db"));
+        INFO("against the lossless source: decoded " << decoded << " dB, the model " << model << " dB");
+        CHECK(model > decoded + MIN_MODEL_GAIN_DB);   // the model, quantized or not, corrects the tiles toward their source
+    }
+    return encoder_test::loaded_model(std::span(bytes, got.model.serialized->size())).ops;
+}
+} // namespace
+
 // RTM Encode_20, Encode_22
 TEST_CASE("An encode asked for the uint8 reference model writes its quantized graph and names the precision in its log",
           "[Encode_20][Encode_22]")
 {
-    // D41, amended 2026-12-06: the reference model is fp16 or quantized uint8, inside the contract's
-    // binary16 tensors, its codebook fitted against the encoder's integer inference.
-    const auto encoded_model = [](IrisSlide::ModelPrecision precision, std::string& log) {
-        ScratchFolder folder;
-        const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, {.precision = precision, .samples = 8});
-        const IrisSlide::EncoderProgress progress = wait_for(encoder);
-        INFO(progress.error);
-        REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
-        const IrisSlide::Slide slide = open_written(folder.path);
-        IrisSlide::SlideInfo info;
-        REQUIRE(IrisSlide::get_slide_info(slide, info).succeeded());
-        IrisSlide::CipherGetInfo got;
-        REQUIRE(IrisSlide::get_cipher({.slide = slide, .layer = static_cast<std::uint32_t>(info.extent.layers.size() - 1)}, got).succeeded());
-        CHECK(got.model.contract == Iris::File::constants::ModelContracts::MODEL_CONTRACT_RGB_CORRECTIONS);
-        CHECK(got.codebook.entries == IrisSlide::CODEBOOK_ENTRIES_DEFAULT);
-        REQUIRE(got.model.serialized);
-        const auto* bytes = static_cast<const std::uint8_t*>(got.model.serialized->data());
-        for (const auto& entry : std::filesystem::directory_iterator(folder.path)) {
-            if (entry.path().extension() != ".log") continue;
-            const LogLines lines = read_log(entry.path());
-            log = value_of(lines, "model_precision");
-            const double decoded = std::stod(value_of(lines, "decoded_psnr_db")), model = std::stod(value_of(lines, "network_psnr_db"));
-            INFO("against the lossless source: decoded " << decoded << " dB, the quantized model " << model << " dB");
-            CHECK(model > decoded + MIN_MODEL_GAIN_DB);   // the quantized model corrects the tiles toward their source too
-        }
-        // The graph's operators as ONNX Runtime loads it (OrtReads_45.25).
-        return encoder_test::loaded_model(std::span(bytes, got.model.serialized->size())).ops;
-    };
     std::string log;
     const std::vector<std::string> quantized = encoded_model(IrisSlide::ModelPrecision::MODEL_UINT8, log);
     CHECK(log == "uint8");
     CHECK(quantized == std::vector<std::string> {"QuantizeLinear", "QLinearConv", "QLinearConv", "DequantizeLinear"});
+    // The default, fp16 for every slide, is checked where those encodes and their logs already are.
+}
+
+// RTM Encode_20, Encode_22
+TEST_CASE("An encode asked for the fp16 reference model writes its unquantized graph and names the precision in its log",
+          "[Encode_20][Encode_22]")
+{
+    std::string log;
     const std::vector<std::string> unquantized = encoded_model(IrisSlide::ModelPrecision::MODEL_FP16, log);
     CHECK(log == "fp16");
     CHECK(unquantized == std::vector<std::string> {"Conv", "Relu", "Conv"});   // fp16 asked for: Convs
-    // The default, uint8 for one focal plane and fp16 for a Z-stack, is checked where those encodes and their
-    // logs already are.
 }
 
 TEST_CASE("A Z-stack's log scores its in-focus plane, the one Iris-Slide shows", "[Encode_25]")
@@ -855,55 +930,8 @@ TEST_CASE("A late completion whose model's inference holds the encoder's last ha
     CHECK(held.expired());
 }
 
-/// A device as the test plays one: each batch its inference is handed runs on a thread of its own after a
-/// pause, after the call has returned, through the reference model's own inference; the tiles of each call
-/// are recorded. Every call after the first `free_calls` (the samples' runs, which come first) completes
-/// only once `held` is cleared, so the test can see what the encoder does while finest tiles are still
-/// being inferred. The threads are joined when the device goes.
-struct PlayedDevice {
-    std::mutex                 mutex;
-    std::vector<std::uint32_t> calls;
-    std::vector<std::thread>   threads;
-    std::size_t                free_calls = 0;
-    std::atomic<bool>          held {false};
-    ~PlayedDevice()
-    {
-        held.store(false);
-        for (std::thread& thread : threads) thread.join();
-    }
-};
-
-/// The reference trainer's model, its inference handed @p batch_tiles tiles a call: completed inline when
-/// @p device is null, else on @p device's threads.
-IrisSlide::ModelTrainer batched_trainer(std::uint32_t batch_tiles, std::shared_ptr<PlayedDevice> device)
-{
-    return [batch_tiles, device](const IrisSlide::ModelTrainingInfo& info, IrisSlide::ModelTrained trained) {
-        IrisSlide::reference_trainer(IrisSlide::ModelPrecision::MODEL_FP16)(
-            info, [batch_tiles, device, trained](Iris::Result result, IrisSlide::ReferenceModel made) {
-                IrisSlide::TrainedModel model = std::move(made.model);
-                model.batch_tiles = batch_tiles;
-                if (device)
-                    model.correct = [device, inference = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
-                                                                                    IrisSlide::InferenceDone done) {
-                        const std::lock_guard lock(device->mutex);
-                        const bool is_held = device->calls.size() >= device->free_calls;
-                        device->calls.push_back(batch.tiles);
-                        // The thread names the device and owns no share of it: the test owns it, and its
-                        // destructor joins the threads, which a thread holding the last share would join itself.
-                        PlayedDevice* const played = device.get();
-                        device->threads.emplace_back([played, is_held, inference, batch, done = std::move(done)] {
-                            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                            while (is_held && played->held.load()) std::this_thread::sleep_for(encoder_test::POLL);
-                            inference(batch, done);
-                        });
-                    };
-                trained(std::move(result), std::move(model));
-            });
-    };
-}
-
-/// How long the test waits for every tile to be written: the reference model trains first, to its whole recipe.
-constexpr std::chrono::seconds WRITTEN_WAIT {300};
+/// How long the test waits for every tile to be written, or for a batch to be handed: the model trains first, briefly.
+constexpr std::chrono::seconds WRITTEN_WAIT {60};
 
 /// The bytes of the file at @p path, mapped through Iris::create_memory (ARCHITECTURE: every file read
 /// through Iris::Memory) and copied out.

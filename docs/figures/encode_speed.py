@@ -1,4 +1,4 @@
-# The encoding guide's figure in docs/encoding.md: each build's encode time per GB of HTJ2K source, drawn from
+# The encoding-speed figure, shown in the README and in docs/encoding.md: each build's encode time per GB of HTJ2K source, drawn from
 # encode_speed.json (each slide's measured time and source size) into encode_speed.svg. A bar is a build's whole
 # run over the 15-slide RMS set, its total time over its total source; its error bar runs from the fastest slide to the slowest. Run by
 # hand when the numbers change, with matplotlib 3.x:
@@ -32,7 +32,7 @@ def main() -> None:
     plt.rcParams.update({"svg.fonttype": "none", "svg.hashsalt": "encode-speed", "font.size": 10,
                          "axes.edgecolor": LIGHT["muted"], "axes.labelcolor": LIGHT["ink"],
                          "xtick.color": LIGHT["muted"], "ytick.color": LIGHT["ink"], "text.color": LIGHT["ink"]})
-    figure, axis = plt.subplots(figsize=(9, 2.8))
+    figure, axis = plt.subplots(figsize=(8, 2.2))
     figure.patch.set_facecolor(LIGHT["surface"])
     axis.set_facecolor(LIGHT["surface"])
     rows = list(range(len(builds)))[::-1]   # the first build on top
@@ -41,13 +41,13 @@ def main() -> None:
     spread = [[m - min(rates[b["key"]]) for m, b in zip(means, builds)], [max(rates[b["key"]]) - m for m, b in zip(means, builds)]]
     axis.barh(rows, means, height=BAR_HEIGHT, color=LIGHT["av1"])
     axis.errorbar(means, rows, xerr=spread, fmt="none", ecolor=LIGHT["ink"], elinewidth=1.2, capsize=CAP)
-    axis.set_yticks(rows, [b["name"] for b in builds], fontsize=10)   # each build's detail is a footnote in docs/encoding.md
+    axis.set_yticks(rows, [b["name"] for b in builds], fontsize=10)   # each build's detail is docs/encoding.md's
     for row, build, m in zip(rows, builds, means):
-        low, high = min(rates[build["key"]]), max(rates[build["key"]])
-        axis.annotate(f"{m:.1f} s/GB  ({low:.1f} to {high:.1f})", (high, row), textcoords="offset points", xytext=(8, 0),
+        high = max(rates[build["key"]])
+        axis.annotate(f"{m:.1f} s/GB", (high, row), textcoords="offset points", xytext=(8, 0),
                       va="center", fontsize=9, color=LIGHT["ink"])
-    axis.set_xlim(0, max(max(r) for r in rates.values()) * 1.4)   # room for the longest bar's label
-    axis.set_xlabel(f"seconds per GB of HTJ2K source: {len(slides)} slides, {gigabytes:.1f} GB in all")
+    axis.set_xlim(0, max(max(r) for r in rates.values()) * 1.2)   # room for the longest bar's label
+    axis.set_xlabel(f"seconds per GB of HTJ2K source ({len(slides)} slides, {gigabytes:.1f} GB)")
     axis.grid(axis="x", color=LIGHT["grid"], linewidth=0.8)
     axis.set_axisbelow(True)
     for side in ("top", "right", "left"):

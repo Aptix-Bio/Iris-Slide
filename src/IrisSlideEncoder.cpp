@@ -85,9 +85,14 @@ namespace {
 /// build's device.
 class TileArena {
 public:
+    /// Each slot starts on a multiple of SLOT_ALIGNMENT bytes, a whole number of cache lines, so two workers writing
+    /// neighbouring slots at once never share a line.
+    static constexpr std::size_t SLOT_ALIGNMENT = 256;
+    /// @p bytes rounded up to a whole number of SLOT_ALIGNMENT.
+    static constexpr std::size_t slot_bytes_of (std::size_t bytes) noexcept { return (bytes + SLOT_ALIGNMENT - 1) / SLOT_ALIGNMENT * SLOT_ALIGNMENT; }
     TileArena (std::span<std::uint8_t> memory, std::size_t slot_bytes) :
     _memory(memory), _slot_bytes(slot_bytes), _slots(static_cast<std::uint32_t>(memory.size() / slot_bytes)),
-    _states(std::make_unique<std::atomic<std::uint8_t>[]>(_slots)) {}
+    _states(std::make_unique<std::atomic<SlotState>[]>(_slots)) {}
     std::uint32_t slots () const noexcept { return _slots; }
     std::size_t offset (std::uint32_t slot) const noexcept { return std::size_t{slot} * _slot_bytes; }
     std::span<std::uint8_t> at (std::uint32_t slot) const noexcept { return _memory.subspan(offset(slot), _slot_bytes); }
@@ -98,19 +103,21 @@ public:
         const std::uint32_t start = _next.fetch_add(1, std::memory_order_relaxed);
         for (std::uint32_t i = 0; i < _slots; ++i) {
             const std::uint32_t slot = (start + i) % _slots;
-            std::uint8_t free = 0;
-            if (_states[slot].load(std::memory_order_relaxed) == 0 &&
-                _states[slot].compare_exchange_strong(free, 1, std::memory_order_acquire, std::memory_order_relaxed))
-                return slot;
+            SlotState free = SlotState::FREE;
+            const bool is_claimed = _states[slot].load(std::memory_order_relaxed) == SlotState::FREE &&
+                                    _states[slot].compare_exchange_strong(free, SlotState::HELD, std::memory_order_acquire, std::memory_order_relaxed);
+            if (is_claimed) return slot;
         }
         throw std::runtime_error("the tile arena's " + std::to_string(_slots) + " slots are all held");
     }
-    void release (std::uint32_t slot) noexcept { _states[slot].store(0, std::memory_order_release); }
+    void release (std::uint32_t slot) noexcept { _states[slot].store(SlotState::FREE, std::memory_order_release); }
 private:
+    /// A slot's state: free to claim, or held by the tile that claimed it until it is released.
+    enum class SlotState : std::uint8_t { FREE, HELD };
     std::span<std::uint8_t> _memory;
     std::size_t _slot_bytes;
     std::uint32_t _slots;
-    std::unique_ptr<std::atomic<std::uint8_t>[]> _states;
+    std::unique_ptr<std::atomic<SlotState>[]> _states;
     std::atomic<std::uint32_t> _next {0};
 };
 constexpr std::uint32_t NO_SLOT = ~0u;
@@ -788,9 +795,8 @@ _budget         (budget),
 _pressure_probe (probe),
 _pool           (std::make_unique<Iris::Async::Pool>(desc.concurrency))
 {
-    // 1. The cipher's options that depend on the source. RTM Encode_20: a precision left unset is the slide's default,
-    //    now that its focal planes are known.
-    if (!_cipher.precision) _cipher.precision = default_precision(_planes);
+    // 1. The cipher's options. RTM Encode_20: a precision left unset is the default, fp16.
+    if (!_cipher.precision) _cipher.precision = PRECISION_DEFAULT;
 #if IRIS_SLIDE_ONNX_RUNTIME
     // RTM Encode_25 (ScoreOnce_45.5): SSIM's graph loaded once, when the encode asks for SSIM; check_cipher refused
     // the option in a build without ONNX Runtime.
@@ -819,7 +825,7 @@ _pool           (std::make_unique<Iris::Async::Pool>(desc.concurrency))
     _frames = _source->frame_grid();
     _ordered_write = _desc.write_order == TileWriteOrder::ROW_ORDER;
     if (_frames) {
-        const std::size_t slot_bytes = (std::size_t{RECUT_TILE} * RECUT_TILE * RGB_BYTES * _planes + 255) / 256 * 256;
+        const std::size_t slot_bytes = TileArena::slot_bytes_of(std::size_t{RECUT_TILE} * RECUT_TILE * RGB_BYTES * _planes);
         // The arena holds no more base tiles than the budget can hold at once, and a row beside them, ARENA_ROWS rows at
         // most; it is charged to the budget for the whole encode (D26), below, where it is made.
         const std::size_t slots = std::min<std::size_t>(std::size_t{_layers[0].tiles_across} * ARENA_ROWS,
@@ -1870,7 +1876,7 @@ void Encoder_t::encode_tile (const TilePlace& tile, std::uint32_t slot, std::spa
     {
         if (tile.depth == 0 && slot != NO_SLOT && _desc.encoding == TILE_ENCODING_AV1 && _planes == 1) {
             // RTM Encode_35: a one-plane base tile encoded from its RGB24 slot.
-            const std::vector<std::vector<std::uint8_t>> i420 {tile_rgb24_to_i420(_arena->at(slot).first(std::size_t{RECUT_TILE} * RECUT_TILE * RGB_BYTES))};
+            const std::vector<std::vector<std::uint8_t>> i420 {tile_to_i420(_arena->at(slot).first(std::size_t{RECUT_TILE} * RECUT_TILE * RGB_BYTES), TileLayout::RGB)};
             const std::vector<std::uint8_t> bytes = encode_av1_tile_i420(i420, _desc.quality, _desc.effort);
             result.stream = Iris::Copy_strong_buffer_from_data(bytes.data(), bytes.size());
         } else {
@@ -1902,9 +1908,11 @@ void Encoder_t::submit_device_tile (const TilePlace& tile, std::uint32_t slot, s
                     result.tissue = Fidelity::Score {.squared_error = delivered->tissue_squared, .values = delivered->tissue_weight};
                 }
                 const std::span<const std::uint8_t> pixels = delivered->pixels.pixels;   // its source, then its reconstruction
+                constexpr std::size_t TILES_HELD = 2;
                 if (!pixels.empty()) {
-                    result.source.assign(pixels.begin(), pixels.begin() + std::ptrdiff_t(pixels.size() / 2));
-                    result.decoded.assign(pixels.begin() + std::ptrdiff_t(pixels.size() / 2), pixels.end());
+                    const auto tile_bytes = std::ptrdiff_t(pixels.size() / TILES_HELD);
+                    result.source.assign(pixels.begin(), pixels.begin() + tile_bytes);
+                    result.decoded.assign(pixels.begin() + tile_bytes, pixels.end());
                 }
                 delivered->pixels = {};   // the device's memory let go before the tile's work
                 encoder->encoded(tile, slot, sample, std::move(result));
@@ -1914,7 +1922,7 @@ void Encoder_t::submit_device_tile (const TilePlace& tile, std::uint32_t slot, s
     }
 #if IRIS_SLIDE_VULKAN_VIDEO
     if (_open_vulkan) {   // the open tier: 4:2:0 made here, the slot let go at once, the tile scored on the CPU (dav1d)
-        const std::vector<std::uint8_t> i420 = tile_rgb24_to_i420(_arena->at(slot).first(std::size_t{RECUT_TILE} * RECUT_TILE * RGB_BYTES));
+        const std::vector<std::uint8_t> i420 = tile_to_i420(_arena->at(slot).first(std::size_t{RECUT_TILE} * RECUT_TILE * RGB_BYTES), TileLayout::RGB);
         _arena->release(slot);
         _open_vulkan->encode(i420, _qindex, [guard = _completion_guard, tile, sample](std::vector<std::uint8_t> stream, std::string error) {
             const std::lock_guard lock(guard->mutex);
@@ -2014,7 +2022,7 @@ void Encoder_t::prepare_base_row (std::uint32_t base_row)
     for (std::uint32_t column = 0; column < _layers[0].tiles_across; ++column) {
         if (_arena) {   // DeviceTiles_47.8: the device whitens a tile's slot as its first frame's piece claims it
             row.rgb_slots[column] = _arena->claim();
-            std::ranges::fill(_arena->at(row.rgb_slots[column]), std::uint8_t {0xFF});
+            std::ranges::fill(_arena->at(row.rgb_slots[column]), WHITE);
         }
         const std::uint64_t left = std::uint64_t{column} * RECUT_TILE, right = std::min<std::uint64_t>(left + RECUT_TILE, size.width);
         const std::uint64_t frames_across = (right - 1) / _frames->frame_columns - left / _frames->frame_columns + 1;
@@ -2352,7 +2360,7 @@ void Encoder_t::reduce_on_device (const TilePlace& tile)
                     .column = tile.column, .row = tile.row};
     job.window.fill(NO_TILE_SLOT);
     for_each_source(tile, [this, &job](const TilePlace& source) {
-        job.window[(source.row - job.first_row) * 4 + (source.column - job.first_column)] = _layers[source.depth].rows[source.row].device_slots[source.column];
+        job.window[(source.row - job.first_row) * REDUCE_WINDOW_SIDE + (source.column - job.first_column)] = _layers[source.depth].rows[source.row].device_slots[source.column];
     });
     _device_tiles->reduce(job, [guard = _completion_guard, tile](Result result, TileSlot slot) {
         const std::lock_guard lock(guard->mutex);

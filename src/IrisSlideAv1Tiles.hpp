@@ -57,10 +57,13 @@ struct Av1Settings {
 /// usage at AV1_FASTEST_CPU_USED - effort, one key frame opening the stack.
 Av1Settings av1_settings (std::size_t planes, Effort effort) noexcept;
 
-/// @p rgba (RECUT_TILE² × 4 bytes) as 8-bit 4:2:0 with BT.601 coefficients at full range, the
-/// colour D22 states: libyuv's ABGRToJ420, whose ABGR is R, G, B, A in memory. Throws
-/// std::invalid_argument when @p rgba is not a tile's size.
-std::vector<std::uint8_t> tile_to_i420 (std::span<const std::uint8_t> rgba);
+/// The layout of a tile's pixels handed to tile_to_i420: R, G, B, A in memory (the pyramid's tiles), or R, G, B
+/// (RTM Encode_35: the tile arena's RGB24 slots).
+enum class TileLayout : std::uint8_t { RGBA, RGB };
+/// @p pixels (RECUT_TILE² pixels of @p layout) as 8-bit 4:2:0 with BT.601 coefficients at full range, the
+/// colour D22 states: libyuv's ABGRToJ420 for RGBA (libyuv's ABGR is R, G, B, A in memory) and RAWToJ420 for RGB (its
+/// RAW is R, G, B), which share their coefficients. Throws std::invalid_argument when @p pixels is not a tile's size.
+std::vector<std::uint8_t> tile_to_i420 (std::span<const std::uint8_t> pixels, TileLayout layout);
 
 /// A tile's focal planes as one bare AV1 stream (D9, D22), @p planes in the order they are coded:
 /// Z order, the first plane first (Q24, resolved 2026-11-27); a tile of one plane is a stack of
@@ -78,8 +81,5 @@ std::vector<std::uint8_t> encode_av1_tile (std::span<const std::span<const std::
 /// RTM Encode_35: the same encode from a tile's focal planes already in 4:2:0, each I420_TILE_BYTES; throws as
 /// encode_av1_tile does.
 std::vector<std::uint8_t> encode_av1_tile_i420 (std::span<const std::vector<std::uint8_t>> i420, std::uint32_t quality, Effort effort);
-/// RTM Encode_35: a tile's RGB24 (R, G, B in memory) as 8-bit 4:2:0, BT.601 full range, as tile_to_i420 makes it from
-/// RGBA; throws std::invalid_argument for a span not TILE_PIXELS * 3 bytes.
-std::vector<std::uint8_t> tile_rgb24_to_i420 (std::span<const std::uint8_t> rgb);
 } // namespace IrisSlide
 #endif /* IrisSlideAv1Tiles_hpp */

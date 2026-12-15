@@ -16,15 +16,6 @@
 #include <string>
 
 namespace IrisSlide::Fidelity {
-/// @p part's terms added to @p total.
-void add (Score& total, const Score& part) noexcept;
-
-/// PSNR in dB of @p total's values: infinite with no error, 0 with no values.
-double psnr (const Score& total) noexcept;
-
-/// The mean SSIM of @p total's windows; 0 with none.
-double ssim (const Score& total) noexcept;
-
 Score score (std::span<const std::uint8_t> image, std::span<const std::uint8_t> source, std::uint32_t length)
 {
     const std::size_t bytes = std::size_t{length} * length * RGB_BYTES;

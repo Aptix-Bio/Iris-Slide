@@ -68,8 +68,7 @@ EncoderHandle create (const std::string& source, const std::string& destination,
     if (model == "reference") cipher.model = IrisSlide::EncoderModel::MODEL_REFERENCE;
     else if (model == "none") cipher.model = IrisSlide::EncoderModel::MODEL_NONE;
     else throw std::invalid_argument("model \"" + model + "\" is not 'reference' or 'none'");
-    // RTM Encode_20: the reference model's precision, 'uint8' or 'fp16' (D41); empty, the slide's default: uint8
-    // for one focal plane, fp16 for a Z-stack.
+    // RTM Encode_20: the reference model's precision, 'uint8' or 'fp16' (D41); empty, the default, fp16.
     if (!precision.empty()) cipher.precision = IrisSlide::precision_of(precision);   // empty: the slide's default
     cipher.codebook_entries = IrisSlide::narrowed<std::uint32_t>(codebook_entries, "codebook entries");
     cipher.codebook_lambda  = static_cast<float>(codebook_lambda);

@@ -56,21 +56,38 @@ void drain (aom_codec_ctx_t& codec, std::vector<std::uint8_t>& stream)
         stream.insert(stream.end(), bytes, bytes + packet->data.frame.sz);
     }
 }
+
+/// libyuv's converter to 4:2:0 for a tile layout, its name for the error, and the layout's bytes a pixel.
+struct Converter {
+    decltype(&libyuv::ABGRToJ420) convert;
+    const char*                   name;
+    std::size_t                   pixel_bytes;
+};
+Converter converter_of (TileLayout layout)
+{
+    switch (layout) {
+        case TileLayout::RGBA: return {&libyuv::ABGRToJ420, "ABGRToJ420", RGBA_BYTES};
+        case TileLayout::RGB:  return {&libyuv::RAWToJ420, "RAWToJ420", RGB_BYTES};
+    }
+    throw std::invalid_argument("tile layout " + std::to_string(int(layout)) + " is not RGBA or RGB");
+}
 } // namespace
 
-// RTM Encode_13
-std::vector<std::uint8_t> tile_to_i420 (std::span<const std::uint8_t> rgba)
+// RTM Encode_13, Encode_35
+std::vector<std::uint8_t> tile_to_i420 (std::span<const std::uint8_t> pixels, TileLayout layout)
 {
-    if (rgba.size() != TILE_PIXELS * RGBA_BYTES)
-        throw std::invalid_argument("an AV1 tile takes " + std::to_string(TILE_PIXELS * RGBA_BYTES) + " RGBA bytes; this one has " +
-                                    std::to_string(rgba.size()));
+    const Converter converter = converter_of(layout);
+    const std::size_t tile_bytes = TILE_PIXELS * converter.pixel_bytes;
+    if (pixels.size() != tile_bytes)
+        throw std::invalid_argument("an AV1 tile takes " + std::to_string(tile_bytes) + " bytes for libyuv's " + converter.name +
+                                    "; this one has " + std::to_string(pixels.size()));
     std::vector<std::uint8_t> i420(I420_TILE_BYTES);
     std::uint8_t* y = i420.data();
     std::uint8_t* u = y + TILE_PIXELS;
     std::uint8_t* v = u + std::size_t{CHROMA_SIDE} * CHROMA_SIDE;
-    const int converted = libyuv::ABGRToJ420(rgba.data(), int(RECUT_TILE * RGBA_BYTES), y, int(RECUT_TILE), u, int(CHROMA_SIDE),
-                                             v, int(CHROMA_SIDE), int(RECUT_TILE), int(RECUT_TILE));
-    if (converted != 0) throw std::runtime_error("libyuv: ABGRToJ420 failed (" + std::to_string(converted) + ")");
+    const int converted = converter.convert(pixels.data(), int(RECUT_TILE * converter.pixel_bytes), y, int(RECUT_TILE), u, int(CHROMA_SIDE),
+                                            v, int(CHROMA_SIDE), int(RECUT_TILE), int(RECUT_TILE));
+    if (converted != 0) throw std::runtime_error(std::string("libyuv: ") + converter.name + " failed (" + std::to_string(converted) + ")");
     return i420;
 }
 
@@ -94,24 +111,8 @@ std::vector<std::uint8_t> encode_av1_tile (std::span<const std::span<const std::
                                     "-" + std::to_string(int(EFFORT_MAX)));
     std::vector<std::vector<std::uint8_t>> i420;
     i420.reserve(planes.size());
-    for (const auto plane : planes) i420.push_back(tile_to_i420(plane));
+    for (const auto plane : planes) i420.push_back(tile_to_i420(plane, TileLayout::RGBA));
     return encode_av1_tile_i420(i420, quality, effort);
-}
-
-// RTM Encode_35: a tile's RGB24 (R, G, B in memory, libyuv's RAW) as 8-bit 4:2:0, BT.601 full range, as tile_to_i420
-// makes it from RGBA.
-std::vector<std::uint8_t> tile_rgb24_to_i420 (std::span<const std::uint8_t> rgb)
-{
-    if (rgb.size() != TILE_PIXELS * 3)
-        throw std::invalid_argument("an RGB24 tile takes " + std::to_string(TILE_PIXELS * 3) + " bytes; this one has " + std::to_string(rgb.size()));
-    std::vector<std::uint8_t> i420(I420_TILE_BYTES);
-    std::uint8_t* y = i420.data();
-    std::uint8_t* u = y + TILE_PIXELS;
-    std::uint8_t* v = u + std::size_t{CHROMA_SIDE} * CHROMA_SIDE;
-    const int converted = libyuv::RAWToJ420(rgb.data(), int(RECUT_TILE * 3), y, int(RECUT_TILE), u, int(CHROMA_SIDE), v, int(CHROMA_SIDE),
-                                            int(RECUT_TILE), int(RECUT_TILE));
-    if (converted != 0) throw std::runtime_error("libyuv: RAWToJ420 failed (" + std::to_string(converted) + ")");
-    return i420;
 }
 
 std::vector<std::uint8_t> encode_av1_tile_i420 (std::span<const std::vector<std::uint8_t>> i420, std::uint32_t quality, Effort effort)

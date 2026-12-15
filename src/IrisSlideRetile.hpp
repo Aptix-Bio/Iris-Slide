@@ -63,7 +63,6 @@ template <FrameLookup FrameOf>
 void recut_tile (const SlideGrid& grid, std::uint32_t tile_x, std::uint32_t tile_y,
                  FrameOf&& frame_of, std::span<std::uint8_t> rgba)
 {
-    constexpr std::uint8_t WHITE = 0xFF;   // white and opaque, in every channel
     const std::size_t tile_bytes  = std::size_t{RECUT_TILE} * RECUT_TILE * RGBA_BYTES;
     const std::size_t frame_bytes = std::size_t{grid.frame.columns} * grid.frame.rows * RGB_BYTES;
     if (rgba.size() != tile_bytes)

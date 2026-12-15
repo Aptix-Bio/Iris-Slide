@@ -140,7 +140,7 @@ TEST_CASE("Where a parent build defines the device hook, the reference model run
     const encoder_test::LogLines lines = encoder_test::read_log(folder.path / "tissue.av1.log");
     CHECK(encoder_test::value_of(lines, "trainer") == "device");
     CHECK(encoder_test::value_of(lines, "inference") == "device");
-    CHECK(encoder_test::value_of(lines, "model_precision") == "uint8");   // a slide of one focal plane's default
+    CHECK(encoder_test::value_of(lines, "model_precision") == "fp16");   // every slide's default (decided 2026-12-14)
     // The device's corrections, none at all, are the ones the encoder used: the model leaves every tile as decoded, as the
     // log's tissue-weighted PSNR says too (every sample trains, so none is held out to score).
     CHECK(encoder_test::value_of(lines, "network_psnr_db") == encoder_test::value_of(lines, "decoded_psnr_db"));

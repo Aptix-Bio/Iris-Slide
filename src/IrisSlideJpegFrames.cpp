@@ -14,7 +14,7 @@
 #include <string>
 #include <utility>
 
-#include "IrisCore.hpp"   // Iris::Create_strong_buffer, Copy_strong_buffer_from_data
+#include "IrisCore.hpp"   // Iris::Create_strong_buffer
 
 #include <turbojpeg.h>
 
@@ -22,6 +22,7 @@ namespace IrisSlide {
 namespace {
 constexpr int SAMPLE_BITS = 8;
 constexpr int STOP_ON_WARNING = 1;
+constexpr int NO_REALLOCATION = 1;   // TJPARAM_NOREALLOC set: libjpeg-turbo writes only into the buffer it is given
 
 [[noreturn]] void refuse (const std::string& what)
 {
@@ -61,8 +62,7 @@ TJSAMP sampling_of (Subsampling subsampling)
 Iris::Buffer encode_jpeg (std::span<const std::uint8_t> pixels, Iris::Format format, Quality quality, Subsampling subsampling,
                           std::uint32_t width, std::uint32_t height)
 {
-    // 1. The pixels' layout, and room for the largest stream libjpeg-turbo can write for this image, so it never
-    //    reallocates the destination.
+    // 1. The pixels' layout, and room for the largest stream libjpeg-turbo can write for this image (tj3JPEGBufSize).
     const auto [layout, pixel_bytes] = layout_of(format);
     if (pixels.size() < std::size_t{width} * height * pixel_bytes)
         throw std::runtime_error("JPEG tile not compressed: " + std::to_string(pixels.size()) + " bytes of pixels for a " + std::to_string(width) +
@@ -77,12 +77,15 @@ Iris::Buffer encode_jpeg (std::span<const std::uint8_t> pixels, Iris::Format for
     };
     if (tj3Set(handle.get(), TJPARAM_QUALITY, quality) != 0) refused("the quality");
     if (tj3Set(handle.get(), TJPARAM_SUBSAMP, sampling) != 0) refused("the subsampling");
+    // The buffer is the Iris::Buffer's own, so libjpeg-turbo must never reallocate it: a block it grew would be
+    // its own allocation, which the Iris::Buffer does not own and would leak. With reallocation off, a stream
+    // that outgrew the buffer is a refusal naming libjpeg-turbo's error.
+    if (tj3Set(handle.get(), TJPARAM_NOREALLOC, NO_REALLOCATION) != 0) refused("the fixed buffer");
     // 3. The image compressed into the buffer; the stream's size recorded as the buffer's.
     auto* destination = static_cast<unsigned char*>(stream->data());
     std::size_t size = stream->capacity();
     if (tj3Compress8(handle.get(), pixels.data(), static_cast<int>(width), 0, static_cast<int>(height), layout, &destination, &size) != 0)
         refused("the image");
-    if (destination != stream->data()) return Iris::Copy_strong_buffer_from_data(destination, size);   // libjpeg-turbo grew it
     stream->set_size(size);
     return stream;
 }

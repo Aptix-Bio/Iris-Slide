@@ -59,8 +59,8 @@ using GpuDevice = std::shared_ptr<GpuDevice_t>;
 
 /**
  * @brief A device on the system's Vulkan loader, loaded at run time: a discrete GPU first, then
- * an integrated one, then any other with Vulkan 1.3 and a compute queue. Called on one thread at a
- * time, since the loader's instance entry points it loads are shared by every device.
+ * an integrated one, then any other with Vulkan 1.3 and a compute queue. Any thread, several at once: the
+ * loader is loaded once for the process, and each device holds its own instance's and device's entry points.
  * @return Success with `device` made. A warning with `device` empty when the system has no Vulkan
  * loader, no driver, or no device with Vulkan 1.3 and a compute queue: an expected outcome, on
  * which the caller runs the CPU kernels; its message says which. A failure, with `device` empty,

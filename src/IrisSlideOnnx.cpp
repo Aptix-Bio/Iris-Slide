@@ -46,8 +46,12 @@ constexpr std::int64_t CONTRACT_CHANNELS = Model::OUTPUTS;   ///< a 4 x 4 cell's
 
 // MARK: - An ONNX graph built and loaded through ONNX Runtime alone (OrtReads_45.25)
 // The log's SSIM graph, made a session straight from ONNX Runtime's Model Editor API and never serialized, and the
-// one environment every session and graph shares.
-namespace OnnxGraph {
+// one environment every session and graph shares. A second graph builder, ProtoGraph in src/IrisSlideModelGraph.cpp,
+// writes the slide's model through ONNX's own library. The two stay apart, each in the one translation unit its library
+// is confined to (RTM Build_10, OneUnitAbi_45.33): their node and tensor helpers take their own library's types
+// (ONNXTensorElementDataType here, onnx::TensorProto there), so a layer shared by both would reach both libraries, and
+// ONNX Runtime cannot write the model in ONNX's place, since its writer orders initializers differently run to run.
+namespace OrtGraph {
 constexpr int OPSET = 21;   ///< the default domain's opset the graphs use
 
 /// One axis of a tensor's type: a fixed size, or a name for a size the graph does not fix (`N`, `H`, `W`).
@@ -175,11 +179,11 @@ Ort::Session Builder::session (const Ort::SessionOptions& options)
         throw std::runtime_error(std::string("ONNX Runtime did not load the graph: ") + e.what());
     }
 }
-} // namespace OnnxGraph
+} // namespace OrtGraph
 
 Ort::Env& environment ()
 {
-    return OnnxGraph::environment();   // one environment for every session and graph
+    return OrtGraph::environment();   // one environment for every session and graph
 }
 
 /// The contract's check of one of the model's tensors: its name, fp16, rank 4, 48 channels, and its
@@ -306,7 +310,7 @@ Ort::Session ssim_session (std::uint32_t length)
     if (length < Fidelity::SSIM_WINDOW)
         throw std::runtime_error("an SSIM graph for tiles " + std::to_string(length) + " pixels a side, smaller than its window of " +
                                  std::to_string(Fidelity::SSIM_WINDOW));
-    OnnxGraph::Builder body;
+    OrtGraph::Builder body;
     body.node("Mul", {"x", "x"}, {"xx"});
     body.node("Mul", {"y", "y"}, {"yy"});
     body.node("Mul", {"x", "y"}, {"xy"});

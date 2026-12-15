@@ -3,15 +3,15 @@
  "builds": [
   {
    "key": "cpu",
-   "name": "CPU only ¹"
+   "name": "CPU"
   },
   {
    "key": "gpu",
-   "name": "GPU accelerated\nOpen Source Encoding ²"
+   "name": "GPU (open source)"
   },
   {
    "key": "core",
-   "name": "Iris-Core Engine\nEnhanced (proprietary) ³"
+   "name": "Iris-Core (proprietary)"
   }
  ],
  "slides": [
