@@ -56,7 +56,7 @@ Iris::Result decode_htj2k_frame (std::span<const std::uint8_t> codestream, Frame
                                      "an HTJ2K frame of " + std::to_string(info.width) + " x " + std::to_string(info.height) +
                                          " where the source declares " + std::to_string(shape.columns) + " x " +
                                          std::to_string(shape.rows) + " into " + std::to_string(rgb.size()) + " bytes");
-    return Iris::Htj2k::decode_frame(codestream, rgb, 3);
+    return Iris::Htj2k::decode_frame(codestream, rgb, Iris::SIMD::PixelLayout::RGB);
 }
 #endif
 

@@ -491,13 +491,7 @@ void make_device (State& state, const GpuDeviceDesc& desc)
 /// The first memory type of `allowed` with every flag of `required`, preferring one with `preferred` too.
 std::uint32_t memory_type (const VkPhysicalDeviceMemoryProperties& types, std::uint32_t allowed, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred)
 {
-    std::optional<std::uint32_t> found;
-    for (std::uint32_t type = 0; type < types.memoryTypeCount; ++type) {
-        const VkMemoryPropertyFlags flags = types.memoryTypes[type].propertyFlags;
-        if ((allowed & (1U << type)) == 0 || (flags & required) != required) continue;
-        if ((flags & preferred) == preferred) return type;
-        if (!found.has_value()) found = type;
-    }
+    const std::optional<std::uint32_t> found = memory_type_of(types, allowed, required, preferred);
     if (!found.has_value()) fail("no memory type with property flags " + std::to_string(required) + " among the buffer's allowed types " + std::to_string(allowed));
     return *found;
 }

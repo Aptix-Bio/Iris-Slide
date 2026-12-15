@@ -7,9 +7,14 @@
 //  neither a parent build's device nor the open build's Vulkan video encoder, so the CPU's is the one that starts; the
 //  parent's tier is tested where its hooks are built (device_hooks_test.cpp).
 //  RTM Encode_33 (TissueWeighted_47.7): a pixel's tissue weight.
+//  RTM Encode_37: the open build's choice of a memory type (IrisSlideVulkanOwned.hpp), over properties built here, so
+//  every cell runs it, with or without a Vulkan device.
 //
 #include <algorithm>
+#include <array>
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include <catch2/catch_test_macros.hpp>
@@ -18,6 +23,7 @@
 #include "IrisSlideEncoder.hpp"
 #include "IrisSlideEncoderOptions.hpp"
 #include "IrisSlideModel.hpp"
+#include "IrisSlideVulkanOwned.hpp"
 #include "encoder_log.hpp"
 #include "encoder_test_support.hpp"
 #include "tissue_source.hpp"
@@ -87,4 +93,36 @@ TEST_CASE("A pixel's tissue weight is its opacity: 255 less its darkest channel,
     STATIC_CHECK(IrisSlide::Model::tissue_weight(120, 200, 180) == 135);
     STATIC_CHECK(IrisSlide::Model::tissue_weight(200, 180, 120) == 135);
     STATIC_CHECK(IrisSlide::Model::TISSUE_WEIGHT_SCALE * float(IrisSlide::Model::TISSUE_WEIGHT_MAX) == 1.0F);
+}
+
+namespace {
+// Vulkan's VkMemoryPropertyFlagBits, as a device reports them.
+constexpr std::uint32_t DEVICE_LOCAL = 0x1, HOST_VISIBLE = 0x2, HOST_COHERENT = 0x4, HOST_CACHED = 0x8;
+constexpr std::uint32_t EVERY_TYPE = 0xF;
+
+struct StandInType {
+    std::uint32_t propertyFlags = 0;
+};
+struct StandInProperties {
+    std::uint32_t                memoryTypeCount = 0;
+    std::array<StandInType, 4>   memoryTypes {};
+};
+} // namespace
+
+TEST_CASE("A memory type is the first allowed one with the required flags, one with the preferred flags too first, and none where no allowed type has the required flags", "[Encode_37]")
+{
+    // Type 1 has the required flags alone, type 2 the preferred flag as well, type 3 the preferred flag without coherence.
+    const StandInProperties types {4, {{{DEVICE_LOCAL}, {HOST_VISIBLE | HOST_COHERENT},
+                                        {HOST_VISIBLE | HOST_COHERENT | HOST_CACHED}, {HOST_VISIBLE | HOST_CACHED}}}};
+    constexpr std::uint32_t READ_BACK = HOST_VISIBLE | HOST_COHERENT;
+    const std::uint32_t without_type_2 = EVERY_TYPE & ~(1U << 2);
+
+    CHECK(IrisSlide::memory_type_of(types, EVERY_TYPE, READ_BACK, HOST_CACHED) == std::optional<std::uint32_t> {2});
+    CHECK(IrisSlide::memory_type_of(types, without_type_2, READ_BACK, HOST_CACHED) == std::optional<std::uint32_t> {1});
+    CHECK(IrisSlide::memory_type_of(types, 1U << 3, HOST_VISIBLE, HOST_CACHED) == std::optional<std::uint32_t> {3});
+    CHECK_FALSE(IrisSlide::memory_type_of(types, EVERY_TYPE, DEVICE_LOCAL | HOST_VISIBLE, 0).has_value());
+
+    // Types past the device's count are never chosen, whatever the array holds.
+    const StandInProperties two_types {2, types.memoryTypes};
+    CHECK(IrisSlide::memory_type_of(two_types, EVERY_TYPE, READ_BACK, HOST_CACHED) == std::optional<std::uint32_t> {1});
 }

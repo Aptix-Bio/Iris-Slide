@@ -3,11 +3,15 @@
 //  RTM Encode_37
 //  Iris
 //
-//  The one owner of a Vulkan object, shared by the open build's device (IrisSlideGpuDevice.cpp) and its AV1 tile
-//  encoder (IrisSlideVulkanVideo.cpp), so the two hold their objects through one template.
+//  The one owner of a Vulkan object and the one choice of a memory type, shared by the open build's device
+//  (IrisSlideGpuDevice.cpp) and its AV1 tile encoder (IrisSlideVulkanVideo.cpp), so the two hold their objects through
+//  one template and pick memory by one rule. It includes no Vulkan header: concepts state what each template reads.
 //
 #pragma once
 
+#include <concepts>
+#include <cstdint>
+#include <optional>
 #include <type_traits>
 #include <utility>
 
@@ -64,5 +68,31 @@ private:
     const Context* _context = nullptr;
     Handle         _handle{};
 };
+
+/// What choosing a memory type reads of Vulkan's `VkPhysicalDeviceMemoryProperties`: its count of types and each type's
+/// property flags.
+template <class Properties>
+concept MemoryProperties = requires (const Properties& types, std::uint32_t type) {
+    { types.memoryTypeCount } -> std::convertible_to<std::uint32_t>;
+    { types.memoryTypes[type].propertyFlags } -> std::convertible_to<std::uint32_t>;
+};
+
+/// The first memory type of `allowed` (a resource's `memoryTypeBits`) with every flag of `required`, preferring one with
+/// every flag of `preferred` too; empty when no allowed type has `required`, which the caller refuses naming both. A
+/// preferred flag is a speed-up a device may lack (host-cached memory for a buffer the host reads), so its absence
+/// falls back to a type with `required` alone, decided here by the types the device reports.
+template <MemoryProperties Properties>
+[[nodiscard]] std::optional<std::uint32_t> memory_type_of (const Properties& types, std::uint32_t allowed, std::uint32_t required,
+                                                           std::uint32_t preferred) noexcept
+{
+    std::optional<std::uint32_t> found;
+    for (std::uint32_t type = 0; type < types.memoryTypeCount; ++type) {
+        const std::uint32_t flags = types.memoryTypes[type].propertyFlags;
+        if ((allowed & (1U << type)) == 0 || (flags & required) != required) continue;
+        if ((flags & preferred) == preferred) return type;
+        if (!found.has_value()) found = type;
+    }
+    return found;
+}
 
 } // namespace IrisSlide

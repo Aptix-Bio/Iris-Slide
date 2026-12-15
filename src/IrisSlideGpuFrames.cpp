@@ -177,7 +177,8 @@ struct Decode {
     {
         Device& on = *device;
         const Htj2k::FrameBatchLayout& layout = batch->layout;
-        const Htj2k::FrameBufferSizes sizes = Htj2k::frame_buffer_sizes(layout);
+        Htj2k::FrameBufferSizes sizes;
+        require(Htj2k::frame_buffer_sizes(layout, sizes), "the batch's buffer sizes");
         const auto rgb_bytes = static_cast<std::uint32_t>(layout.taken.size() * layout.width * layout.height * 3);
         require(Htj2k::grow_frame_run(on, run.buffers, layout), "the run's buffers");
         grow(on, run.upload, sizes.codestream + sizes.blocks, "the upload");

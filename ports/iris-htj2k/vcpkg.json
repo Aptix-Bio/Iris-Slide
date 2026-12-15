@@ -1,6 +1,6 @@
 {
   "name": "iris-htj2k",
-  "version-date": "2026-12-14",
+  "version-date": "2026-12-15",
   "description": "Iris-HTJ2K (Aptix-Bio): HTJ2K decoding through Iris::SIMD, and its GPU stages for a device the consumer supplies",
   "homepage": "https://github.com/Aptix-Bio/Iris-HTJ2K",
   "license": "MIT",

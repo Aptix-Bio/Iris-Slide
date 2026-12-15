@@ -34,7 +34,7 @@
 #include <IrisHtj2k.hpp>
 
 namespace {
-constexpr std::uint32_t RGB = 3;
+constexpr std::uint32_t RGB = Iris::SIMD::channels_of(Iris::SIMD::PixelLayout::RGB);
 /// The first image's noise seed; each later case takes the next, so every case's image differs.
 constexpr std::uint32_t NOISE_SEED = 20261211;
 using Bytes = std::vector<std::uint8_t>;
@@ -184,7 +184,7 @@ Decoded kernels_reduced (const Bytes& rgb, const Case& c, std::uint32_t reduce)
 {
     const std::size_t pixels = std::size_t{c.width} * c.height;
     std::array<Samples, RGB> planes {Samples(pixels), Samples(pixels), Samples(pixels)};
-    REQUIRE(Iris::SIMD::forward_reversible_colour(rgb, RGB, planes[0], planes[1], planes[2]).succeeded());
+    REQUIRE(Iris::SIMD::forward_reversible_color(rgb, Iris::SIMD::PixelLayout::RGB, planes[0], planes[1], planes[2]).succeeded());
     for (Samples& plane : planes)
         REQUIRE(Iris::SIMD::forward_reversible_53({plane, c.width, c.height, c.x0, c.y0}, c.levels).succeeded());
     // Level `reduce`'s LL band: the top-left region spanning [ceil(x0 / 2^r), ceil((x0 + w) / 2^r)).
@@ -200,7 +200,7 @@ Decoded kernels_reduced (const Bytes& rgb, const Case& c, std::uint32_t reduce)
                                                   c.levels - reduce).succeeded());
     }
     Decoded decoded {.rgb = Bytes(std::size_t{width} * height * RGB), .width = width, .height = height, .stride = width};
-    REQUIRE(Iris::SIMD::inverse_reversible_colour(bands[0], bands[1], bands[2], decoded.rgb, RGB).succeeded());
+    REQUIRE(Iris::SIMD::inverse_reversible_color(bands[0], bands[1], bands[2], decoded.rgb, Iris::SIMD::PixelLayout::RGB).succeeded());
     return decoded;
 }
 } // namespace

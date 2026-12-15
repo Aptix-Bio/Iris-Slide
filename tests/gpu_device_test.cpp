@@ -88,7 +88,7 @@ std::vector<std::uint8_t> gpu_inverse_colour (Device& device, const Device::Pipe
 {
     const auto pixels          = static_cast<std::uint32_t>(y0.size());
     const auto component_bytes = static_cast<std::uint32_t>(pixels * sizeof(std::int32_t));
-    const auto rgb_bytes       = static_cast<std::uint32_t>(inverse_colour_rgb_bytes(pixels));
+    const auto rgb_bytes       = static_cast<std::uint32_t>(inverse_color_rgb_bytes(pixels));
     const Device::Buffer b0   = made_buffer(device, component_bytes, Memory::DEVICE_LOCAL);
     const Device::Buffer b1   = made_buffer(device, component_bytes, Memory::DEVICE_LOCAL);
     const Device::Buffer b2   = made_buffer(device, component_bytes, Memory::DEVICE_LOCAL);
@@ -97,14 +97,14 @@ std::vector<std::uint8_t> gpu_inverse_colour (Device& device, const Device::Pipe
     REQUIRE(device.write_buffer(b0, 0, bytes_of(y0)).succeeded());
     REQUIRE(device.write_buffer(b1, 0, bytes_of(y1)).succeeded());
     REQUIRE(device.write_buffer(b2, 0, bytes_of(y2)).succeeded());
-    const Iris::Result recorded = record_inverse_colour(device, pipeline, ColourBuffers<Device>{b0, b1, b2, rgb, pixels});
+    const Iris::Result recorded = record_inverse_color(device, pipeline, ColorBuffers<Device>{b0, b1, b2, rgb, pixels});
     INFO(recorded.message);
     REQUIRE(recorded.succeeded());
     REQUIRE(device.copy_buffer(rgb, host).succeeded());
     require_flushed(device);
     std::span<const std::byte> read;
     REQUIRE(device.mapped(host, read).succeeded());
-    std::vector<std::uint8_t> gpu(std::size_t{pixels} * Iris::SIMD::COLOUR_CHANNELS_RGB);
+    std::vector<std::uint8_t> gpu(std::size_t{pixels} * Iris::SIMD::channels_of(Iris::SIMD::PixelLayout::RGB));
     std::memcpy(gpu.data(), read.data(), gpu.size());
     return gpu;
 }
@@ -144,13 +144,13 @@ TEST_CASE("The device refuses what no stage may ask of it, naming the value", "[
     REQUIRE(device->create_buffer(BufferDesc{.bytes = 6}, odd).failed());
     REQUIRE(!odd.has_value());
     std::optional<Device::Pipeline> pipeline;
-    REQUIRE(make_inverse_colour(*device, pipeline).succeeded());
+    REQUIRE(make_inverse_color(*device, pipeline).succeeded());
     const std::array<const Device::Buffer*, 1> one{&local};
     const std::uint32_t pixels = 1;
     const Iris::Result short_of_buffers = device->dispatch(Dispatch<Device>{.pipeline = *pipeline, .push_constants = std::as_bytes(std::span(&pixels, 1)), .buffers = one});
     REQUIRE(short_of_buffers.failed());
     REQUIRE(short_of_buffers.message.find("1 buffers for a pipeline that binds 4") != std::string::npos);
-    REQUIRE(record_inverse_colour(*device, *pipeline, ColourBuffers<Device>{local, local, local, local, 5}).failed());
+    REQUIRE(record_inverse_color(*device, *pipeline, ColorBuffers<Device>{local, local, local, local, 5}).failed());
     const std::array<const Device::Buffer*, 4> with_null{&local, &local, nullptr, &local};
     const Iris::Result null_buffer = device->dispatch(Dispatch<Device>{.pipeline = *pipeline, .push_constants = std::as_bytes(std::span(&pixels, 1)), .buffers = with_null});
     REQUIRE(null_buffer.failed());
@@ -177,7 +177,7 @@ TEST_CASE("A device and its resources are freed whichever of them is dropped fir
         const std::weak_ptr<IrisSlide::GpuDevice_t> watched = device;
         std::optional<Device::Buffer> buffer = made_buffer(*device, 16, Memory::DEVICE_LOCAL);
         std::optional<Device::Pipeline> pipeline;
-        REQUIRE(make_inverse_colour(*device, pipeline).succeeded());
+        REQUIRE(make_inverse_color(*device, pipeline).succeeded());
         const std::vector<std::int32_t> values{1, 2, 3, 4};
         REQUIRE(device->write_buffer(*buffer, 0, bytes_of(values)).succeeded());  // recorded, never submitted
         for (std::size_t step = 0; step < order.size(); ++step) {
@@ -194,7 +194,7 @@ TEST_CASE("More dispatches than a descriptor pool holds, between two submissions
 {
     const IrisSlide::GpuDevice device = made_device();
     std::optional<Device::Pipeline> pipeline;
-    REQUIRE(make_inverse_colour(*device, pipeline).succeeded());
+    REQUIRE(make_inverse_color(*device, pipeline).succeeded());
     constexpr std::uint32_t DISPATCHES = 150;  // past two pools of 64 sets
     const std::vector<std::int32_t> grey{0};
     std::vector<Device::Buffer> buffers;
@@ -202,7 +202,7 @@ TEST_CASE("More dispatches than a descriptor pool holds, between two submissions
         const Device::Buffer component = made_buffer(*device, sizeof(std::int32_t), Memory::DEVICE_LOCAL);
         REQUIRE(device->write_buffer(component, 0, bytes_of(grey)).succeeded());
         Device::Buffer rgb = made_buffer(*device, WORD_BYTES, Memory::DEVICE_LOCAL);
-        REQUIRE(record_inverse_colour(*device, *pipeline, ColourBuffers<Device>{component, component, component, rgb, 1}).succeeded());
+        REQUIRE(record_inverse_color(*device, *pipeline, ColorBuffers<Device>{component, component, component, rgb, 1}).succeeded());
         buffers.push_back(std::move(rgb));  // the component is dropped here, before its submission
     }
     // The first dispatch, the first of the second pool, and the last, each read back.
@@ -226,17 +226,17 @@ TEST_CASE("The inverse colour stage on the GPU equals the CPU kernel byte for by
 {
     const IrisSlide::GpuDevice device = made_device();
     std::optional<Device::Pipeline> pipeline;
-    REQUIRE(make_inverse_colour(*device, pipeline).succeeded());
+    REQUIRE(make_inverse_color(*device, pipeline).succeeded());
     std::mt19937 random(RANDOM_SEED);
     std::uniform_int_distribution<int> byte(0, 255);
     for (const std::uint32_t pixels : {1U, 2U, 3U, 4U, 5U, 255U, 256U, 257U, 1023U, 65536U + 3U}) {
         INFO("pixels " << pixels);
-        std::vector<std::uint8_t> source(std::size_t{pixels} * Iris::SIMD::COLOUR_CHANNELS_RGB);
+        std::vector<std::uint8_t> source(std::size_t{pixels} * Iris::SIMD::channels_of(Iris::SIMD::PixelLayout::RGB));
         for (std::uint8_t& value : source) value = static_cast<std::uint8_t>(byte(random));
         std::vector<std::int32_t> y0(pixels), y1(pixels), y2(pixels);
-        REQUIRE(Iris::SIMD::forward_reversible_colour(source, Iris::SIMD::COLOUR_CHANNELS_RGB, y0, y1, y2).succeeded());
+        REQUIRE(Iris::SIMD::forward_reversible_color(source, Iris::SIMD::PixelLayout::RGB, y0, y1, y2).succeeded());
         std::vector<std::uint8_t> cpu(source.size());
-        REQUIRE(Iris::SIMD::inverse_reversible_colour(y0, y1, y2, cpu, Iris::SIMD::COLOUR_CHANNELS_RGB).succeeded());
+        REQUIRE(Iris::SIMD::inverse_reversible_color(y0, y1, y2, cpu, Iris::SIMD::PixelLayout::RGB).succeeded());
         const std::vector<std::uint8_t> gpu = gpu_inverse_colour(*device, *pipeline, y0, y1, y2);
         REQUIRE(gpu == cpu);
         REQUIRE(gpu == source);
@@ -249,7 +249,7 @@ TEST_CASE("The inverse colour stage holds components past 8 bits to 0..255 as th
     // Components no lossless 8-bit codestream carries, whose results fall below 0 and above 255.
     const IrisSlide::GpuDevice device = made_device();
     std::optional<Device::Pipeline> pipeline;
-    REQUIRE(make_inverse_colour(*device, pipeline).succeeded());
+    REQUIRE(make_inverse_color(*device, pipeline).succeeded());
     constexpr std::int32_t REACH  = 1 << 20;
     constexpr std::uint32_t PIXELS = 4099;
     std::mt19937 random(RANDOM_SEED);
@@ -260,8 +260,8 @@ TEST_CASE("The inverse colour stage holds components past 8 bits to 0..255 as th
         y1[at] = wide(random);
         y2[at] = wide(random);
     }
-    std::vector<std::uint8_t> cpu(std::size_t{PIXELS} * Iris::SIMD::COLOUR_CHANNELS_RGB);
-    REQUIRE(Iris::SIMD::inverse_reversible_colour(y0, y1, y2, cpu, Iris::SIMD::COLOUR_CHANNELS_RGB).succeeded());
+    std::vector<std::uint8_t> cpu(std::size_t{PIXELS} * Iris::SIMD::channels_of(Iris::SIMD::PixelLayout::RGB));
+    REQUIRE(Iris::SIMD::inverse_reversible_color(y0, y1, y2, cpu, Iris::SIMD::PixelLayout::RGB).succeeded());
     REQUIRE(gpu_inverse_colour(*device, *pipeline, y0, y1, y2) == cpu);
     REQUIRE(device->validation_errors() == 0);
 }
@@ -311,18 +311,20 @@ std::pair<std::vector<std::int32_t>, std::vector<std::uint32_t>> gpu_cleanup (De
 {
     std::optional<Device::Pipeline> pipeline;
     REQUIRE(make_ht_cleanup(device, pipeline).succeeded());
+    std::span<const std::uint32_t> table_words;
+    REQUIRE(ht_cleanup_tables(table_words).succeeded());
     const auto count = static_cast<std::uint32_t>(test.blocks.size());
     const auto plane_bytes = test.samples * static_cast<std::uint32_t>(sizeof(std::int32_t));
     const Device::Buffer codestream = made_buffer(device, static_cast<std::uint32_t>(test.codestream.size()), Memory::DEVICE_LOCAL);
     const Device::Buffer blocks = made_buffer(device, count * static_cast<std::uint32_t>(sizeof(CleanupBlock)), Memory::DEVICE_LOCAL);
-    const Device::Buffer tables = made_buffer(device, static_cast<std::uint32_t>(ht_cleanup_tables().size_bytes()), Memory::DEVICE_LOCAL);
+    const Device::Buffer tables = made_buffer(device, static_cast<std::uint32_t>(table_words.size_bytes()), Memory::DEVICE_LOCAL);
     const Device::Buffer planes = made_buffer(device, plane_bytes, Memory::DEVICE_LOCAL);
     const Device::Buffer status = made_buffer(device, count * WORD_BYTES, Memory::DEVICE_LOCAL);
     const Device::Buffer planes_host = made_buffer(device, plane_bytes, Memory::HOST_COHERENT);
     const Device::Buffer status_host = made_buffer(device, count * WORD_BYTES, Memory::HOST_COHERENT);
     REQUIRE(device.write_buffer(codestream, 0, raw_bytes(test.codestream.data(), test.codestream.size())).succeeded());
     REQUIRE(device.write_buffer(blocks, 0, raw_bytes(test.blocks.data(), test.blocks.size() * sizeof(CleanupBlock))).succeeded());
-    REQUIRE(device.write_buffer(tables, 0, raw_bytes(ht_cleanup_tables().data(), ht_cleanup_tables().size_bytes())).succeeded());
+    REQUIRE(device.write_buffer(tables, 0, raw_bytes(table_words.data(), table_words.size_bytes())).succeeded());
     REQUIRE(device.write_buffer(planes, 0, bytes_of(std::vector<std::int32_t>(test.samples, 7))).succeeded());
     const Iris::Result recorded = record_ht_cleanup(device, *pipeline, CleanupBuffers<Device>{codestream, blocks, tables, planes, status, count});
     INFO(recorded.message);
@@ -419,7 +421,7 @@ TEST_CASE("The inverse colour stage reads a batch's planes from one buffer as th
 {
     const IrisSlide::GpuDevice device = made_device();
     std::optional<Device::Pipeline> pipeline;
-    REQUIRE(make_inverse_colour(*device, pipeline).succeeded());
+    REQUIRE(make_inverse_color(*device, pipeline).succeeded());
     constexpr std::uint32_t frames = 5, frame_samples = 35;
     std::mt19937 random(RANDOM_SEED);
     std::uniform_int_distribution<int> channel(0, 255);
@@ -429,18 +431,18 @@ TEST_CASE("The inverse colour stage reads a batch's planes from one buffer as th
         std::vector<std::uint8_t> pixels(frame_samples * 3);
         for (std::uint8_t& value : pixels) value = static_cast<std::uint8_t>(channel(random));
         const auto at = [&planes, frame](std::uint32_t component) { return std::span(planes.data() + (std::size_t{frame} * 3 + component) * frame_samples, frame_samples); };
-        REQUIRE(Iris::SIMD::forward_reversible_colour(pixels, 3, at(0), at(1), at(2)).succeeded());
+        REQUIRE(Iris::SIMD::forward_reversible_color(pixels, Iris::SIMD::PixelLayout::RGB, at(0), at(1), at(2)).succeeded());
         std::vector<std::uint8_t> back(pixels.size());
-        REQUIRE(Iris::SIMD::inverse_reversible_colour(at(0), at(1), at(2), back, 3).succeeded());
+        REQUIRE(Iris::SIMD::inverse_reversible_color(at(0), at(1), at(2), back, Iris::SIMD::PixelLayout::RGB).succeeded());
         expected.insert(expected.end(), back.begin(), back.end());
     }
     const std::uint32_t pixels = frames * frame_samples;
     const Device::Buffer data = made_buffer(*device, static_cast<std::uint32_t>(planes.size() * 4), Memory::DEVICE_LOCAL);
-    const auto rgb_bytes = static_cast<std::uint32_t>(inverse_colour_rgb_bytes(pixels));
+    const auto rgb_bytes = static_cast<std::uint32_t>(inverse_color_rgb_bytes(pixels));
     const Device::Buffer rgb = made_buffer(*device, rgb_bytes, Memory::DEVICE_LOCAL);
     const Device::Buffer host = made_buffer(*device, rgb_bytes, Memory::HOST_COHERENT);
     REQUIRE(device->write_buffer(data, 0, bytes_of(planes)).succeeded());
-    const Iris::Result recorded = record_inverse_colour(*device, *pipeline, ColourBuffers<Device>{data, data, data, rgb, pixels, frame_samples,
+    const Iris::Result recorded = record_inverse_color(*device, *pipeline, ColorBuffers<Device>{data, data, data, rgb, pixels, frame_samples,
                                                                                                   3 * frame_samples, frame_samples, 2 * frame_samples});
     INFO(recorded.message);
     REQUIRE(recorded.succeeded());
@@ -453,7 +455,7 @@ TEST_CASE("The inverse colour stage reads a batch's planes from one buffer as th
     CHECK(gpu == expected);
     // A batch reaching past its buffer is refused before anything is recorded.
     const Device::Buffer small = made_buffer(*device, 64, Memory::DEVICE_LOCAL);
-    CHECK(record_inverse_colour(*device, *pipeline, ColourBuffers<Device>{small, small, small, rgb, pixels, frame_samples,
+    CHECK(record_inverse_color(*device, *pipeline, ColorBuffers<Device>{small, small, small, rgb, pixels, frame_samples,
                                                                           3 * frame_samples, frame_samples, 2 * frame_samples}).failed());
     CHECK(device->validation_errors() == 0);
 }

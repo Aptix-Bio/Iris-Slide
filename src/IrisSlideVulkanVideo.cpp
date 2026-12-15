@@ -169,18 +169,20 @@ struct Av1Encoder::Impl {
         if (device) vk.vkDeviceWaitIdle(device);   // then the owners free the encoder's objects
     }
 
-    Owned<VkDeviceMemory> allocate (VkMemoryRequirements needs, VkMemoryPropertyFlags wanted)
+    /// Memory for `needs` of a type with every flag of `required`, of one with `preferred` too where the device has one
+    /// (memory_type_of); a failed allocation throws with Vulkan's code.
+    Owned<VkDeviceMemory> allocate (VkMemoryRequirements needs, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred = 0)
     {
-        for (std::uint32_t i = 0; i < memory.memoryTypeCount; ++i)
-            if ((needs.memoryTypeBits & (1u << i)) && (memory.memoryTypes[i].propertyFlags & wanted) == wanted) {
-                VkMemoryAllocateInfo info {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-                info.allocationSize = needs.size;
-                info.memoryTypeIndex = i;
-                Owned<VkDeviceMemory> made;
-                vk_check(vk.vkAllocateMemory(device, &info, nullptr, made.out(*this)), "vkAllocateMemory");
-                return made;
-            }
-        throw std::runtime_error("Vulkan video: no memory type with properties " + std::to_string(wanted));
+        const std::optional<std::uint32_t> type = memory_type_of(memory, needs.memoryTypeBits, required, preferred);
+        if (!type.has_value())
+            throw std::runtime_error("Vulkan video: no memory type with properties " + std::to_string(required) + " among the allowed types " +
+                                     std::to_string(needs.memoryTypeBits));
+        VkMemoryAllocateInfo info {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        info.allocationSize = needs.size;
+        info.memoryTypeIndex = *type;
+        Owned<VkDeviceMemory> made;
+        vk_check(vk.vkAllocateMemory(device, &info, nullptr, made.out(*this)), "vkAllocateMemory");
+        return made;
     }
 
     VkFormat nv12_for (VkImageUsageFlags usage)
@@ -318,11 +320,8 @@ struct Av1Encoder::Impl {
         buffer.usage = VK_BUFFER_USAGE_VIDEO_ENCODE_DST_BIT_KHR;
         vk_check(vk.vkCreateBuffer(device, &buffer, nullptr, slot.bitstream.out(*this)), "vkCreateBuffer (bitstream)");
         vk.vkGetBufferMemoryRequirements(device, slot.bitstream.get(), &needs);
-        try {
-            slot.bitstream_memory = allocate(needs, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-        } catch (const std::exception&) {
-            slot.bitstream_memory = allocate(needs, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        }
+        // The host reads each encoded tile back, so host-cached memory is preferred where the device has it.
+        slot.bitstream_memory = allocate(needs, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
         vk_check(vk.vkBindBufferMemory(device, slot.bitstream.get(), slot.bitstream_memory.get(), 0), "vkBindBufferMemory (bitstream)");
         vk_check(vk.vkMapMemory(device, slot.bitstream_memory.get(), 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&slot.bitstream_map)), "vkMapMemory (bitstream)");
         VkImageCreateInfo image {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -406,13 +405,8 @@ struct Av1Encoder::Impl {
                 continue;
             }
             if (in_flight > 0) {   // nothing new: deliver the oldest in flight
-                for (int k = 1; k < IN_FLIGHT; ++k) {
-                    Slot& oldest = slots[(next + k) % IN_FLIGHT];
-                    if (!oldest.tile) continue;
-                    finish(oldest);
-                    --in_flight;
-                    break;
-                }
+                const bool delivered = finish_oldest(next);
+                if (delivered) --in_flight;
                 continue;
             }
             if (stopping.load()) break;
@@ -420,6 +414,19 @@ struct Av1Encoder::Impl {
         }
         for (std::optional<Pending> tile = consumer.pop(); tile; tile = consumer.pop())
             tile->done({}, "the Vulkan AV1 encoder was released before this tile was encoded");
+    }
+
+    /// Delivers the slot in flight submitted longest ago: the first holding a tile after `next`, the slot the next tile
+    /// takes; false when no slot holds one.
+    [[nodiscard]] bool finish_oldest (int next) noexcept
+    {
+        for (int k = 1; k < IN_FLIGHT; ++k) {
+            Slot& oldest = slots[(next + k) % IN_FLIGHT];
+            if (!oldest.tile) continue;
+            finish(oldest);
+            return true;
+        }
+        return false;
     }
 
     void submit (Slot& slot) noexcept
