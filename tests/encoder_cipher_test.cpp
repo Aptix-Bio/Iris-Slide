@@ -473,7 +473,7 @@ TEST_CASE("An inference that holds its own encoder is let go after a failed enco
     CHECK(expires_within(encoder_held));
 }
 
-TEST_CASE("The reference model trains on the slide's tissue and is written with its codebook", "[Encode_22][Encode_23]")
+TEST_CASE("The reference model trains on the slide's tissue and is written with its codebook", "[Encode_22][Encode_23][trains_reference_model]")
 {
     ScratchFolder folder;
     const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, {.samples = 8});
@@ -496,7 +496,7 @@ TEST_CASE("The reference model trains on the slide's tissue and is written with 
 }
 
 TEST_CASE("A slide encoded with its cipher is written once: FILE_REVISION 0, the cipher laid down before the slide is sealed",
-          "[Encode_22]")
+          "[Encode_22][trains_reference_model]")
 {
     // IFE's FILE_REVISION counts the modifications made after a slide is written; the encoder's cipher
     // is part of the encode, so a fresh slide carries none.
@@ -517,7 +517,7 @@ TEST_CASE("A slide encoded with its cipher is written once: FILE_REVISION 0, the
 }
 
 TEST_CASE("Every slide the encoder writes carries IFE's file summary after its header, its cipher run the cipher the tile table names",
-          "[Encode_27]")
+          "[Encode_27][trains_reference_model]")
 {
     // IFE's Builder reserves the summary right after the file header and fills it at finalize (its
     // SB-1.3), so a reader that fetches byte ranges opens the slide in two requests; the cipher run is
@@ -662,7 +662,7 @@ TEST_CASE("Every encode writes a log beside the slide with its finest layer's fi
 }
 
 #if IRIS_SLIDE_ONNX_RUNTIME
-TEST_CASE("An encode asked for SSIM scores it through ONNX Runtime and writes it in the log beside each PSNR", "[Encode_25]")
+TEST_CASE("An encode asked for SSIM scores it through ONNX Runtime and writes it in the log beside each PSNR", "[Encode_25][trains_reference_model]")
 {
     ScratchFolder folder;
     IrisSlide::Encoder encoder;
@@ -725,7 +725,7 @@ std::vector<std::string> encoded_model(IrisSlide::ModelPrecision precision, std:
 
 // RTM Encode_20, Encode_22
 TEST_CASE("An encode asked for the uint8 reference model writes its quantized graph and names the precision in its log",
-          "[Encode_20][Encode_22]")
+          "[Encode_20][Encode_22][trains_reference_model]")
 {
     std::string log;
     const std::vector<std::string> quantized = encoded_model(IrisSlide::ModelPrecision::MODEL_UINT8, log);
@@ -736,7 +736,7 @@ TEST_CASE("An encode asked for the uint8 reference model writes its quantized gr
 
 // RTM Encode_20, Encode_22
 TEST_CASE("An encode asked for the fp16 reference model writes its unquantized graph and names the precision in its log",
-          "[Encode_20][Encode_22]")
+          "[Encode_20][Encode_22][trains_reference_model]")
 {
     std::string log;
     const std::vector<std::string> unquantized = encoded_model(IrisSlide::ModelPrecision::MODEL_FP16, log);
@@ -766,7 +766,7 @@ TEST_CASE("A Z-stack's log scores its in-focus plane, the one Iris-Slide shows",
     CHECK(decoded < FLAT_PLANE_PSNR_DB);   // the tissue's error, where a flat plane's is all but none
 }
 
-TEST_CASE("A Z-stack's model is trained on its in-focus plane, the one Iris-Slide shows", "[Encode_21][Encode_25]")
+TEST_CASE("A Z-stack's model is trained on its in-focus plane, the one Iris-Slide shows", "[Encode_21][Encode_25][trains_reference_model]")
 {
     // Decided 2026-12-03: the samples are chosen, decoded and scored on the plane a viewer opens on,
     // where they were taken from the first plane, in an emulated stack the most blurred, and a model
@@ -1065,7 +1065,7 @@ struct CallSentinel {
     }
 };
 
-TEST_CASE("The seal lets go of an inference only once every call into it has returned, a call that completed first included", "[Encode_22][Encode_29]")
+TEST_CASE("The seal lets go of an inference only once every call into it has returned, a call that completed first included", "[Encode_22][Encode_29][trains_reference_model]")
 {
     // The samples go to the inference in one batch of 8, which it completes from a thread of its own and
     // then stays inside its call until the test lets it go: the completion starts the tiles, so the slide is
@@ -1183,7 +1183,7 @@ ValidationTiles validation_tiles()
 } // namespace
 
 // RTM Encode_24: the trained model run through ONNX Runtime before it is embedded.
-TEST_CASE("With validation, the reference model runs in ONNX Runtime as its own inference does, and is embedded", "[Encode_24]")
+TEST_CASE("With validation, the reference model runs in ONNX Runtime as its own inference does, and is embedded", "[Encode_24][trains_reference_model]")
 {
     ScratchFolder folder;
     const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, {.samples = 8, .validate = true});

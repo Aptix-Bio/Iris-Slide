@@ -42,7 +42,12 @@ target_link_libraries(
     PRIVATE Iris::IrisHeaders IrisFileExtensionStatic
     PRIVATE ${test_dependencies} Catch2::Catch2WithMain
 )
-catch_discover_tests(IrisSlideTests PROPERTIES TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
+# RTM Testing_01 (EncodeTestsCores_47.26): a case tagged [trains_reference_model] trains the reference model on its
+# encode's 4 workers and keeps them busy (alone on Windows x64: 190.6 CPU-seconds in 50.6 s), so ctest is told it takes
+# 4 processors. A parallel run then gives each the cores it uses, in place of four such cases on a 4-vCPU runner's 4
+# cores, where each took four times as long and passed the 3-minute cap on Linux arm64 (PIPELINE.md rule 14).
+catch_discover_tests(IrisSlideTests TEST_SPEC "[trains_reference_model]" PROPERTIES TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT} PROCESSORS 4)
+catch_discover_tests(IrisSlideTests TEST_SPEC "~[trains_reference_model]" PROPERTIES TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
 
 # RTM Encode_29 (DeviceHooks_45.4): the encoder as a parent build that defines the device hook compiles it, the
 # hook defined by the test (device_hooks_test.cpp) as a device whose inference completes from its own threads.
@@ -210,6 +215,11 @@ if (IRIS_BUILD_ENCODER)
              COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:IrisSlideEncoder> -DGOLDENS=${IRIS_SLIDE_GOLDENS}
                      -DOUT=${CMAKE_CURRENT_BINARY_DIR}/cli_defaults -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_defaults.cmake)
     set_tests_properties(cli_defaults_av1_quality_80_cipher PROPERTIES FIXTURES_REQUIRED decode_goldens LABELS Encode_30)
+    # RTM Testing_01 (EncodeTestsCores_47.26): the cipher's round trips and the command's default encode train the
+    # reference model on every core, the encoder's default concurrency, so ctest is told each takes every core.
+    cmake_host_system_information(RESULT host_cores QUERY NUMBER_OF_LOGICAL_CORES)
+    set_tests_properties(decode_golden_cipher_trip_av1 decode_golden_cipher_trip_jpeg decode_golden_cipher_trip_uint8
+                         decode_golden_cipher_trip_z5 cli_defaults_av1_quality_80_cipher PROPERTIES PROCESSORS ${host_cores})
     # RTM Encode_31 (EncodeProgressPrint_45.35): the command prints what it encodes, its progress and its time.
     add_test(NAME cli_progress_and_time
              COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:IrisSlideEncoder> -DGOLDENS=${IRIS_SLIDE_GOLDENS}

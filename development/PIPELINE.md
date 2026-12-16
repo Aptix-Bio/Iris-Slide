@@ -228,7 +228,12 @@ flowchart LR
     test preset a 180-second execution timeout, the `tsan` preset's 1,800 seconds and the `asan` preset's 900 (rule 15), so a test that
     hangs fails by its timeout instead of holding a run for ctest's default of 1,500 seconds;
     `every_test_is_capped` lists the tests with `ctest --show-only=json-v1` and fails naming any
-    without that timeout (`tests/check_test_timeouts.cmake`).
+    without that timeout (`tests/check_test_timeouts.cmake`). A test that encodes on several workers is given the
+    PROCESSORS it keeps busy (EncodeTestsCores_47.26, 2026-12-16): 4 for each Catch2 case tagged
+    `[trains_reference_model]`, which trains the reference model on its encode's 4 workers, and every core of the host for
+    the cipher's round trips and the command's default encode, which run at the encoder's default concurrency. A parallel
+    run then holds a test to its own cores, in place of four such tests sharing a 4-vCPU runner's 4 cores, which ran each
+    about four times as long as alone and failed 12 at the cap on Linux arm64.
 15. **The sanitizer trees build the ports Iris-Slide shares code with sanitized** (Presets_1.2, 2026-12-12).
     `cmake --workflow --preset tsan` configures `build/tsan`, builds it and runs every test but the
     real-slide and full-encode ones, on macOS and Linux. The preset sets `IRIS_SLIDE_SANITIZER`, and the
