@@ -217,7 +217,6 @@ read so each tile is readable as soon as it is whole.
 ```cpp
 #include <asio.hpp>
 #include <cctype>
-#include <Iris/IFE_Primitives.hpp>   // Iris::File::Offset and Size, which IrisSlideRemote.hpp names
 #include <Iris/IrisSlideRemote.hpp>
 #include <string>
 #include <thread>

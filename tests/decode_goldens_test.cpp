@@ -464,7 +464,8 @@ TEST_CASE("Every golden source frame decodes through Iris-HTJ2K to OpenJPEG's pi
                     const std::span<const std::uint8_t> codestream = source->frame_codestream(column, row, plane, joined);
                     REQUIRE_FALSE(codestream.empty());
                     ++frames;
-                    if (IrisSlide::decode_htj2k_frame(codestream, shape, ours).failed()) {
+                    const Iris::Result decoded = IrisSlide::decode_htj2k_frame(codestream, shape, ours);
+                    if (decoded.failed()) {
                         ++refused;
                         continue;
                     }

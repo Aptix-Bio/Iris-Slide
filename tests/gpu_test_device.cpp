@@ -1,12 +1,11 @@
 //
-//  IrisSlideGpuDevice.cpp
-//  RTM Encode_37
+//  gpu_test_device.cpp
+//  RTM Decode_16
 //  Iris
 //
-//  The open build's stripped-down GPU device (IrisSlideGpuDevice.hpp), moved 2026-12-13 from Iris-HTJ2K, where
-//  it was the rudimentary device, and changed only where named here: Vulkan is loaded through this file's own
-//  entry-point tables (as volk loads it, with no volk), and a device made with encodes_av1 has its GPU's AV1 encode
-//  queue, lent to the open AV1 tile encoder.
+//  The tests' Vulkan device (gpu_test_device.hpp), on which tests/gpu_device_test.cpp runs Iris-HTJ2K's GPU stages
+//  against their CPU kernels. Vulkan is loaded through this file's own entry-point tables (as volk loads it, with no
+//  volk), so the tests link no Vulkan library and a machine with no driver is told so by name.
 //
 //  Built as a Vulkan tutorial builds its first compute program: Vulkan 1.3 loaded at run time, so nothing links a
 //  Vulkan library; one compute queue; a timeline semaphore that each submission signals with its ticket, so whether a
@@ -16,8 +15,8 @@
 //  destructor. Every Vulkan object is held by an Owned, which destroys it. Inside this file a failure throws a Failure;
 //  each public call returns it as a Result.
 //
-#include "IrisSlideGpuDevice.hpp"
-#include "IrisSlideVulkanOwned.hpp"
+#include "gpu_test_device.hpp"
+#include "vulkan_owned.hpp"
 
 #include <concepts>
 #include <type_traits>
@@ -119,9 +118,8 @@ Loader load_loader () noexcept
     return loader;
 }
 /// The process's one Loader, loaded by the first call. A function-local static is initialized exactly once even when
-/// two encoders make their devices at once (C++ [stmt.dcl]) and is only read after. Its callers are cold paths,
-/// create_gpu_device once an encoder and lent() once an AV1 encoder, so the check the guard adds to each call costs
-/// nothing that matters.
+/// two tests make their devices at once (C++ [stmt.dcl]) and is only read after. Its one caller, create_gpu_device, is
+/// a cold path, so the check the guard adds to each call costs nothing that matters.
 const Loader& loader () noexcept
 {
     static const Loader loaded = load_loader();
@@ -212,7 +210,7 @@ Result guarded (const char* call, Body&& body) noexcept
 
 namespace {
 
-/// Every Vulkan object the device makes is held by one (IrisSlideVulkanOwned.hpp), destroyed through the State.
+/// Every Vulkan object the device makes is held by one (vulkan_owned.hpp), destroyed through the State.
 template <class Handle>
 using Owned = VulkanOwned<GpuDevice_t::State, Handle>;
 
@@ -271,10 +269,6 @@ struct GpuDevice_t::State {
     Owned<VkDevice>                  device;
     std::uint32_t                    family    = 0;
     VkQueue                          queue     = VK_NULL_HANDLE;
-    /// With encodes_av1: the family that encodes AV1 and its queue, lent to the AV1 tile encoder.
-    static constexpr std::uint32_t   NO_FAMILY = ~0U;
-    std::uint32_t                    encode_family = NO_FAMILY;
-    VkQueue                          encode_queue  = VK_NULL_HANDLE;
     Owned<VkCommandPool>             command_pool;
     Owned<VkSemaphore>               timeline;
     std::vector<BufferSlot>          buffers;
@@ -403,25 +397,7 @@ bool lists (const std::vector<VkExtensionProperties>& extensions, const char* na
 }
 
 /// Chooses the most preferred device with Vulkan 1.3 and a compute queue; returns why none fits, or nothing.
-/// The queue family of `device` that encodes AV1 (VK_KHR_video_encode_av1), if it has one.
-std::optional<std::uint32_t> av1_encode_family (const InstanceTable& instance, VkPhysicalDevice device)
-{
-    std::uint32_t count = 0;
-    instance.vkGetPhysicalDeviceQueueFamilyProperties2(device, &count, nullptr);
-    std::vector<VkQueueFamilyVideoPropertiesKHR> video(count, {.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR});
-    std::vector<VkQueueFamilyProperties2> families(count, {.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2});
-    for (std::uint32_t family = 0; family < count; ++family) families[family].pNext = &video[family];
-    instance.vkGetPhysicalDeviceQueueFamilyProperties2(device, &count, families.data());
-    for (std::uint32_t family = 0; family < count; ++family)
-        // Transfers too: the open AV1 encoder copies each tile into its source picture on this queue.
-        if ((families[family].queueFamilyProperties.queueFlags & VK_QUEUE_VIDEO_ENCODE_BIT_KHR) != 0 &&
-            (families[family].queueFamilyProperties.queueFlags & VK_QUEUE_TRANSFER_BIT) != 0 &&
-            (video[family].videoCodecOperations & VK_VIDEO_CODEC_OPERATION_ENCODE_AV1_BIT_KHR) != 0)
-            return family;
-    return std::nullopt;
-}
-
-[[nodiscard]] std::string choose_physical_device (State& state, const GpuDeviceDesc& desc)
+[[nodiscard]] std::string choose_physical_device (State& state)
 {
     const auto devices = listed<VkPhysicalDevice>("vkEnumeratePhysicalDevices",
         [&state](std::uint32_t* count, VkPhysicalDevice* items) { return state.instance_table.vkEnumeratePhysicalDevices(state.instance.get(), count, items); });
@@ -438,9 +414,6 @@ std::optional<std::uint32_t> av1_encode_family (const InstanceTable& instance, V
             });
         const auto compute = std::ranges::find_if(families, [](const VkQueueFamilyProperties& family) { return (family.queueFlags & VK_QUEUE_COMPUTE_BIT) != 0; });
         if (compute == families.end()) continue;
-        const std::optional<std::uint32_t> encode = desc.encodes_av1 ? av1_encode_family(state.instance_table, device) : std::nullopt;
-        if (desc.encodes_av1 && (!encode.has_value() || *encode == static_cast<std::uint32_t>(compute - families.begin()))) continue;
-        state.encode_family = encode.value_or(State::NO_FAMILY);
         best           = rank;
         state.physical = device;
         state.family   = static_cast<std::uint32_t>(compute - families.begin());
@@ -448,39 +421,31 @@ std::optional<std::uint32_t> av1_encode_family (const InstanceTable& instance, V
         state.storage_buffers_max = properties.limits.maxPerStageDescriptorStorageBuffers;
     }
     if (state.physical == VK_NULL_HANDLE) {
-        return "no Vulkan device: " + std::to_string(devices.size()) + " physical devices, none with Vulkan 1.3 and a compute queue" +
-               (desc.encodes_av1 ? std::string(" and a queue family of its own that encodes AV1") : std::string());
+        return "no Vulkan device: " + std::to_string(devices.size()) + " physical devices, none with Vulkan 1.3 and a compute queue";
     }
     state.instance_table.vkGetPhysicalDeviceMemoryProperties(state.physical, &state.memory_types);
     return {};
 }
 
 
-void make_device (State& state, const GpuDeviceDesc& desc)
+void make_device (State& state)
 {
     VkPhysicalDeviceVulkan13Features features13{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .synchronization2 = VK_TRUE};
     VkPhysicalDeviceVulkan12Features features12{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &features13, .timelineSemaphore = VK_TRUE};
-    VkPhysicalDeviceVideoEncodeAV1FeaturesKHR av1{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_ENCODE_AV1_FEATURES_KHR, .pNext = &features12,
-                                                  .videoEncodeAV1 = VK_TRUE};
-    const std::array<VkDeviceQueueCreateInfo, 2> queues{
-        VkDeviceQueueCreateInfo{.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = state.family, .queueCount = 1, .pQueuePriorities = &QUEUE_PRIORITY},
-        VkDeviceQueueCreateInfo{.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = state.encode_family, .queueCount = 1, .pQueuePriorities = &QUEUE_PRIORITY}};
+    const VkDeviceQueueCreateInfo queue{.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = state.family, .queueCount = 1,
+                                        .pQueuePriorities = &QUEUE_PRIORITY};
     std::vector<const char*> extensions;
     const auto offered = listed<VkExtensionProperties>("vkEnumerateDeviceExtensionProperties",
         [&state](std::uint32_t* count, VkExtensionProperties* items) { return state.instance_table.vkEnumerateDeviceExtensionProperties(state.physical, nullptr, count, items); });
     if (lists(offered, PORTABILITY_SUBSET)) extensions.push_back(PORTABILITY_SUBSET);
-    if (desc.encodes_av1)
-        for (const char* name : {VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME})
-            extensions.push_back(name);
-    const VkDeviceCreateInfo info{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = desc.encodes_av1 ? static_cast<const void*>(&av1) : &features12,
-                                  .queueCreateInfoCount = desc.encodes_av1 ? 2U : 1U, .pQueueCreateInfos = queues.data(),
+    const VkDeviceCreateInfo info{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &features12,
+                                  .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue,
                                   .enabledExtensionCount = static_cast<std::uint32_t>(extensions.size()), .ppEnabledExtensionNames = extensions.data()};
     VkDevice device = VK_NULL_HANDLE;
     check("vkCreateDevice", state.instance_table.vkCreateDevice(state.physical, &info, nullptr, &device));
     load_device_table(state.table, state.instance_table, device);  // the table first, since the owner destroys the device through it
     *state.device.out(state) = device;
     state.table.vkGetDeviceQueue(device, state.family, 0, &state.queue);
-    if (desc.encodes_av1) state.table.vkGetDeviceQueue(device, state.encode_family, 0, &state.encode_queue);
     const VkCommandPoolCreateInfo pool{.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = state.family};
     check("vkCreateCommandPool", state.table.vkCreateCommandPool(device, &pool, nullptr, state.command_pool.out(state)));
     const VkSemaphoreTypeCreateInfo timeline{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = NO_TICKET};
@@ -488,8 +453,8 @@ void make_device (State& state, const GpuDeviceDesc& desc)
     check("vkCreateSemaphore", state.table.vkCreateSemaphore(device, &semaphore, nullptr, state.timeline.out(state)));
 }
 
-// MemoryFlags names Vulkan's memory property bits (IrisSlideVulkanOwned.hpp), each held equal to Vulkan's here, for this
-// file and IrisSlideVulkanVideo.cpp, which are compiled together.
+// MemoryFlags names Vulkan's memory property bits (vulkan_owned.hpp), each held equal to Vulkan's here, the one file
+// that includes Vulkan's headers.
 static_assert(static_cast<VkMemoryPropertyFlags>(MemoryFlags::DEVICE_LOCAL) == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 static_assert(static_cast<VkMemoryPropertyFlags>(MemoryFlags::HOST_VISIBLE) == VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
 static_assert(static_cast<VkMemoryPropertyFlags>(MemoryFlags::HOST_COHERENT) == VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
@@ -671,9 +636,9 @@ Result create_gpu_device (const GpuDeviceDesc& desc, GpuDevice& device) noexcept
         device.reset();
         auto state = std::make_unique<GpuDevice_t::State>();  // frees what is made so far if a step throws
         absent = make_instance(*state, desc);
-        if (absent.empty()) absent = choose_physical_device(*state, desc);
+        if (absent.empty()) absent = choose_physical_device(*state);
         if (!absent.empty()) return;
-        make_device(*state, desc);
+        make_device(*state);
         state->lost.reserve(LOST_REASON_RESERVE);
         device = std::make_shared<GpuDevice_t>(GpuDevice_t::Key{}, std::move(state));
     });
@@ -762,22 +727,16 @@ Result GpuDevice_t::write_buffer (const Buffer& buffer, std::size_t offset, std:
 
 Result GpuDevice_t::copy_buffer (const Buffer& from, const Buffer& to) noexcept
 {
-    return copy_buffer(from, 0, to, 0, from.bytes());
-}
-
-Result GpuDevice_t::copy_buffer (const Buffer& from, std::size_t from_offset, const Buffer& to, std::size_t to_offset, std::size_t bytes) noexcept
-{
-    return guarded("copy_buffer", [this, &from, from_offset, &to, to_offset, bytes] {
+    return guarded("copy_buffer", [this, &from, &to] {
         State& state = *_state;
         state.check_alive();
         require_own(*this, from, from._device);
         require_own(*this, to, to._device);
         if (&from == &to || from._slot == to._slot) fail("a copy of a buffer of " + std::to_string(from.bytes()) + " bytes onto itself");
-        if (bytes == 0 || from_offset + bytes > from.bytes() || to_offset + bytes > to.bytes())
-            fail("a copy of " + std::to_string(bytes) + " bytes from byte " + std::to_string(from_offset) + " of a buffer of " +
-                 std::to_string(from.bytes()) + " to byte " + std::to_string(to_offset) + " of a buffer of " + std::to_string(to.bytes()));
+        if (from.bytes() > to.bytes())
+            fail("a copy of a buffer of " + std::to_string(from.bytes()) + " bytes into a buffer of " + std::to_string(to.bytes()));
         State::Submission& submission = state.recording();
-        const VkBufferCopy region{.srcOffset = from_offset, .dstOffset = to_offset, .size = bytes};
+        const VkBufferCopy region{.srcOffset = 0, .dstOffset = 0, .size = from.bytes()};
         state.table.vkCmdCopyBuffer(submission.commands, state.buffers[from._slot].buffer.get(), state.buffers[to._slot].buffer.get(), 1, &region);
         state.barrier(submission.commands, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
         state.buffers[from._slot].used = submission.ticket;
@@ -876,57 +835,31 @@ void GpuDevice_t::poll () noexcept
 
 Result GpuDevice_t::mapped (const Buffer& buffer, std::span<const std::byte>& bytes) noexcept
 {
-    std::span<std::byte> writable;
-    const Result result = mapped(buffer, writable);
-    bytes = writable;
-    return result;
-}
-
-Result GpuDevice_t::mapped (const Buffer& buffer, std::span<std::byte>& bytes) noexcept
-{
     return guarded("mapped", [this, &buffer, &bytes] {
         _state->check_alive();
         require_own(*this, buffer, buffer._device);
         if (buffer.memory() != Memory::HOST_COHERENT) fail("a device-local buffer of " + std::to_string(buffer.bytes()) + " bytes, which the host cannot reach");
-        bytes = std::span<std::byte>(_state->buffers[buffer._slot].mapped, buffer.bytes());
+        bytes = std::span<const std::byte>(_state->buffers[buffer._slot].mapped, buffer.bytes());
     });
 }
 
 Result GpuDevice_t::flush (std::chrono::nanoseconds bound) noexcept
 {
-    bool complete = false;
-    const Result waited = wait(_state->last_submitted, bound, complete);
-    if (waited.failed() || complete) return waited;
-    return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT,
-                           "flush: ticket " + std::to_string(_state->last_submitted) + " not complete after " + std::to_string(bound.count()) + " ns");
-}
-
-Result GpuDevice_t::wait (Ticket ticket, std::chrono::nanoseconds bound, bool& complete) noexcept
-{
-    complete = false;
-    return guarded("wait", [this, ticket, bound, &complete] {
+    return guarded("flush", [this, bound] {
         State& state = *_state;
         state.check_alive();
         const VkSemaphore timeline = state.timeline.get();
+        const Ticket ticket = state.last_submitted;
         const VkSemaphoreWaitInfo wait{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &timeline,
                                        .pValues = &ticket};
         const VkResult waited = state.table.vkWaitSemaphores(state.device.get(), &wait, static_cast<std::uint64_t>(std::max(bound.count(), std::int64_t{0})));
-        if (waited == VK_TIMEOUT) return;   // not yet: no failure (complete stays false)
+        if (waited == VK_TIMEOUT) fail("ticket " + std::to_string(ticket) + " not complete after " + std::to_string(bound.count()) + " ns");
         check("vkWaitSemaphores", waited);
-        complete = true;
         state.release_completed();
     });
 }
 
 std::string_view GpuDevice_t::name () const noexcept { return _state->name; }
-
-GpuDevice_t::LentVulkan GpuDevice_t::lent () const noexcept
-{
-    if (_state->encode_family == State::NO_FAMILY) return {};
-    return {.instance = _state->instance.get(), .physical_device = _state->physical, .device = _state->device.get(),
-            .get_instance_proc_addr = reinterpret_cast<void*>(loader().vkGetInstanceProcAddr), .encode_family = _state->encode_family,
-            .encode_queue = _state->encode_queue};
-}
 
 std::uint64_t GpuDevice_t::validation_errors () const noexcept { return _state->validation_errors; }
 

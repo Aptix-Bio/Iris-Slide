@@ -58,7 +58,7 @@ EncoderHandle create (const std::string& source, const std::string& destination,
                                  .concurrency   = IrisSlide::narrowed<std::uint32_t>(concurrency, "concurrency"),
                                  .layer_step    = IrisSlide::narrowed<std::uint32_t>(layer_step, "layer step"),
                                  .effort        = IrisSlide::narrowed<IrisSlide::Effort>(effort, "effort"),
-                                 .write_order   = IrisSlide::write_order_of(write_order),   // RTM Encode_12 (TileWriteOrder_5.15)
+                                 .write_order   = IrisSlide::write_order_of(write_order),   // RTM Encode_12 (CompletionOrder_47.24)
                                  .tier          = IrisSlide::tier_of(tier)};                 // RTM Encode_35
     // RTM Encode_22, Encode_24 (PythonEncodeTrains_32.7): the slide's model, the reference model or
     // none, and whether ONNX Runtime checks it first. A trainer of the caller's own stays C++'s: the
@@ -135,9 +135,9 @@ PYBIND11_MODULE(encoder, m)
           // write it in the log; refused by the core in a build configured without IRIS_SLIDE_ONNX_RUNTIME.
           py::arg("ssim") = CIPHER_DEFAULTS.log_ssim,
           // RTM Encode_35 (EncodeTiers_47.11): appended likewise. Where one-plane AV1 tiles are made: 'first' (the
-          // fastest the build carries that starts), 'parent', 'vulkan' or 'cpu', as the command line's --tier.
+          // fastest the build carries that starts), 'parent' or 'cpu', as the command line's --tier.
           py::arg("tier") = std::string(IrisSlide::tier_name(DEFAULTS.tier)),
-          // RTM Encode_12 (TileWriteOrder_5.15): appended likewise. The tiles' order in the file, 'row' (the same
+          // RTM Encode_12 (CompletionOrder_47.24): appended likewise. The tiles' order in the file, 'row' (the same
           // bytes every run) or 'completion', as the command line's --write-order.
           py::arg("write_order") = std::string("row"));
     m.def("dispatch_encoder", [](const EncoderHandle& e) { raise_if_failed(IrisSlide::dispatch_encoder(e.encoder)); },

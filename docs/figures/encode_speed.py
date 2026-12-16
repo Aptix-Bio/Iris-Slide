@@ -40,7 +40,9 @@ def main() -> None:
     means = [sum(s["seconds"][b["key"]] for s in slides) / gigabytes for b in builds]   # the set's seconds per GB
     spread = [[m - min(rates[b["key"]]) for m, b in zip(means, builds)], [max(rates[b["key"]]) - m for m, b in zip(means, builds)]]
     axis.barh(rows, means, height=BAR_HEIGHT, color=LIGHT["av1"])
-    axis.errorbar(means, rows, xerr=spread, fmt="none", ecolor=LIGHT["ink"], elinewidth=1.2, capsize=CAP)
+    bars = axis.errorbar(means, rows, xerr=spread, fmt="none", ecolor=LIGHT["ink"], elinewidth=1.2, capsize=CAP)
+    for collection in bars.lines[2]:   # the spread's lines, named for what they draw in place of matplotlib's numbered id
+        collection.set_gid("spread")
     axis.set_yticks(rows, [b["name"] for b in builds], fontsize=10)   # each build's detail is docs/encoding.md's
     for row, build, m in zip(rows, builds, means):
         high = max(rates[build["key"]])

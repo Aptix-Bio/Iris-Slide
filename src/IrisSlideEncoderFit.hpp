@@ -123,7 +123,7 @@ struct TensorBatch {
 
 /// A run of the slide's model on a TensorBatch: it calls @p done once, from any thread, before it returns or after, as
 /// a ModelInference does; one that throws has not called it. Called on the encoder's workers, several at once.
-using TensorInference = std::function<void(const TensorBatch& batch, InferenceDone done)>;
+using TensorInference = std::function<void(const TensorBatch& batch, InferenceDone on_inferred)>;
 
 // RTM Encode_29 (DeviceInference_45.27)
 /// @p run, the model's run on the contract's tensors (ONNX Runtime's), as a ModelInference for tiles

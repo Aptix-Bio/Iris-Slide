@@ -37,7 +37,7 @@ static_assert(AV1_FASTEST_CPU_USED == EFFORT_MAX, "each effort is one of libaom'
 // RTM Encode_16 (Av1AllIntra_47.3)
 /// libaom's speed for a tile of one focal plane at effort 0, in its all-intra usage (0 slowest, 9 fastest).
 /// Picked 2026-12-12 from a sweep of whole encodes (av1, quality 80, the default cipher, M5 Pro, 18 threads)
-/// against good-quality speed 6: at 8, RMS2272 took 28.0 s against 83.7, RMS2252 22.4 s against 86.9 and
+/// against good-quality speed 6: at 8, RMS2272 (a case of the public RMS-Mutation-Prediction collection, D27) took 28.0 s against 83.7, RMS2252 22.4 s against 86.9 and
 /// RMS2279 17.3 s against 50.4, for 8.0%, 0.2% and 2.8% more bytes and a final PSNR 0.02, 0.05 and 0.17 dB
 /// lower; at 9, 15.8%, 5.3% and 7.1% more bytes (the encode-speed analysis, 2026-12-12).
 constexpr int AV1_ALL_INTRA_FASTEST_CPU_USED = 8;

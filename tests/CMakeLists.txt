@@ -55,13 +55,12 @@ if (IRIS_BUILD_ENCODER)
         PRIVATE ${IrisSlideEncoderDependencies} Catch2::Catch2WithMain)
     catch_discover_tests(IrisSlideDeviceHookTests PROPERTIES TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
 endif()
-# RTM Encode_36, Encode_37: the open build's one device, the AV1 encode queue it lends, and Iris-HTJ2K's GPU stages
-# on it, each held to its CPU kernel, under the Khronos validation layer: the Vulkan SDK's, added to the loader's search
-# where VULKAN_SDK names one.
-if (IRIS_BUILD_ENCODER AND IRIS_SLIDE_VULKAN_VIDEO AND IRIS_SLIDE_USE_IRIS_HTJ2K)
-    add_executable(IrisSlideGpuDeviceTests ${SLIDE_SOURCE_DIR}/IrisSlideGpuDevice.cpp gpu_device_test.cpp)
+# RTM Decode_16: the tests' Vulkan device (gpu_test_device.cpp) and Iris-HTJ2K's GPU stages on it, each held to its CPU
+# kernel, under the Khronos validation layer: the Vulkan SDK's, added to the loader's search where VULKAN_SDK names one.
+# The library makes no GPU device (ARCHITECTURE D48), so the device is built here alone.
+if (IRIS_BUILD_ENCODER AND IRIS_SLIDE_GPU_TESTS AND IRIS_SLIDE_USE_IRIS_HTJ2K)
+    add_executable(IrisSlideGpuDeviceTests gpu_test_device.cpp gpu_device_test.cpp)
     iris_slide_compile_settings(IrisSlideGpuDeviceTests)
-    target_include_directories(IrisSlideGpuDeviceTests PRIVATE ${SLIDE_SOURCE_DIR})
     target_link_libraries(IrisSlideGpuDeviceTests PRIVATE Iris::Htj2k Iris::IrisHeaders Vulkan::Headers Catch2::Catch2WithMain)
     set(gpu_test_environment "")
     if (DEFINED ENV{VULKAN_SDK})

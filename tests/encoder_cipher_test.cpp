@@ -109,9 +109,9 @@ struct Seen {
 IrisSlide::TrainedModel stub_model()
 {
     return {.onnx = stub_onnx(),
-            .correct = [](const IrisSlide::InferenceBatch& batch, const IrisSlide::InferenceDone& done) {
+            .correct = [](const IrisSlide::InferenceBatch& batch, const IrisSlide::InferenceDone& on_inferred) {
                 std::fill(batch.corrections.begin(), batch.corrections.end(), 0.0F);
-                done(Iris::Result::success());
+                on_inferred(Iris::Result::success());
             }};
 }
 
@@ -198,8 +198,8 @@ TEST_CASE("The encoder lets go of a caller's trainer once it has called it and o
             .trainer = [trainer_token, inference_token](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
                 IrisSlide::TrainedModel model = stub_model();
                 model.correct = [inference_token, stub = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
-                                                                                IrisSlide::InferenceDone done) {
-                    stub(batch, std::move(done));
+                                                                                IrisSlide::InferenceDone on_inferred) {
+                    stub(batch, std::move(on_inferred));
                 };
                 trained(Iris::Result::success(), std::move(model));
             }};
@@ -227,9 +227,9 @@ bool expires_within(const std::weak_ptr<const void>& held)
 IrisSlide::TrainedModel failing_model(std::shared_ptr<int> token, std::shared_ptr<std::atomic<bool>> go)
 {
     return {.onnx = stub_onnx(),
-            .correct = [token = std::move(token), go = std::move(go)](const IrisSlide::InferenceBatch&, const IrisSlide::InferenceDone& done) {
+            .correct = [token = std::move(token), go = std::move(go)](const IrisSlide::InferenceBatch&, const IrisSlide::InferenceDone& on_inferred) {
                 while (!go->load()) std::this_thread::sleep_for(encoder_test::POLL);
-                done(Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "the inference failed"));
+                on_inferred(Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "the inference failed"));
             }};
 }
 
@@ -359,14 +359,14 @@ TEST_CASE("A model's run takes each batch as the contract's binary16 tensors, B 
     std::vector<std::uint16_t> seen;
     std::vector<std::thread> threads;
     const IrisSlide::ModelInference inference = IrisSlide::tensor_inference(
-        [&seen, &threads](const IrisSlide::TensorBatch& batch, IrisSlide::InferenceDone done) {
+        [&seen, &threads](const IrisSlide::TensorBatch& batch, IrisSlide::InferenceDone on_inferred) {
             seen.assign(batch.input.begin(), batch.input.end());
             CHECK(batch.tiles == TILES);
             // Completed from a thread of its own after the call returns, as a device's run is.
-            threads.emplace_back([batch, done = std::move(done)] {
+            threads.emplace_back([batch, on_inferred = std::move(on_inferred)] {
                 for (std::size_t at = 0; at < batch.corrections.size(); ++at)
                     batch.corrections[at] = Iris::File::float_to_half(static_cast<float>(at % 97) / 1024.F);
-                done(Iris::Result::success());
+                on_inferred(Iris::Result::success());
             });
         },
         LENGTH);
@@ -407,15 +407,15 @@ TEST_CASE("A model's run takes each batch as the contract's binary16 tensors, B 
         CHECK(last.failed());
         CHECK_THAT(last.message, ContainsSubstring(names));
     };
-    const auto writes_nan = [](const IrisSlide::TensorBatch& batch, const IrisSlide::InferenceDone& done) {
+    const auto writes_nan = [](const IrisSlide::TensorBatch& batch, const IrisSlide::InferenceDone& on_inferred) {
         std::fill(batch.corrections.begin(), batch.corrections.end(), std::uint16_t {0x7E00});   // binary16's quiet NaN
-        done(Iris::Result::success());
+        on_inferred(Iris::Result::success());
     };
     fails(writes_nan, LENGTH, 1, "not finite");
     fails([](const IrisSlide::TensorBatch&, const IrisSlide::InferenceDone&) { throw std::runtime_error("the device was lost"); }, LENGTH, 1,
           "the device was lost");
-    fails([](const IrisSlide::TensorBatch&, const IrisSlide::InferenceDone& done) {
-              done(Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "the run failed"));
+    fails([](const IrisSlide::TensorBatch&, const IrisSlide::InferenceDone& on_inferred) {
+              on_inferred(Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "the run failed"));
               throw std::runtime_error("thrown after its completion");
           },
           LENGTH, 1, "the run failed");
@@ -460,8 +460,8 @@ TEST_CASE("An inference that holds its own encoder is let go after a failed enco
             .trainer = [token, go, slot](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
                 IrisSlide::TrainedModel model = failing_model(token, go);
                 model.correct = [slot, failing = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
-                                                                          IrisSlide::InferenceDone done) {
-                    failing(batch, std::move(done));
+                                                                          IrisSlide::InferenceDone on_inferred) {
+                    failing(batch, std::move(on_inferred));
                 };
                 trained(Iris::Result::success(), std::move(model));
             }};
@@ -596,17 +596,17 @@ IrisSlide::ModelTrainer batched_trainer(std::uint32_t batch_tiles, std::shared_p
         model.batch_tiles = batch_tiles;
         if (device)
             model.correct = [device, inference = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
-                                                                            IrisSlide::InferenceDone done) {
+                                                                            IrisSlide::InferenceDone on_inferred) {
                 const std::lock_guard lock(device->mutex);
                 const bool is_held = device->calls.size() >= device->free_calls;
                 device->calls.push_back(batch.tiles);
                 // The thread names the device and owns no share of it: the test owns it, and its
                 // destructor joins the threads, which a thread holding the last share would join itself.
                 PlayedDevice* const played = device.get();
-                device->threads.emplace_back([played, is_held, inference, batch, done = std::move(done)] {
+                device->threads.emplace_back([played, is_held, inference, batch, on_inferred = std::move(on_inferred)] {
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     while (is_held && played->held.load()) std::this_thread::sleep_for(encoder_test::POLL);
-                    inference(batch, done);
+                    inference(batch, on_inferred);
                 });
             };
         trained(Iris::Result::success(), std::move(model));
@@ -645,6 +645,11 @@ TEST_CASE("Every encode writes a log beside the slide with its finest layer's fi
         const double model = std::stod(value_of(lines, "network_psnr_db"));
         const double final_psnr = std::stod(value_of(lines, "final_psnr_db"));
         CHECK(std::isfinite(decoded));
+        // TissueWeighted_47.7: each pixel counted by its opacity, so the glass, the right half and all but lossless,
+        // adds little to the tissue-weighted PSNR and lifts the whole tile's.
+        const double tissue_decoded = std::stod(value_of(lines, "decoded_tissue_psnr_db"));
+        INFO("decoded " << decoded << " dB, its tissue " << tissue_decoded << " dB");
+        CHECK(tissue_decoded < decoded);
         INFO("against the lossless source: decoded " << decoded << " dB, the model " << model << " dB, final " << final_psnr << " dB");
         CHECK(model > decoded + MIN_MODEL_GAIN_DB);   // the model corrects the tiles toward their source
         CHECK(final_psnr >= model - 0.01);   // the codebook's entry 0 leaves a cell as the model made it
@@ -916,8 +921,8 @@ TEST_CASE("A late completion whose model's inference holds the encoder's last ha
     const std::weak_ptr<const void> held = encoder;
     IrisSlide::TrainedModel model = stub_model();
     model.correct = [encoder = std::move(encoder), stub = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
-                                                                                  IrisSlide::InferenceDone done) {
-        stub(batch, std::move(done));
+                                                                                  IrisSlide::InferenceDone on_inferred) {
+        stub(batch, std::move(on_inferred));
     };   // the test holds no handle: the model's inference holds the last
     const auto returned = std::make_shared<std::atomic<bool>>(false);
     std::thread([kept, model = std::move(model), returned]() mutable noexcept {
@@ -1079,12 +1084,12 @@ TEST_CASE("The seal lets go of an inference only once every call into it has ret
                         const auto sentinel = std::make_shared<CallSentinel>(CallSentinel {.watch = watch});
                         model.batch_tiles = 8;
                         model.correct = [sentinel, inference = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
-                                                                                         IrisSlide::InferenceDone done) {
+                                                                                         IrisSlide::InferenceDone on_inferred) {
                             // The call's own handle: what follows the completion reads nothing of the closure.
                             const std::shared_ptr<CallWatch> own = sentinel->watch;
                             own->in_calls.fetch_add(1);
                             const bool is_first = own->calls.fetch_add(1) == 0;
-                            std::thread([&inference, &batch, &done] { inference(batch, done); }).join();
+                            std::thread([&inference, &batch, &on_inferred] { inference(batch, on_inferred); }).join();
                             while (is_first && own->hold_first.load()) std::this_thread::sleep_for(encoder_test::POLL);
                             own->in_calls.fetch_sub(1);
                         };
@@ -1121,8 +1126,8 @@ TEST_CASE("An interrupted encode lets go of an inference that holds its encoder 
             .trainer = [batched, slot](const IrisSlide::ModelTrainingInfo& info, IrisSlide::ModelTrained trained) {
                 batched(info, [slot, trained](Iris::Result result, IrisSlide::TrainedModel model) {
                     model.correct = [slot, inference = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
-                                                                                IrisSlide::InferenceDone done) {
-                        inference(batch, std::move(done));
+                                                                                IrisSlide::InferenceDone on_inferred) {
+                        inference(batch, std::move(on_inferred));
                     };
                     trained(std::move(result), std::move(model));
                 });

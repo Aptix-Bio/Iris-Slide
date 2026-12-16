@@ -19,6 +19,8 @@ endif()
 # Where more than one file is allowed, the comment above the entry gives the reason one translation unit cannot hold it.
 set(confined
     "ONNX and protobuf~#include *[<\"](onnx/|google/protobuf)~src/IrisSlideModelGraph.cpp"
+    # tests/onnx_test_support.cpp: the tests' one unit that reads models through ONNX Runtime, to check the graphs the
+    # library writes with the runtime itself, apart from src/IrisSlideOnnx.cpp, which only runs the slide's model.
     "ONNX Runtime~#include *[<\"]onnxruntime~src/IrisSlideOnnx.cpp,tests/onnx_test_support.cpp"
     # tests/aom_support.hpp: av1_decode_test.cpp and tile_read_test.cpp each describe the foreign streams they refuse
     # in libaom's own enumerations (aom_img_fmt_t, the matrix and the range), which are the header's interface, so the
@@ -30,23 +32,26 @@ set(confined
     # (DAV1D_FRAME_TYPE_KEY, DAV1D_MC_BT601, DAV1D_PIXEL_LAYOUT_I420), the values its checks compare against.
     "dav1d~#include *[<\"]dav1d/~src/IrisSlideAv1Decode.cpp,tests/dav1d_support.hpp,tests/av1_tiles_test.cpp"
     "libyuv~#include *[<\"]libyuv~src/IrisSlideAv1Tiles.cpp"
+    # tests/openjpeg_frames_test.cpp and tests/htj2k_openjpeg_test.cpp each write their codestreams with OpenJPEG's
+    # encoder (opj_create_compress), which src/IrisSlideOpenJpeg.cpp, a decoder, does not reach.
     "OpenJPEG~#include *[<\"](openjpeg|opj_)~src/IrisSlideOpenJpeg.cpp,tests/openjpeg_frames_test.cpp,tests/htj2k_openjpeg_test.cpp"
+    # tests/local_slides_test.cpp: it reads a real instance's attributes and frames through libdicom (dcm_dataset_get,
+    # dcm_filehandle_read_frame) to compare with what the encoder's source reads of the same instance.
     "libdicom~#include *[<\"](dicom\\.h|dicom/)~src/IrisSlideDicomSeries.cpp,tests/local_slides_test.cpp"
+    # tests/jpeg_frames_test.cpp: it writes its 8- and 12-bit JPEG frames with libjpeg-turbo's encoder (tj3Compress12),
+    # which src/IrisSlideJpegFrames.cpp, a decoder, does not reach.
     "libjpeg-turbo~#include *[<\"](turbojpeg|jpeglib|jerror|jconfig|jmorecfg)~src/IrisSlideJpegFrames.cpp,tests/jpeg_frames_test.cpp"
     "libavif~#include *[<\"]avif/~src/IrisSlideContext.cpp"
     "libpng~#include *[<\"]png\\.h~src/IrisSlideContext.cpp"
-    # Iris-HTJ2K: src/IrisSlideSource.cpp decodes HTJ2K source frames on the CPU through IrisHtj2k.hpp. The open build's
-    # device offers Iris-HTJ2K's GPU stages, so its interface is Iris-HTJ2K's device types (BufferDesc, Memory,
-    # PipelineDesc, Dispatch): src/IrisSlideGpuDevice.hpp includes IrisHtj2kDevice.hpp for them. Each test checks one of
-    # those against the library itself: tests/gpu_device_test.cpp the device's stages, tests/htj2k_openjpeg_test.cpp the
-    # CPU decode against OpenJPEG.
-    "Iris-HTJ2K~#include *[<\"]IrisHtj2k~src/IrisSlideSource.cpp,src/IrisSlideGpuDevice.hpp,tests/gpu_device_test.cpp,tests/htj2k_openjpeg_test.cpp"
-    # Vulkan: its headers alone, loaded at run time (VK_NO_PROTOTYPES), so no Vulkan library is linked. Two units drive
-    # it, each through its own entry-point table: src/IrisSlideGpuDevice.cpp owns the instance and the device, and
-    # src/IrisSlideVulkanVideo.cpp the AV1 encoder's session on the encode queue the device lends. The device is also
-    # built without the encoder, into its own test executable (IrisSlideGpuDeviceTests, tests/CMakeLists.txt), which one
-    # unit holding both would prevent.
-    "Vulkan~#include *[<\"]vulkan/~src/IrisSlideGpuDevice.cpp,src/IrisSlideVulkanVideo.cpp")
+    # Iris-HTJ2K: src/IrisSlideSource.cpp decodes HTJ2K source frames on the CPU through IrisHtj2k.hpp. The tests' device
+    # offers Iris-HTJ2K's GPU stages, so its interface is Iris-HTJ2K's device types (BufferDesc, Memory, PipelineDesc,
+    # Dispatch): tests/gpu_test_device.hpp includes IrisHtj2kDevice.hpp for them. Each test checks one of those against the
+    # library itself: tests/gpu_device_test.cpp the GPU stages, tests/htj2k_openjpeg_test.cpp the CPU decode against
+    # OpenJPEG.
+    "Iris-HTJ2K~#include *[<\"]IrisHtj2k~src/IrisSlideSource.cpp,tests/gpu_test_device.hpp,tests/gpu_device_test.cpp,tests/htj2k_openjpeg_test.cpp"
+    # Vulkan: its headers alone, loaded at run time (VK_NO_PROTOTYPES), so no Vulkan library is linked. The library makes
+    # no GPU device (ARCHITECTURE D48); one test unit drives Vulkan, the tests' device, through its own entry-point table.
+    "Vulkan~#include *[<\"]vulkan/~tests/gpu_test_device.cpp")
 
 file(GLOB_RECURSE sources RELATIVE "${SOURCE}"
      "${SOURCE}/src/*.cpp" "${SOURCE}/src/*.hpp" "${SOURCE}/src/*.h" "${SOURCE}/src/*.mm"

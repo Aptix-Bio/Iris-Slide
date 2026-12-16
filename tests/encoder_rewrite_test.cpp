@@ -3,14 +3,18 @@
 // layer by the 2x reduction until the slide fits one tile, compresses each tile, and writes them
 // through IFE's Builder in a fixed order, so the same source and options give the same bytes; every
 // resident buffer is charged to one byte budget; every call returns a Result.
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <random>
 #include <span>
 #include <string>
@@ -45,6 +49,7 @@ namespace {
 constexpr std::size_t RGBA = IrisSlide::RGBA_BYTES;
 constexpr std::uint8_t WHITE = 0xFF;
 constexpr double JPEG_PSNR_FLOOR_DB = 35.0;   // quality 90, 4:2:2 on a smooth pattern
+constexpr std::uint32_t LATE_WORKERS = 4;     // at least this many workers, so others make tiles while the first is held
 
 /// A smooth synthetic slide with fine texture, white beyond its extent.
 class PatternSource final : public IrisSlide::Source {
@@ -90,25 +95,79 @@ private:
     PatternSource _pattern;
 };
 
+/// A PatternSource that holds back its first tile, (0, 0), until LATE_TILE_AFTER other tiles are read (or LATE_TILE_WAIT
+/// has passed), so an encode on several workers makes that tile after others.
+class LateFirstTileSource final : public IrisSlide::Source {
+public:
+    static constexpr std::uint32_t LATE_TILE_AFTER = 16;
+    static constexpr std::chrono::seconds LATE_TILE_WAIT {10};
+    explicit LateFirstTileSource(IrisSlide::LayerSize size) : _pattern(size) {}
+    IrisSlide::LayerSize size() const noexcept override { return _pattern.size(); }
+    const IrisSlide::SourceMeasurements& measurements() const noexcept override { return _pattern.measurements(); }
+    std::uint32_t planes() const noexcept override { return 1; }
+    std::uint64_t read_scratch_bytes() const noexcept override { return 0; }
+    void read_tile(std::uint32_t x, std::uint32_t y, std::span<std::uint8_t> rgba) override
+    {
+        const bool is_first = x == 0 && y == 0;
+        if (is_first) {
+            std::unique_lock lock(_mutex);
+            _others_read.wait_for(lock, LATE_TILE_WAIT, [this] { return _read >= LATE_TILE_AFTER; });
+        }
+        _pattern.read_tile(x, y, rgba);
+        if (!is_first) {
+            {
+                const std::lock_guard lock(_mutex);
+                ++_read;
+            }
+            _others_read.notify_all();
+        }
+    }
+private:
+    PatternSource           _pattern;
+    std::mutex              _mutex;
+    std::condition_variable _others_read;
+    std::uint32_t           _read = 0;
+};
+
+/// Where tile @p tile of @p layer lies in @p slide's file: its stream's address in the slide's mapping.
+const std::uint8_t* stream_of(const IrisSlide::Slide& slide, std::uint32_t layer, std::uint32_t tile)
+{
+    IrisSlide::TileGetInfo got;
+    REQUIRE(IrisSlide::get_tile({.slide = slide, .layer = layer, .tile = tile}, got).succeeded());
+    REQUIRE(got.stream);
+    return static_cast<const std::uint8_t*>(got.stream->data());
+}
+
+/// Which of @p layer's tiles 0 to @p tiles - 1 lies first in @p slide's file.
+std::uint32_t first_stream(const IrisSlide::Slide& slide, std::uint32_t layer, std::uint32_t tiles)
+{
+    std::uint32_t first = 0;
+    for (std::uint32_t tile = 1; tile < tiles; ++tile)
+        if (stream_of(slide, layer, tile) < stream_of(slide, layer, first)) first = tile;
+    return first;
+}
+
 /// The files @p folder holds, hidden ones included.
 std::size_t files_in(const std::filesystem::path& folder)
 {
     return static_cast<std::size_t>(std::distance(std::filesystem::directory_iterator(folder), std::filesystem::directory_iterator()));
 }
 
-/// Encodes a PatternSource of @p size into @p folder and waits for it to end.
+/// Encodes @p source, a PatternSource of @p size where none is given, into @p folder and waits for it to end.
 IrisSlide::EncoderProgress encode(IrisSlide::LayerSize size, const std::filesystem::path& folder,
                                 std::uint64_t budget = 0, std::uint32_t concurrency = std::thread::hardware_concurrency(),
                                 std::uint32_t layer_step = 2, IrisSlide::Encoding encoding = IrisSlide::TILE_ENCODING_JPEG,
-                                IrisSlide::TileWriteOrder write_order = IrisSlide::TileWriteOrder::ROW_ORDER)
+                                IrisSlide::TileWriteOrder write_order = IrisSlide::TileWriteOrder::ROW_ORDER,
+                                std::unique_ptr<IrisSlide::Source> source = nullptr)
 {
+    if (!source) source = std::make_unique<PatternSource>(size);
     IrisSlide::Encoder encoder;
     IrisSlide::EncoderDesc desc {.source = folder / "pattern.dcm", .destination = folder,
                                  .memory_budget = budget, .concurrency = concurrency, .layer_step = layer_step};
     desc.encoding = encoding;
     desc.write_order = write_order;
     if (encoding == IrisSlide::TILE_ENCODING_AV1) desc.subsampling = IrisSlide::SUBSAMPLE_420;   // AV1 is 4:2:0 alone (D22)
-    const auto created = IrisSlide::create_encoder(desc, NO_CIPHER, std::make_unique<PatternSource>(size), encoder);
+    const auto created = IrisSlide::create_encoder(desc, NO_CIPHER, std::move(source), encoder);
     INFO(created.message);
     REQUIRE(created.succeeded());
     const auto started = IrisSlide::dispatch_encoder(encoder);
@@ -387,13 +446,15 @@ TEST_CASE("A dispatch that cannot make its file fails, and the encoder can still
 
 TEST_CASE("Completion order writes the tiles row order writes, in another order", "[Encode_12]")
 {
-    // TileWriteOrder_5.15 (decided 2026-12-13): each tile written as it is made, for an encode the write limits. The file
-    // is the same size and every tile of every layer reads back as row order's; only where each lies differs.
+    // CompletionOrder_47.24 (decided 2026-12-13): each tile written as it is made, for an encode the write limits. The file
+    // is the same size and every tile of every layer reads back as row order's; only where each lies differs. The source
+    // holds back its first tile, so completion order writes another of the finest layer's tiles before it, and row order none.
     const ScratchFolder rows, completion;
     const IrisSlide::LayerSize size {.width = 2300, .height = 2100};
     const auto a = encode(size, rows.path);
-    const auto b = encode(size, completion.path, 0, std::thread::hardware_concurrency(), 2, IrisSlide::TILE_ENCODING_JPEG,
-                          IrisSlide::TileWriteOrder::COMPLETION_ORDER);
+    const auto b = encode(size, completion.path, 0, std::max(LATE_WORKERS, std::thread::hardware_concurrency()), 2,
+                          IrisSlide::TILE_ENCODING_JPEG, IrisSlide::TileWriteOrder::COMPLETION_ORDER,
+                          std::make_unique<LateFirstTileSource>(size));
     CHECK(std::filesystem::file_size(a.file) == std::filesystem::file_size(b.file));
     const auto slide_a = IrisSlide::open_slide({.filePath = a.file.string()});
     const auto slide_b = IrisSlide::open_slide({.filePath = b.file.string()});
@@ -413,6 +474,10 @@ TEST_CASE("Completion order writes the tiles row order writes, in another order"
             ++tiles;
         }
     CHECK(tiles == 1 + 4 + 9 + 25 + 81);
+    const std::uint32_t finest = std::uint32_t(info.extent.layers.size()) - 1;
+    const std::uint32_t finest_tiles = info.extent.layers[finest].xTiles * info.extent.layers[finest].yTiles;
+    CHECK(first_stream(slide_a, finest, finest_tiles) == 0);
+    CHECK(first_stream(slide_b, finest, finest_tiles) != 0);
 }
 
 TEST_CASE("One worker and every worker give the same bytes", "[Encode_12]")

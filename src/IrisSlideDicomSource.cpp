@@ -105,7 +105,7 @@ void DicomSource::decode_frame_rgb (std::uint32_t column, std::uint32_t row, std
                  _grid.frame, rgb);
 }
 
-// RTM Encode_36
+// RTM Encode_34
 std::span<const std::uint8_t> DicomSource::frame_codestream (std::uint32_t column, std::uint32_t row, std::uint32_t plane,
                                                            std::vector<std::uint8_t>& joined)
 {

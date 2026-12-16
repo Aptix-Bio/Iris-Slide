@@ -4,7 +4,7 @@ Copyright &copy; 2025 Iris Developers, 2026 Aptix Bio; MIT Software License.
 
 Iris Slide is the open-source decoder and encoder of Iris whole slide image files, maintained at [Aptix-Bio](https://github.com/Aptix-Bio/Iris-Slide). It provides:
 - Reading and writing Iris whole slide image (WSI) files (*.iris*)
-- Decoding tile image data, and JPEG or AV1 associated images
+- Decoding tile image data, and JPEG or AVIF associated images
 - [Enhancing the quality](#the-slides-model-and-codebook) of slide image tiles relative to lossless sources
 
 This repository provides extremely fast slide access through a simple API. Available as:
@@ -93,7 +93,7 @@ The options most encodes set; [every option](docs/encoding.md#options) is in the
 | `outdir` | `-o, --outdir` | the source's folder | where `<source stem>.<encoding>.iris` is written |
 | `encoding` | `-e, --encoding` | `av1` | the tile encoding, `av1` or `jpeg` |
 | `quality` | `-q, --quality` | 80 | base quality before enhancement, 1 to 100 |
-| `tier` | `--tier` | `first` | where one-plane AV1 tiles are made: `first` (the fastest the build carries that starts), `parent`, `vulkan` or `cpu` ([Encoding Speed](#encoding-speed)) |
+| `tier` | `--tier` | `first` | where one-plane AV1 tiles are made: `first` (the fastest the build carries that starts), `parent` or `cpu` ([Encoding Speed](#encoding-speed)) |
 | `concurrency` | `-c, --concurrency` | every core | worker threads |
 | `model` | `--model` | `reference` | the slide's enhancements model, `reference` or `none` |
 

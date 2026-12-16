@@ -6,10 +6,6 @@
    "name": "CPU"
   },
   {
-   "key": "gpu",
-   "name": "GPU (open source)"
-  },
-  {
    "key": "core",
    "name": "Iris-Core (proprietary)"
   }
@@ -18,12 +14,10 @@
   {
    "slide": "RMS2176",
    "seconds": {
-    "gpu": 43.8,
     "cpu": 62.0,
     "core": 10.2
    },
    "cpu_seconds": {
-    "gpu": 500.0,
     "cpu": 839.0,
     "core": 29.0
    },
@@ -32,12 +26,10 @@
   {
    "slide": "RMS2191",
    "seconds": {
-    "gpu": 58.9,
     "cpu": 89.3,
     "core": 14.2
    },
    "cpu_seconds": {
-    "gpu": 723.0,
     "cpu": 1248.0,
     "core": 33.0
    },
@@ -46,12 +38,10 @@
   {
    "slide": "RMS2252",
    "seconds": {
-    "gpu": 52.9,
     "cpu": 70.1,
     "core": 10.1
    },
    "cpu_seconds": {
-    "gpu": 607.0,
     "cpu": 992.0,
     "core": 30.0
    },
@@ -60,12 +50,10 @@
   {
    "slide": "RMS2272",
    "seconds": {
-    "gpu": 74.1,
     "cpu": 100.6,
     "core": 16.1
    },
    "cpu_seconds": {
-    "gpu": 890.0,
     "cpu": 1343.0,
     "core": 33.0
    },
@@ -74,12 +62,10 @@
   {
    "slide": "RMS2279",
    "seconds": {
-    "gpu": 36.6,
     "cpu": 54.8,
     "core": 9.1
    },
    "cpu_seconds": {
-    "gpu": 446.0,
     "cpu": 767.0,
     "core": 28.0
    },
@@ -88,12 +74,10 @@
   {
    "slide": "RMS2283",
    "seconds": {
-    "gpu": 59.9,
     "cpu": 94.5,
     "core": 12.1
    },
    "cpu_seconds": {
-    "gpu": 738.0,
     "cpu": 1326.0,
     "core": 30.0
    },
@@ -102,12 +86,10 @@
   {
    "slide": "RMS2293",
    "seconds": {
-    "gpu": 54.9,
     "cpu": 79.2,
     "core": 12.1
    },
    "cpu_seconds": {
-    "gpu": 666.0,
     "cpu": 1111.0,
     "core": 31.0
    },
@@ -116,12 +98,10 @@
   {
    "slide": "RMS2366",
    "seconds": {
-    "gpu": 68.1,
     "cpu": 109.8,
     "core": 14.1
    },
    "cpu_seconds": {
-    "gpu": 800.0,
     "cpu": 1494.0,
     "core": 32.0
    },
@@ -130,12 +110,10 @@
   {
    "slide": "RMS2402",
    "seconds": {
-    "gpu": 35.5,
     "cpu": 44.6,
     "core": 9.1
    },
    "cpu_seconds": {
-    "gpu": 444.0,
     "cpu": 600.0,
     "core": 28.0
    },
@@ -144,12 +122,10 @@
   {
    "slide": "RMS2408",
    "seconds": {
-    "gpu": 43.6,
     "cpu": 52.8,
     "core": 10.1
    },
    "cpu_seconds": {
-    "gpu": 536.0,
     "cpu": 713.0,
     "core": 29.0
    },
@@ -158,12 +134,10 @@
   {
    "slide": "RMS2417",
    "seconds": {
-    "gpu": 40.6,
     "cpu": 57.9,
     "core": 10.1
    },
    "cpu_seconds": {
-    "gpu": 495.0,
     "cpu": 805.0,
     "core": 30.0
    },
@@ -172,12 +146,10 @@
   {
    "slide": "RMS2449",
    "seconds": {
-    "gpu": 75.2,
     "cpu": 110.7,
     "core": 14.1
    },
    "cpu_seconds": {
-    "gpu": 913.0,
     "cpu": 1535.0,
     "core": 34.0
    },
@@ -186,12 +158,10 @@
   {
    "slide": "RMS2485",
    "seconds": {
-    "gpu": 39.6,
     "cpu": 45.7,
     "core": 9.1
    },
    "cpu_seconds": {
-    "gpu": 461.0,
     "cpu": 630.0,
     "core": 28.0
    },
@@ -200,12 +170,10 @@
   {
    "slide": "RMS2494",
    "seconds": {
-    "gpu": 41.6,
     "cpu": 62.1,
     "core": 10.1
    },
    "cpu_seconds": {
-    "gpu": 503.0,
     "cpu": 872.0,
     "core": 29.0
    },
@@ -214,12 +182,10 @@
   {
    "slide": "RMS2508",
    "seconds": {
-    "gpu": 47.8,
     "cpu": 63.0,
     "core": 11.1
    },
    "cpu_seconds": {
-    "gpu": 587.0,
     "cpu": 881.0,
     "core": 29.0
    },

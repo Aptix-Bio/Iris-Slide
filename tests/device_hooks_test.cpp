@@ -6,7 +6,11 @@
 // batch and completes each batch from a thread of its own, as a GPU's would, with no correction at all. The tests check
 // the reference model trains and runs there and nowhere else, and the slide carries the device's weights.
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <map>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -21,6 +25,12 @@
 #include "IrisSlideDeviceHooks.hpp"
 #include "IrisSlideEncoderFit.hpp"   // DEVICE_TILES_PER_STEP
 #include "IrisSlideCell.hpp"
+#include "IrisBuffer.hpp"
+#include "IrisSlideAv1Decode.hpp"
+#include "IrisSlideAv1Tiles.hpp"
+#include "IrisSlideFidelity.hpp"
+#include "IrisSlideModel.hpp"
+#include "IrisSlideReduce.hpp"
 #include "encoder_log.hpp"
 #include "encoder_test_support.hpp"
 #include "tissue_source.hpp"
@@ -53,6 +63,197 @@ PlayedDevice& device()
     static PlayedDevice played;
     return played;
 }
+
+/// The played device's tiles (RTM Encode_34): its slots in host memory, RGBA8 tiles, an empty one free; each frame piece's
+/// tile key and the slot it named; and what each hook did, for the test to read. Its threads are the device's.
+constexpr std::uint32_t PLAYED_FRAMES_MAX = 4;
+constexpr std::uint32_t PLAYED_SLOTS_MAX = 256;
+constexpr std::uint32_t PLAYED_QUALITY = 80;   // its AV1 tiles' quality: the device's own, which the caller's q-index names
+constexpr std::uint8_t  WHITE = 255;
+constexpr std::size_t   TILE_RGBA = std::size_t {TILE} * TILE * IrisSlide::RGBA_BYTES;
+constexpr std::size_t   TILE_RGB = std::size_t {TILE} * TILE * IrisSlide::RGB_BYTES;
+constexpr std::size_t   SCORED_PICTURES = 2;   // a scored tile's source and its reconstruction, side by side
+struct PlayedTiles {
+    std::mutex                                     mutex;
+    std::atomic<bool>                              holds = false;
+    std::vector<std::vector<std::uint8_t>>         slots;
+    std::map<std::uint32_t, IrisSlide::TileSlot>   slot_of_key;
+    std::uint32_t                                  frames_written = 0, frames_declined = 0, reductions = 0, encodes = 0, releases = 0;
+    std::vector<std::thread>                       threads;
+    ~PlayedTiles()
+    {
+        for (std::thread& thread : threads) thread.join();
+    }
+    /// The slots in use, under the caller's lock.
+    std::size_t live() const noexcept
+    {
+        return std::size_t(std::ranges::count_if(slots, [](const std::vector<std::uint8_t>& slot) { return !slot.empty(); }));
+    }
+    /// A free slot holding @p tile, under the caller's lock.
+    IrisSlide::TileSlot place(std::vector<std::uint8_t> tile)
+    {
+        const auto free = std::ranges::find_if(slots, [](const std::vector<std::uint8_t>& slot) { return slot.empty(); });
+        if (free != slots.end()) {
+            *free = std::move(tile);
+            return IrisSlide::TileSlot(free - slots.begin());
+        }
+        slots.push_back(std::move(tile));
+        return IrisSlide::TileSlot(slots.size() - 1);
+    }
+};
+PlayedTiles& played_tiles()
+{
+    static PlayedTiles tiles;
+    return tiles;
+}
+
+/// @p piece of @p frame, a frame @p columns pixels across, copied into its tile's @p slot as opaque RGBA8.
+void copy_piece(const IrisSlide::FrameWrite& frame, const IrisSlide::FramePiece& piece, std::uint32_t columns, std::vector<std::uint8_t>& slot)
+{
+    for (std::uint32_t y = 0; y < piece.height; ++y)
+        for (std::uint32_t x = 0; x < piece.width; ++x) {
+            const std::uint8_t* from = &frame.rgb[((std::size_t {piece.frame_y} + y) * columns + piece.frame_x + x) * IrisSlide::RGB_BYTES];
+            std::uint8_t* to = &slot[((std::size_t {piece.tile_y} + y) * TILE + piece.tile_x + x) * IrisSlide::RGBA_BYTES];
+            std::copy_n(from, IrisSlide::RGB_BYTES, to);
+            to[IrisSlide::RGB_BYTES] = IrisSlide::ALPHA_OPAQUE;
+        }
+}
+
+/// @p frame written into @p tiles' slots under the caller's lock, each piece's slot named in @p written, a slot made white
+/// the first time a piece names its tile; a frame handed over as a codestream alone is declined (written 0), so the
+/// caller writes its pixels again, as a device whose stages do not take a part of HTJ2K declines it.
+void write_frame(PlayedTiles& tiles, const IrisSlide::FrameWrite& frame, std::uint32_t columns, IrisSlide::FramesWritten& written)
+{
+    const bool is_pixels = !frame.rgb.empty();
+    written.written.push_back(std::uint8_t {is_pixels});
+    if (is_pixels) ++tiles.frames_written;
+    else ++tiles.frames_declined;
+    for (const IrisSlide::FramePiece& piece : frame.pieces) {
+        if (!tiles.slot_of_key.contains(piece.tile)) tiles.slot_of_key[piece.tile] = tiles.place(std::vector<std::uint8_t>(TILE_RGBA, WHITE));
+        const IrisSlide::TileSlot slot = tiles.slot_of_key[piece.tile];
+        written.slots.push_back(slot);
+        if (is_pixels) copy_piece(frame, piece, columns, tiles.slots[slot]);
+    }
+}
+
+/// write_frames: each frame written into the slots (write_frame), completed from the device's own thread.
+void played_write_frames(std::uint32_t columns, std::uint32_t /*rows*/, std::span<const IrisSlide::FrameWrite> frames,
+                         std::function<void(Iris::Result, IrisSlide::FramesWritten)> on_written)
+{
+    std::vector<IrisSlide::FrameWrite> held(frames.begin(), frames.end());   // the spans stay valid until on_written
+    const std::lock_guard threads_lock(played_tiles().mutex);
+    played_tiles().threads.emplace_back([columns, held = std::move(held), on_written = std::move(on_written)] {
+        IrisSlide::FramesWritten written;
+        {
+            const std::lock_guard lock(played_tiles().mutex);
+            for (const IrisSlide::FrameWrite& frame : held) write_frame(played_tiles(), frame, columns, written);
+        }
+        on_written(Iris::Result::success(), std::move(written));
+    });
+}
+
+/// reduce: the window's slots gathered and reduced by D15's reduction (reduce_2x), white beyond the layer, into a slot.
+void played_reduce(const IrisSlide::TileReduce& reduce, std::function<void(Iris::Result, IrisSlide::TileSlot)> on_reduced)
+{
+    const std::lock_guard threads_lock(played_tiles().mutex);
+    played_tiles().threads.emplace_back([reduce, on_reduced = std::move(on_reduced)] {
+        PlayedTiles& tiles = played_tiles();
+        std::array<std::vector<std::uint8_t>, std::size_t {IrisSlide::REDUCE_WINDOW_SIDE} * IrisSlide::REDUCE_WINDOW_SIDE> window;
+        {
+            const std::lock_guard lock(tiles.mutex);
+            for (std::size_t at = 0; at < window.size(); ++at)
+                if (reduce.window[at] != IrisSlide::NO_TILE_SLOT) window[at] = tiles.slots.at(reduce.window[at]);
+        }
+        std::vector<std::uint8_t> tile(TILE_RGBA);
+        // A window the device cannot read (a slot missing where the layer has a tile) fails the reduction, as a device's would.
+        try {
+            std::vector<std::uint8_t> region(std::size_t {IrisSlide::REDUCE_REGION} * IrisSlide::REDUCE_REGION * IrisSlide::RGBA_BYTES);
+            IrisSlide::gather_region(IrisSlide::LayerSize {.width = reduce.below_width, .height = reduce.below_height}, reduce.column, reduce.row,
+                                     [&reduce, &window](std::uint32_t x, std::uint32_t y) {
+                                         return std::span<const std::uint8_t>(
+                                             window.at((y - reduce.first_row) * IrisSlide::REDUCE_WINDOW_SIDE + (x - reduce.first_column)));
+                                     },
+                                     region);
+            IrisSlide::reduce_2x(region, tile);
+            IrisSlide::whiten_beyond(IrisSlide::LayerSize {.width = reduce.width, .height = reduce.height}, reduce.column, reduce.row, tile);
+        } catch (const std::exception& refused) {
+            on_reduced(Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, refused.what()), IrisSlide::NO_TILE_SLOT);
+            return;
+        }
+        IrisSlide::TileSlot slot = IrisSlide::NO_TILE_SLOT;
+        {
+            const std::lock_guard lock(tiles.mutex);
+            slot = tiles.place(std::move(tile));
+            ++tiles.reductions;
+        }
+        on_reduced(Iris::Result::success(), slot);
+    });
+}
+
+/// @p encoded's stream decoded and scored against its tile @p rgba, as a device scores a tile it encodes: the squared error,
+/// and each pixel's weighted by its tissue weight (Model::tissue_weight) with the weights' sum; with
+/// SCORED_WITH_PIXELS, the tile's RGB8 and its reconstruction's handed back too.
+void score_played_tile(std::span<const std::uint8_t> rgba, IrisSlide::TileScore score, IrisSlide::TileEncoded& encoded)
+{
+    auto pixels = std::make_shared<std::vector<std::uint8_t>>(SCORED_PICTURES * TILE_RGB);   // its source, then its reconstruction
+    for (std::size_t pixel = 0; pixel < std::size_t {TILE} * TILE; ++pixel)
+        std::copy_n(&rgba[pixel * IrisSlide::RGBA_BYTES], IrisSlide::RGB_BYTES, &(*pixels)[pixel * IrisSlide::RGB_BYTES]);
+    const std::span<std::uint8_t> source(pixels->data(), TILE_RGB), decoded(pixels->data() + TILE_RGB, TILE_RGB);
+    IrisSlide::decode_av1_tile(encoded.stream, 0, TILE, Iris::FORMAT_R8G8B8, decoded);
+    for (std::size_t at = 0; at < TILE_RGB; at += IrisSlide::RGB_BYTES) {
+        const std::uint32_t weight = IrisSlide::Model::tissue_weight(source[at], source[at + 1], source[at + 2]);
+        for (std::size_t channel = 0; channel < IrisSlide::RGB_BYTES; ++channel) {
+            const std::int64_t e = std::int64_t {decoded[at + channel]} - std::int64_t {source[at + channel]};
+            encoded.squared += std::uint64_t(e * e);
+            encoded.tissue_squared += double(weight) * double(e * e);
+        }
+        encoded.tissue_weight += IrisSlide::RGB_BYTES * weight;
+    }
+    if (score == IrisSlide::TileScore::SCORED_WITH_PIXELS) encoded.pixels = IrisSlide::HeldPixels {.holder = pixels, .pixels = *pixels};
+}
+
+/// encode: the slot's tile through libaom at the device's quality, scored as the caller asks against the slot's pixels.
+void played_encode(IrisSlide::TileSlot slot, std::uint32_t /*qindex*/, IrisSlide::TileScore score,
+                   std::function<void(IrisSlide::TileEncoded)> on_encoded)
+{
+    const std::lock_guard threads_lock(played_tiles().mutex);
+    played_tiles().threads.emplace_back([slot, score, on_encoded = std::move(on_encoded)] {
+        PlayedTiles& tiles = played_tiles();
+        std::vector<std::uint8_t> rgba;
+        {
+            const std::lock_guard lock(tiles.mutex);
+            rgba = tiles.slots.at(slot);
+            ++tiles.encodes;
+        }
+        IrisSlide::TileEncoded encoded;
+        const std::vector<std::vector<std::uint8_t>> i420 {IrisSlide::tile_to_i420(rgba, IrisSlide::TileLayout::RGBA)};
+        encoded.stream = IrisSlide::encode_av1_tile_i420(i420, PLAYED_QUALITY, IrisSlide::EFFORT_DEFAULT);
+        if (score != IrisSlide::TileScore::NONE) score_played_tile(rgba, score, encoded);
+        on_encoded(std::move(encoded));
+    });
+}
+
+/// release: the slot freed and its key forgotten.
+void played_release(IrisSlide::TileSlot slot)
+{
+    PlayedTiles& tiles = played_tiles();
+    const std::lock_guard lock(tiles.mutex);
+    tiles.slots.at(slot).clear();
+    std::erase_if(tiles.slot_of_key, [slot](const auto& entry) { return entry.second == slot; });
+    ++tiles.releases;
+}
+
+/// The squared error of two RGBA tiles' color channels, their alpha left out.
+double squared_error_rgb (std::span<const std::uint8_t> expected, std::span<const std::uint8_t> got)
+{
+    double squared = 0.0;
+    for (std::size_t at = 0; at < expected.size(); ++at) {
+        if (at % IrisSlide::RGBA_BYTES == IrisSlide::RGB_BYTES) continue;   // alpha
+        const double e = double(expected[at]) - double(got[at]);
+        squared += e * e;
+    }
+    return squared;
+}
 } // namespace
 
 // The hook, as a parent build defines it: every run writes zeros, no correction at all.
@@ -65,15 +266,15 @@ DeviceModel model_inference(std::span<const std::uint8_t> onnx, std::uint32_t ti
         device().model.assign(onnx.begin(), onnx.end());
         device().lengths.push_back(tile_length);
     }
-    return {.correct = [](const InferenceBatch& batch, InferenceDone done) {
+    return {.correct = [](const InferenceBatch& batch, InferenceDone on_inferred) {
                 const std::lock_guard lock(device().mutex);
                 device().calls.push_back(batch.tiles);
                 const std::size_t pixels = std::size_t{batch.tiles} * batch.tile_length * batch.tile_length;
                 const std::size_t values = std::size_t{batch.tiles} * 48 * Model::cells_of(batch.tile_length);
                 device().is_batch_sized = device().is_batch_sized && batch.decoded.size() == pixels * 3 && batch.corrections.size() == values;
-                device().threads.emplace_back([batch, done = std::move(done)] {
+                device().threads.emplace_back([batch, on_inferred = std::move(on_inferred)] {
                     std::fill(batch.corrections.begin(), batch.corrections.end(), 0.0F);
-                    done(Iris::Result::success());
+                    on_inferred(Iris::Result::success());
                 });
             },
             .batch_tiles = DEVICE_BATCH};
@@ -90,7 +291,7 @@ Model::Weights played_weights(const Model::Weights& start)
 }
 
 void train_model(const Model::Recipe& recipe, std::uint32_t tile_length, std::span<const std::uint8_t> decoded,
-                 std::span<const std::uint8_t> source, const Model::TrainingPlan& schedule, WeightsTrained done)
+                 std::span<const std::uint8_t> source, const Model::TrainingPlan& schedule, WeightsTrained on_trained)
 {
     const std::lock_guard lock(device().mutex);
     ++device().trainings;
@@ -102,14 +303,17 @@ void train_model(const Model::Recipe& recipe, std::uint32_t tile_length, std::sp
                              schedule.adam.size() == steps && bytes > 0 && bytes % Model::tile_bytes(tile_length) == 0 && source.size() == bytes &&
                              schedule.decoded.empty() && schedule.source.empty() && schedule.loss_scale > 0.F &&
                              schedule.start.first == start.first && schedule.start.second == start.second;
-    device().threads.emplace_back([&schedule, done = std::move(done)] { done(Iris::Result::success(), played_weights(schedule.start)); });
+    device().threads.emplace_back([&schedule, on_trained = std::move(on_trained)] { on_trained(Iris::Result::success(), played_weights(schedule.start)); });
 }
 
-// RTM Encode_34: the played device holds no tiles, so the encoder keeps them on the CPU, as a device without AV1
-// encode refuses them.
+// RTM Encode_34: the played device's tiles. It holds none unless a test asks (played_tiles().holds), so the encoder
+// keeps its tiles on the CPU, as a device without AV1 encode refuses them; asked, it holds them in host memory and does
+// each step with Iris-Slide's own CPU code, every completion from a thread of its own, as a GPU's would.
 DeviceTiles device_tiles(std::uint32_t /*tile_length*/)
 {
-    throw std::runtime_error("the played device holds no tiles");
+    if (!played_tiles().holds) throw std::runtime_error("the played device holds no tiles");
+    return DeviceTiles {.write_frames = played_write_frames, .reduce = played_reduce, .encode = played_encode, .release = played_release,
+                        .frames_max = PLAYED_FRAMES_MAX, .slots_max = PLAYED_SLOTS_MAX};
 }
 } // namespace IrisSlide::device_hooks
 
@@ -215,4 +419,77 @@ TEST_CASE("Where the parent's device does not start, the encode takes the next t
         CHECK(encoder_test::value_of(lines, "tier") == "cpu");
         CHECK(encoder_test::value_of(lines, "tier_fallback") == "parent: the played device holds no tiles");
     }
+}
+
+// RTM Encode_34: the encoder's tiles through the device hooks, end to end, on a device this test plays: the source's
+// frames written into its base tiles in pieces (frames of 200 pixels, so a frame's pieces fall in up to four tiles and a tile takes
+// pieces of up to nine frames), each tile above the base reduced from its window of slots, every tile encoded from its
+// slot and every slot let go. The played device does each step with Iris-Slide's own CPU code, so the slide's base
+// tiles decode close to the source, which a piece written to the wrong place or a window read in the wrong order
+// would not.
+TEST_CASE("Where the parent's device holds the tiles, the encode writes, reduces and encodes them there and lets every slot go", "[Encode_34]")
+{
+    constexpr std::uint32_t FRAME_SIDE = 200;
+    constexpr std::uint32_t TILES_ACROSS = 6, TILES_DOWN = 4;
+    constexpr std::uint32_t BASE_TILES = TILES_ACROSS * TILES_DOWN;
+    constexpr std::uint32_t TILES_ABOVE = 3 * 2 + 2 * 1 + 1;   // the layers 768 x 512, 384 x 256 and 192 x 128 at step 2
+    constexpr std::uint32_t FRAMES = 8 * 6;                     // 1536 x 1024 in frames of 200: 8 across, 6 down
+    constexpr double        PSNR_FLOOR_DB = 30.0;
+    PlayedTiles& tiles = played_tiles();
+    {
+        const std::lock_guard lock(tiles.mutex);
+        tiles.slots.clear();
+        tiles.slot_of_key.clear();
+        tiles.frames_written = tiles.frames_declined = tiles.reductions = tiles.encodes = tiles.releases = 0;
+    }
+    tiles.holds = true;
+    struct Holds {
+        ~Holds() { played_tiles().holds = false; }
+    } const holds;
+    encoder_test::ScratchFolder folder;
+    IrisSlide::Encoder encoder;
+    const IrisSlide::LayerSize size {.width = TILES_ACROSS * TILE, .height = TILES_DOWN * TILE};
+    const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path, .encoding = IrisSlide::TILE_ENCODING_AV1,
+                                       .quality = 80, .subsampling = IrisSlide::SUBSAMPLE_420, .concurrency = 4,
+                                       .tier = IrisSlide::EncodeTier::PARENT};
+    const Iris::Result created = IrisSlide::create_encoder(desc, {.model = IrisSlide::EncoderModel::MODEL_NONE},
+                                                           std::make_unique<TissueSource>(size, TissueSource::Stored {.frame_side = FRAME_SIDE}), encoder);
+    INFO(created.message);
+    REQUIRE(created.succeeded());
+    REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
+    const IrisSlide::EncoderProgress progress = encoder_test::wait_for(encoder);
+    INFO(progress.error);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    const encoder_test::LogLines lines = encoder_test::read_log(folder.path / "tissue.av1.log");
+    CHECK(encoder_test::value_of(lines, "tier") == "parent");
+    {
+        const std::lock_guard lock(tiles.mutex);
+        CHECK(tiles.frames_written == FRAMES);
+        CHECK(tiles.reductions == TILES_ABOVE);
+        CHECK(tiles.encodes == BASE_TILES + TILES_ABOVE);
+        CHECK(tiles.releases == BASE_TILES + TILES_ABOVE);
+        CHECK(tiles.live() == 0);
+    }
+    // Each base tile as the slide decodes it against the source's own tile.
+    const IrisSlide::Slide slide = IrisSlide::open_slide({.filePath = (folder.path / "tissue.av1.iris").string()});
+    REQUIRE(slide);
+    IrisSlide::SlideInfo info;
+    REQUIRE(IrisSlide::get_slide_info(slide, info).succeeded());
+    const auto base_layer = std::uint32_t(info.extent.layers.size() - 1);
+    REQUIRE(info.extent.layers[base_layer].xTiles == TILES_ACROSS);
+    TissueSource source(size);
+    std::vector<std::uint8_t> expected(IrisSlide::TILE_BYTES);
+    double worst = std::numeric_limits<double>::infinity();
+    for (std::uint32_t row = 0; row < TILES_DOWN; ++row)
+        for (std::uint32_t column = 0; column < TILES_ACROSS; ++column) {
+            source.read_tile(column, row, expected);
+            const auto decoded = IrisSlide::read_slide_tile({.slide = slide, .layerIndex = base_layer, .tileIndex = row * TILES_ACROSS + column,
+                                                             .desiredFormat = Iris::FORMAT_R8G8B8A8});
+            REQUIRE(decoded);
+            const auto* got = static_cast<const std::uint8_t*>(decoded->data());
+            const double squared = squared_error_rgb(expected, std::span(got, expected.size()));
+            worst = std::min(worst, IrisSlide::Fidelity::psnr({.squared_error = squared, .values = expected.size() / IrisSlide::RGBA_BYTES * IrisSlide::RGB_BYTES}));
+        }
+    INFO("the worst base tile: " << worst << " dB");
+    CHECK(worst >= PSNR_FLOOR_DB);
 }

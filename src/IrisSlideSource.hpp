@@ -68,7 +68,7 @@ public:
         (void)column; (void)row; (void)plane; (void)rgb;
         throw std::runtime_error("this source is not a grid of frames");
     }
-    /// RTM Encode_36: frame (column, row) of focal plane @p plane as its HTJ2K codestream, for a GPU decode,
+    /// RTM Encode_34: frame (column, row) of focal plane @p plane as its HTJ2K codestream, for the device hooks,
     /// joined into @p joined where it lies in several fragments; empty for a frame that is not HTJ2K with the color
     /// transform its photometric declares, which the caller decodes with decode_frame_rgb. Any thread.
     virtual std::span<const std::uint8_t> frame_codestream (std::uint32_t column, std::uint32_t row, std::uint32_t plane,

@@ -4,17 +4,13 @@
 //
 //  RTM Encode_35 (EncodeTiers_47.11): where an encode makes its one-plane AV1 tiles, EncoderDesc::tier: its names, a tier
 //  this build does not carry refused by name, and the tier taken written to the encode's log. These tests' build carries
-//  neither a parent build's device nor the open build's Vulkan video encoder, so the CPU's is the one that starts; the
-//  parent's tier is tested where its hooks are built (device_hooks_test.cpp).
+//  no parent build's device, so the CPU's is the one that starts; the parent's tier is tested where its hooks are built
+//  (device_hooks_test.cpp).
 //  RTM Encode_33 (TissueWeighted_47.7): a pixel's tissue weight.
-//  RTM Encode_37: the open build's choice of a memory type (IrisSlideVulkanOwned.hpp), over properties built here, so
-//  every cell runs it, with or without a Vulkan device.
 //
 #include <algorithm>
-#include <array>
 #include <cstdint>
 #include <memory>
-#include <optional>
 #include <string>
 
 #include <catch2/catch_test_macros.hpp>
@@ -23,7 +19,6 @@
 #include "IrisSlideEncoder.hpp"
 #include "IrisSlideEncoderOptions.hpp"
 #include "IrisSlideModel.hpp"
-#include "IrisSlideVulkanOwned.hpp"
 #include "encoder_log.hpp"
 #include "encoder_test_support.hpp"
 #include "tissue_source.hpp"
@@ -44,12 +39,14 @@ IrisSlide::EncoderDesc av1_desc(const encoder_test::ScratchFolder& folder, Encod
 }
 } // namespace
 
-TEST_CASE("A tier is named first, parent, vulkan or cpu, and any other name is refused naming it", "[Encode_35]")
+TEST_CASE("A tier is named first, parent or cpu, and any other name is refused naming it", "[Encode_35]")
 {
-    for (const EncodeTier tier : {EncodeTier::FIRST_THAT_STARTS, EncodeTier::PARENT, EncodeTier::VULKAN, EncodeTier::CPU})
+    for (const EncodeTier tier : {EncodeTier::FIRST_THAT_STARTS, EncodeTier::PARENT, EncodeTier::CPU})
         CHECK(IrisSlide::tier_of(IrisSlide::tier_name(tier)) == tier);
     CHECK(std::string(IrisSlide::tier_name(EncodeTier::FIRST_THAT_STARTS)) == "first");
-    CHECK_THROWS_WITH(IrisSlide::tier_of("gpu"), Catch::Matchers::Equals("tier \"gpu\" is not first, parent, vulkan or cpu"));
+    CHECK_THROWS_WITH(IrisSlide::tier_of("gpu"), Catch::Matchers::Equals("tier \"gpu\" is not first, parent or cpu"));
+    // The open build's Vulkan tier, removed 2026-12-16 (ARCHITECTURE D48), is a name like any other the encoder lacks.
+    CHECK_THROWS_WITH(IrisSlide::tier_of("vulkan"), Catch::Matchers::Equals("tier \"vulkan\" is not first, parent or cpu"));
     CHECK(IrisSlide::EncoderDesc {}.tier == EncodeTier::FIRST_THAT_STARTS);   // the fastest the build carries, by default
 }
 
@@ -60,9 +57,6 @@ TEST_CASE("A tier this build does not carry is refused by name before the source
     const Iris::Result parent = IrisSlide::create_encoder(av1_desc(folder, EncodeTier::PARENT), {.samples = 8}, framed_source(), encoder);
     CHECK(parent.failed());
     CHECK(parent.message.find("the parent tier is refused: this build carries no parent build's device") != std::string::npos);
-    const Iris::Result vulkan = IrisSlide::create_encoder(av1_desc(folder, EncodeTier::VULKAN), {.samples = 8}, framed_source(), encoder);
-    CHECK(vulkan.failed());
-    CHECK(vulkan.message.find("the vulkan tier is refused: this build carries no Vulkan video encoder") != std::string::npos);
     CHECK_FALSE(encoder);
 }
 
@@ -93,42 +87,4 @@ TEST_CASE("A pixel's tissue weight is its opacity: 255 less its darkest channel,
     STATIC_CHECK(IrisSlide::Model::tissue_weight(120, 200, 180) == 135);
     STATIC_CHECK(IrisSlide::Model::tissue_weight(200, 180, 120) == 135);
     STATIC_CHECK(IrisSlide::Model::TISSUE_WEIGHT_SCALE * float(IrisSlide::Model::TISSUE_WEIGHT_MAX) == 1.0F);
-}
-
-namespace {
-using IrisSlide::MemoryFlags;
-constexpr std::uint32_t STAND_IN_TYPES = 4;
-// Every one of the stand-in's memory types allowed, as a resource's memoryTypeBits names them, one bit a type.
-constexpr std::uint32_t EVERY_TYPE = (1U << STAND_IN_TYPES) - 1;
-
-/// A type's property flags as a device reports them, Vulkan's bits.
-constexpr std::uint32_t reported (MemoryFlags flags) noexcept { return static_cast<std::uint32_t>(flags); }
-
-struct StandInType {
-    std::uint32_t propertyFlags = 0;
-};
-struct StandInProperties {
-    std::uint32_t                memoryTypeCount = 0;
-    std::array<StandInType, STAND_IN_TYPES> memoryTypes {};
-};
-} // namespace
-
-TEST_CASE("A memory type is the first allowed one with the required flags, one with the preferred flags too first, and none where no allowed type has the required flags", "[Encode_37]")
-{
-    // Type 1 has the required flags alone, type 2 the preferred flag as well, type 3 the preferred flag without coherence.
-    const StandInProperties types {STAND_IN_TYPES, {{{reported(MemoryFlags::DEVICE_LOCAL)},
-                                                     {reported(MemoryFlags::HOST_VISIBLE | MemoryFlags::HOST_COHERENT)},
-                                                     {reported(MemoryFlags::HOST_VISIBLE | MemoryFlags::HOST_COHERENT | MemoryFlags::HOST_CACHED)},
-                                                     {reported(MemoryFlags::HOST_VISIBLE | MemoryFlags::HOST_CACHED)}}}};
-    constexpr MemoryFlags READ_BACK = MemoryFlags::HOST_VISIBLE | MemoryFlags::HOST_COHERENT;
-    const std::uint32_t without_type_2 = EVERY_TYPE & ~(1U << 2);
-
-    CHECK(IrisSlide::memory_type_of(types, EVERY_TYPE, READ_BACK, MemoryFlags::HOST_CACHED) == std::optional<std::uint32_t> {2});
-    CHECK(IrisSlide::memory_type_of(types, without_type_2, READ_BACK, MemoryFlags::HOST_CACHED) == std::optional<std::uint32_t> {1});
-    CHECK(IrisSlide::memory_type_of(types, 1U << 3, MemoryFlags::HOST_VISIBLE, MemoryFlags::HOST_CACHED) == std::optional<std::uint32_t> {3});
-    CHECK_FALSE(IrisSlide::memory_type_of(types, EVERY_TYPE, MemoryFlags::DEVICE_LOCAL | MemoryFlags::HOST_VISIBLE, MemoryFlags::NONE).has_value());
-
-    // Types past the device's count are never chosen, whatever the array holds.
-    const StandInProperties two_types {2, types.memoryTypes};
-    CHECK(IrisSlide::memory_type_of(two_types, EVERY_TYPE, READ_BACK, MemoryFlags::HOST_CACHED) == std::optional<std::uint32_t> {1});
 }

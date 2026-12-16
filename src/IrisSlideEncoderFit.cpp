@@ -120,9 +120,9 @@ TrainedModel onnx_model_of (std::span<const std::uint8_t> onnx, std::uint32_t ti
     const auto session = std::make_shared<const OnnxModel>(std::span(model.onnx), tile_length, OnnxDevice::CPU);
     model.batch_tiles = ONNX_BATCH_TILES;   // RTM Encode_29 (OrtBatched_45.18): [N, 48, cells, cells] a run
     model.correct = tensor_inference(
-        [session](const TensorBatch& batch, const InferenceDone& done) {
+        [session](const TensorBatch& batch, const InferenceDone& on_inferred) {
             session->run_tensor(batch.tiles, batch.input, batch.corrections);
-            done(Result::success());
+            on_inferred(Result::success());
         },
         tile_length);
 #else
@@ -141,14 +141,15 @@ ModelInference tensor_inference (TensorInference run, std::uint32_t tile_length)
     struct Pending {
         std::vector<std::uint16_t> input, output;
         std::span<float>           corrections;
-        InferenceDone              done;
+        InferenceDone              on_inferred;
         std::atomic_flag           completed = ATOMIC_FLAG_INIT;
     };
     const auto complete = [](Pending& pending, Result result) {
-        if (pending.completed.test_and_set()) return;
-        pending.done(std::move(result));
+        const bool was_completed = pending.completed.test_and_set();
+        if (was_completed) return;
+        pending.on_inferred(std::move(result));
     };
-    return [run = std::move(run), tile_length, complete](const InferenceBatch& batch, const InferenceDone& done) {
+    return [run = std::move(run), tile_length, complete](const InferenceBatch& batch, const InferenceDone& on_inferred) {
         std::shared_ptr<Pending> pending;
         try {
             const std::size_t values = std::size_t{batch.tiles} * Model::tile_bytes(tile_length);
@@ -161,19 +162,21 @@ ModelInference tensor_inference (TensorInference run, std::uint32_t tile_length)
             pending->input.resize(values);
             pending->output.resize(values);
             pending->corrections = batch.corrections;
-            pending->done = done;
+            pending->on_inferred = on_inferred;
             Model::to_contract(batch.decoded, tile_length, pending->input);
         } catch (const std::exception& refused) {
-            done(codec_failure(SlideError::ENCODER_FAILED, refused.what()));
+            on_inferred(codec_failure(SlideError::ENCODER_FAILED, refused.what()));
             return;
         }
-        const InferenceDone finished = [pending, tile_length, complete](Result result) {
-            if (result.succeeded() && !Model::from_contract(pending->output, tile_length, pending->corrections))
-                result = codec_failure(SlideError::ENCODER_FAILED, "the slide's model gave a correction that is not finite");
+        const InferenceDone on_finished = [pending, tile_length, complete](Result result) {
+            if (result.succeeded()) {
+                const bool is_finite = Model::from_contract(pending->output, tile_length, pending->corrections);
+                if (!is_finite) result = codec_failure(SlideError::ENCODER_FAILED, "the slide's model gave a correction that is not finite");
+            }
             complete(*pending, std::move(result));
         };
         try {
-            run({.tiles = batch.tiles, .tile_length = tile_length, .input = pending->input, .corrections = pending->output}, finished);
+            run({.tiles = batch.tiles, .tile_length = tile_length, .input = pending->input, .corrections = pending->output}, on_finished);
         } catch (const std::exception& failed) {
             complete(*pending, codec_failure(SlideError::ENCODER_FAILED, failed.what()));
         }

@@ -68,7 +68,10 @@ void decode_frame (SourceCodec codec, FrameColor color, std::span<const std::uin
 #if IRIS_SLIDE_IRIS_HTJ2K
             // Iris-HTJ2K decodes the subset it reads, a frame whose color transform its YCbCr photometric says is
             // on; OpenJPEG decodes, or refuses, any other (FramesThroughSimd_46.3).
-            if (color == FrameColor::YCBCR && decode_htj2k_frame(bytes, shape, rgb).succeeded()) return;
+            if (color == FrameColor::YCBCR) {
+                const Iris::Result decoded = decode_htj2k_frame(bytes, shape, rgb);
+                if (decoded.succeeded()) return;
+            }
 #endif
             [[fallthrough]];
         case SourceCodec::JPEG_2000:

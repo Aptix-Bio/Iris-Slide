@@ -46,7 +46,7 @@ endfunction()
 # (src/IrisSlideDeviceHooks.hpp) and names it in IRIS_SLIDE_DEVICE_HOOKS_LIBRARY; it is included once the encoder's
 # targets are made, and the encoder then trains, infers and holds its tiles through those hooks (IRIS_SLIDE_DEVICE_HOOKS,
 # derived from it). The parent brings its library's own dependencies. Without one, the encoder's model infers through
-# ONNX Runtime and its tiles take the open build's tiers.
+# ONNX Runtime and its tiles are made on the CPU.
 set(IRIS_SLIDE_DEVICE_CMAKE "" CACHE FILEPATH "A parent build's CMake file defining the library of its device hooks")
 set(IRIS_SLIDE_DEVICE_HOOKS OFF)
 if (IRIS_SLIDE_DEVICE_CMAKE AND IRIS_BUILD_ENCODER)
@@ -74,14 +74,14 @@ endif()
 if (IRIS_SLIDE_ONNX_RUNTIME)
     list(APPEND VCPKG_MANIFEST_FEATURES onnxruntime)
 endif()
-# RTM Decode_15, Encode_36, Encode_37, Encode_38: Iris-HTJ2K, from its port (ports/iris-htj2k), decodes HTJ2K source
-# frames on the CPU, OpenJPEG decoding any frame it refuses and every JPEG 2000 frame. With IRIS_SLIDE_VULKAN_VIDEO its GPU
-# stages are built too, and run on the open build's one Vulkan device, which also encodes AV1 tiles where the platform
-# offers Vulkan video encode; the device is loaded at run time, so the build links no Vulkan loader.
+# RTM Decode_15, Decode_16: Iris-HTJ2K, from its port (ports/iris-htj2k), decodes HTJ2K source frames on the CPU,
+# OpenJPEG decoding any frame it refuses and every JPEG 2000 frame. With IRIS_SLIDE_GPU_TESTS its GPU stages are built
+# too, for the tests alone: they run on the tests' Vulkan device (tests/gpu_test_device.cpp), loaded at run time, and are
+# held to their CPU kernels. The library makes no GPU device (ARCHITECTURE D48).
 option(IRIS_SLIDE_USE_IRIS_HTJ2K "Decode HTJ2K source frames with Iris-HTJ2K (vcpkg.json's iris-htj2k feature)" OFF)
-option(IRIS_SLIDE_VULKAN_VIDEO "With IRIS_SLIDE_USE_IRIS_HTJ2K: the open build's Vulkan device, its HTJ2K frame decode and AV1 tile encode" ON)
+option(IRIS_SLIDE_GPU_TESTS "With IRIS_SLIDE_USE_IRIS_HTJ2K: the tests' Vulkan device, which holds Iris-HTJ2K's GPU stages to their CPU kernels" ON)
 if (IRIS_BUILD_ENCODER AND IRIS_SLIDE_USE_IRIS_HTJ2K)
-    if (IRIS_SLIDE_VULKAN_VIDEO)
+    if (IRIS_SLIDE_GPU_TESTS AND IRIS_SLIDE_BUILD_TESTS)
         list(APPEND VCPKG_MANIFEST_FEATURES iris-htj2k-gpu)
     else()
         list(APPEND VCPKG_MANIFEST_FEATURES iris-htj2k)
@@ -214,8 +214,8 @@ if (IRIS_BUILD_ENCODER)
         target_link_libraries(IrisSlideHtj2k INTERFACE Iris::Htj2k)
         target_compile_definitions(IrisSlideHtj2k INTERFACE IRIS_SLIDE_IRIS_HTJ2K=1)
         list(APPEND IrisSlideEncoderDependencies IrisSlideHtj2k)
-        if (IRIS_SLIDE_VULKAN_VIDEO AND NOT IrisHtj2k_GPU)
-            message(FATAL_ERROR "IRIS_SLIDE_VULKAN_VIDEO needs Iris-HTJ2K's GPU stages, which the IrisHtj2k package found "
+        if (IRIS_SLIDE_GPU_TESTS AND IRIS_SLIDE_BUILD_TESTS AND NOT IrisHtj2k_GPU)
+            message(FATAL_ERROR "IRIS_SLIDE_GPU_TESTS needs Iris-HTJ2K's GPU stages, which the IrisHtj2k package found "
                                 "(${IrisHtj2k_DIR}) does not carry: its port's gpu feature builds them")
         endif()
     endif()
@@ -429,14 +429,6 @@ if (IRIS_BUILD_ENCODER AND (IRIS_BUILD_SHARED OR IRIS_BUILD_STATIC))
         target_link_libraries(IrisSlideEncoder PRIVATE ${IRIS_SLIDE_DEVICE_HOOKS_LIBRARY})
     endif()
     set(IrisSlideTargets ${IrisSlideTargets} IrisSlideEncoder)
-    # RTM Encode_36, Encode_37, Encode_38: the open build's one Vulkan device, loaded at run time (no link to a Vulkan
-    # loader), its HTJ2K frame decode and its AV1 tile encode, used where no parent build's device holds the tiles.
-    if (IRIS_SLIDE_VULKAN_VIDEO AND IRIS_SLIDE_USE_IRIS_HTJ2K)
-        target_sources(IrisSlideEncoder PRIVATE ${SLIDE_SOURCE_DIR}/IrisSlideVulkanVideo.cpp ${SLIDE_SOURCE_DIR}/IrisSlideGpuDevice.cpp
-                       ${SLIDE_SOURCE_DIR}/IrisSlideGpuFrames.cpp)
-        target_link_libraries(IrisSlideEncoder PRIVATE Iris::Htj2k Vulkan::Headers)
-        target_compile_definitions(IrisSlideEncoder PRIVATE IRIS_SLIDE_VULKAN_VIDEO=1)
-    endif()
     # ClinicalStreamAppend_6.9: a slide's clinical stream appended to a copy of it.
     add_executable (
         IrisSlideClinical

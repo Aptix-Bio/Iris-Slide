@@ -6,11 +6,27 @@ core, and raises every refusal: ValueError for an argument it cannot convert, Ru
 Result the encoder returns failed. The encode itself is tested in C++ (tests/dicom_source_test.cpp);
 these run against the installed module: cmake --install, then ctest in the Python build.
 """
+import contextlib
+import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
 
+from Iris import Slide
 from Iris.Encoder import (EncoderState, create_encoder, encode_slide_file, encoder_output_name)
+
+FINEST_LAYER = 3   # an 8 x 8-tile golden at layer step 2 has four layers
+FINEST_TILES = 64
+GOLDEN_QUALITY = 90      # the goldens' named quality (tests/encode_goldens_case.cmake)
+GOLDEN_LAYER_STEP = 2
+
+
+def goldens() -> Path:
+    folder = os.environ.get("IRIS_SLIDE_GOLDENS")
+    if not folder:
+        raise RuntimeError("IRIS_SLIDE_GOLDENS is unset; the Python build's python_goldens_fetch test sets it")
+    return Path(folder)
 
 
 class EncoderBindingTest(unittest.TestCase):
@@ -36,10 +52,11 @@ class EncoderBindingTest(unittest.TestCase):
     # RTM Encode_35
     def test_tier_is_a_named_one_and_one_that_does_not_apply_is_refused_by_the_core(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
-            with self.assertRaisesRegex(ValueError, '"gpu"'):
-                create_encoder(str(Path(folder) / "absent.dcm"), folder, tier="gpu")
-            with self.assertRaisesRegex(RuntimeError, "the vulkan tier is refused"):
-                create_encoder(str(Path(folder) / "absent.dcm"), folder, encoding="jpeg", tier="vulkan")
+            for name in ("gpu", "vulkan"):   # the open build's Vulkan tier, removed 2026-12-16, is no tier's name
+                with self.assertRaisesRegex(ValueError, f'"{name}"'):
+                    create_encoder(str(Path(folder) / "absent.dcm"), folder, tier=name)
+            with self.assertRaisesRegex(RuntimeError, "the parent tier is refused"):
+                create_encoder(str(Path(folder) / "absent.dcm"), folder, encoding="jpeg", tier="parent")
             with self.assertRaisesRegex(RuntimeError, "absent.dcm"):   # the CPU's applies to every encode
                 create_encoder(str(Path(folder) / "absent.dcm"), folder, encoding="jpeg", tier="cpu")
 
@@ -120,6 +137,31 @@ class EncoderBindingTest(unittest.TestCase):
                 create_encoder(source, folder, model="none", precision="uint8")
             with self.assertRaisesRegex(RuntimeError, "absent.dcm"):
                 encode_slide_file(source, folder, show_progress=False, precision="uint8")
+
+    # RTM Encode_12, Encode_35
+    def test_an_encode_runs_to_its_file_whose_tiles_read_as_the_goldens(self) -> None:
+        # encode_slide_file dispatches the encode, polls it to its end and returns the file it wrote. The hosted golden
+        # source grid_8x8.dcm, JPEG at quality 90 with no model on the CPU tier as its golden was made (tests/encode_goldens_case.cmake), its tiles written as each
+        # completes: every finest tile reads as the golden's.
+        with tempfile.TemporaryDirectory() as folder:
+            shown = io.StringIO()
+            with contextlib.redirect_stdout(shown):
+                written = encode_slide_file(str(goldens() / "src" / "grid_8x8" / "grid_8x8.dcm"), folder, encoding="jpeg",
+                                            quality=GOLDEN_QUALITY, layer_step=GOLDEN_LAYER_STEP, model="none", tier="cpu",
+                                            write_order="completion", show_progress=True)
+            self.assertEqual(Path(written), Path(folder) / "grid_8x8.jpeg.iris")
+            self.assertTrue(shown.getvalue().endswith("\n"))   # the progress line ended
+            # Read in a call of its own, so every object holding the slide's mapping is released before the folder is
+            # removed: Windows refuses to delete a file a process has mapped.
+            self.reads_as_golden(written)
+
+    def reads_as_golden(self, written: str) -> None:
+        """Every finest tile of the slide written reads as the hosted golden grid_8x8.jpeg.iris's, as decoded."""
+        encoded, golden = Slide.open_slide(written), Slide.open_slide(str(goldens() / "iris" / "grid_8x8.jpeg.iris"))
+        for tile in range(FINEST_TILES):
+            pixels, _ = encoded.read_tile(FINEST_LAYER, tile, correction=Slide.TileCorrection.DECODED)
+            expected, _ = golden.read_tile(FINEST_LAYER, tile, correction=Slide.TileCorrection.DECODED)
+            self.assertEqual(pixels.tobytes(), expected.tobytes(), f"tile {tile}")
 
     def test_concurrency_zero_is_refused_by_the_core(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

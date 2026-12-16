@@ -259,7 +259,8 @@ void OnnxModel::run (std::span<const std::uint8_t> decoded, std::span<float> cor
     std::vector<std::uint16_t> input(decoded.size()), output(decoded.size());
     Model::to_contract(decoded, _session->length, input);
     run_tensor(static_cast<std::uint32_t>(decoded.size() / bytes), input, output);
-    if (!Model::from_contract(output, _session->length, corrections)) refuse("a correction it gives is not finite");
+    const bool is_finite = Model::from_contract(output, _session->length, corrections);
+    if (!is_finite) refuse("a correction it gives is not finite");
 }
 
 void OnnxModel::run_tensor (std::uint32_t tiles, std::span<const std::uint16_t> input, std::span<std::uint16_t> corrections) const
@@ -275,15 +276,15 @@ void OnnxModel::run_tensor (std::uint32_t tiles, std::span<const std::uint16_t> 
     static_assert(sizeof(Ort::Float16_t) == sizeof(std::uint16_t), "ONNX Runtime's binary16 is its 16 bits");
     const Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     const std::array<std::int64_t, 4> shape {std::int64_t{tiles}, CONTRACT_CHANNELS, cells, cells};
-    const char* inputs[] = {_session->input.c_str()};
-    const char* outputs[] = {_session->output.c_str()};
+    const std::array inputs {_session->input.c_str()};
+    const std::array outputs {_session->output.c_str()};
     // ONNX Runtime takes a mutable pointer to an input it only reads.
     auto* in = const_cast<Ort::Float16_t*>(reinterpret_cast<const Ort::Float16_t*>(input.data()));
     Ort::Value in_tensor = Ort::Value::CreateTensor<Ort::Float16_t>(memory, in, input.size(), shape.data(), shape.size());
     Ort::Value out_tensor = Ort::Value::CreateTensor<Ort::Float16_t>(memory, reinterpret_cast<Ort::Float16_t*>(corrections.data()),
                                                                      corrections.size(), shape.data(), shape.size());
     try {
-        _session->session->Run(Ort::RunOptions {nullptr}, inputs, &in_tensor, 1, outputs, &out_tensor, 1);
+        _session->session->Run(Ort::RunOptions {nullptr}, inputs.data(), &in_tensor, inputs.size(), outputs.data(), &out_tensor, outputs.size());
     } catch (const Ort::Exception& e) {
         refuse(std::string("it does not run on ") + std::to_string(tiles) + " tiles of " + std::to_string(_session->length) + " pixels: " + e.what());
     }
@@ -411,11 +412,11 @@ void OnnxSsim::sums (std::span<const std::uint8_t> images, std::span<const std::
     const std::array<std::int64_t, 4> shape {tiles, CHANNELS, length, length};
     std::array<Ort::Value, 2> tensors {Ort::Value::CreateTensor<float>(memory, x.data(), x.size(), shape.data(), shape.size()),
                                        Ort::Value::CreateTensor<float>(memory, y.data(), y.size(), shape.data(), shape.size())};
-    const char* inputs[] = {"x", "y"};
-    const char* outputs[] = {"rows"};
+    const std::array inputs {"x", "y"};
+    const std::array outputs {"rows"};
     std::vector<Ort::Value> ran;
     try {
-        ran = _session->session->Run(Ort::RunOptions {nullptr}, inputs, tensors.data(), tensors.size(), outputs, 1);
+        ran = _session->session->Run(Ort::RunOptions {nullptr}, inputs.data(), tensors.data(), tensors.size(), outputs.data(), outputs.size());
     } catch (const Ort::Exception& e) {
         throw std::runtime_error("the SSIM graph did not run on " + std::to_string(tiles) + " tiles of " + std::to_string(length) + " pixels: " + e.what());
     }

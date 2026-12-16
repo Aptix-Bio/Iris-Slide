@@ -1,13 +1,13 @@
 //
 //  gpu_device_test.cpp
-//  RTM Encode_37
+//  RTM Decode_16
 //  Iris
 //
-//  The open build's one device (IrisSlideGpuDevice.hpp) on the Vulkan device this machine offers, under the Khronos
-//  validation layer: its own operations, the AV1 encode queue it lends, and Iris-HTJ2K's GPU stages run on it, each
-//  held to its CPU kernel (moved 2026-12-13 from Iris-HTJ2K's tests/device_test.cpp with the device; Iris-HTJ2K holds
-//  no device, DeviceQuestion_8). A machine with no Vulkan device, or without the layer, fails each such case naming
-//  what is missing.
+//  The tests' Vulkan device (gpu_test_device.hpp) on the Vulkan device this machine offers, under the Khronos
+//  validation layer: its own operations, and Iris-HTJ2K's GPU stages run on it, each held to its CPU kernel (moved
+//  2026-12-13 from Iris-HTJ2K's tests/device_test.cpp with the device; Iris-HTJ2K holds no device, by Iris-HTJ2K's
+//  answer of 2026-12-13 to where the device lives). A machine with no Vulkan device, or without the layer, fails each
+//  such case naming what is missing.
 //
 #include <array>
 #include <chrono>
@@ -26,7 +26,8 @@
 
 #include "IrisHtj2k.hpp"
 #include "IrisHtj2kDevice.hpp"
-#include "IrisSlideGpuDevice.hpp"
+#include "gpu_test_device.hpp"
+#include "vulkan_owned.hpp"
 
 using namespace Iris::Htj2k;
 using Device = IrisSlide::GpuDevice_t;
@@ -111,7 +112,7 @@ std::vector<std::uint8_t> gpu_inverse_color (Device& device, const Device::Pipel
 
 } // namespace
 
-TEST_CASE("A buffer written on the device and copied to host memory reads back as written", "[Encode_37]")
+TEST_CASE("A buffer written on the device and copied to host memory reads back as written", "[Decode_16]")
 {
     const IrisSlide::GpuDevice device = made_device();
     INFO(device->name());
@@ -129,7 +130,7 @@ TEST_CASE("A buffer written on the device and copied to host memory reads back a
     REQUIRE(device->validation_errors() == 0);
 }
 
-TEST_CASE("The device refuses what no stage may ask of it, naming the value", "[Encode_37]")
+TEST_CASE("The device refuses what no stage may ask of it, naming the value", "[Decode_16]")
 {
     const IrisSlide::GpuDevice device = made_device();
     const Device::Buffer local = made_buffer(*device, 16, Memory::DEVICE_LOCAL);
@@ -166,7 +167,7 @@ TEST_CASE("The device refuses what no stage may ask of it, naming the value", "[
     REQUIRE(other->validation_errors() == 0);
 }
 
-TEST_CASE("A device and its resources are freed whichever of them is dropped first", "[Encode_37]")
+TEST_CASE("A device and its resources are freed whichever of them is dropped first", "[Decode_16]")
 {
     // Each order of dropping the device's owner, a buffer used in a submission still recording,
     // and a pipeline: the device lives while any of them does, and is freed once all are gone.
@@ -190,7 +191,7 @@ TEST_CASE("A device and its resources are freed whichever of them is dropped fir
     }
 }
 
-TEST_CASE("More dispatches than a descriptor pool holds, between two submissions, each run", "[Encode_37]")
+TEST_CASE("More dispatches than a descriptor pool holds, between two submissions, each run", "[Decode_16]")
 {
     const IrisSlide::GpuDevice device = made_device();
     std::optional<Device::Pipeline> pipeline;
@@ -222,7 +223,7 @@ TEST_CASE("More dispatches than a descriptor pool holds, between two submissions
     REQUIRE(device->validation_errors() == 0);
 }
 
-TEST_CASE("The inverse color stage on the GPU equals the CPU kernel byte for byte", "[Encode_36]")
+TEST_CASE("The inverse color stage on the GPU equals the CPU kernel byte for byte", "[Decode_16]")
 {
     const IrisSlide::GpuDevice device = made_device();
     std::optional<Device::Pipeline> pipeline;
@@ -244,7 +245,7 @@ TEST_CASE("The inverse color stage on the GPU equals the CPU kernel byte for byt
     REQUIRE(device->validation_errors() == 0);
 }
 
-TEST_CASE("The inverse color stage holds components past 8 bits to 0..255 as the CPU kernel does", "[Encode_36]")
+TEST_CASE("The inverse color stage holds components past 8 bits to 0..255 as the CPU kernel does", "[Decode_16]")
 {
     // Components no lossless 8-bit codestream carries, whose results fall below 0 and above 255.
     const IrisSlide::GpuDevice device = made_device();
@@ -271,7 +272,7 @@ TEST_CASE("The inverse color stage holds components past 8 bits to 0..255 as the
 // loaders before 1.3.234), so it finds no driver on any machine, a GPU's included. A system with no
 // Vulkan loader at all is the same outcome by another branch, which no test can arrange portably,
 // since it needs the loader library itself absent; that branch is untested.
-TEST_CASE("With no Vulkan driver the device is not made and a warning says why", "[Encode_37][.]")
+TEST_CASE("With no Vulkan driver the device is not made and a warning says why", "[Decode_16][.]")
 {
     IrisSlide::GpuDevice device;
     const Iris::Result made = IrisSlide::create_gpu_device(IrisSlide::GpuDeviceDesc{}, device);
@@ -281,7 +282,7 @@ TEST_CASE("With no Vulkan driver the device is not made and a warning says why",
     REQUIRE(made.message.find("no Vulkan") != std::string::npos);
 }
 
-// RTM Encode_36: the HT cleanup stage against the CPU block decoder. The segments are Iris-HTJ2K's decode tests' known
+// RTM Decode_16: the HT cleanup stage against the CPU block decoder. The segments are Iris-HTJ2K's decode tests' known
 // answers: a 2 x 2 block of one significant sample at bit-plane 2 (so -6), a 64 x 64 block whose MEL events are
 // all 0, and a block no packet includes, each written over samples that start as 7 so every write shows.
 namespace {
@@ -343,7 +344,7 @@ std::pair<std::vector<std::int32_t>, std::vector<std::uint32_t>> gpu_cleanup (De
 }
 } // namespace
 
-TEST_CASE("The HT cleanup stage on the GPU gives the CPU block decoder's known samples", "[Encode_36]")
+TEST_CASE("The HT cleanup stage on the GPU gives the CPU block decoder's known samples", "[Decode_16]")
 {
     const IrisSlide::GpuDevice device = made_device();
     const CleanupCase test = cleanup_case();
@@ -357,7 +358,7 @@ TEST_CASE("The HT cleanup stage on the GPU gives the CPU block decoder's known s
     CHECK(device->validation_errors() == 0);
 }
 
-TEST_CASE("The HT cleanup stage reports a block the CPU refuses, and why", "[Encode_36]")
+TEST_CASE("The HT cleanup stage reports a block the CPU refuses, and why", "[Decode_16]")
 {
     const IrisSlide::GpuDevice device = made_device();
     CleanupCase test = cleanup_case();
@@ -372,10 +373,10 @@ TEST_CASE("The HT cleanup stage reports a block the CPU refuses, and why", "[Enc
     CHECK(device->validation_errors() == 0);
 }
 
-// RTM Encode_36: the inverse wavelet stage against Iris::SIMD::inverse_reversible_53, sample for sample, on planes of
+// RTM Decode_16: the inverse wavelet stage against Iris::SIMD::inverse_reversible_53, sample for sample, on planes of
 // random samples: odd and even sizes, lone rows and columns, both origin parities, and up to five levels, so every
 // half's edge extension, every split and the halving of a lone odd sample run.
-TEST_CASE("The inverse wavelet stage on the GPU equals the CPU kernel sample for sample", "[Encode_36]")
+TEST_CASE("The inverse wavelet stage on the GPU equals the CPU kernel sample for sample", "[Decode_16]")
 {
     const IrisSlide::GpuDevice device = made_device();
     std::optional<Device::Pipeline> pipeline;
@@ -415,9 +416,9 @@ TEST_CASE("The inverse wavelet stage on the GPU equals the CPU kernel sample for
     CHECK(device->validation_errors() == 0);
 }
 
-// RTM Encode_36: the inverse color stage over a batch of frames whose planes lie in one buffer, against the CPU
+// RTM Decode_16: the inverse color stage over a batch of frames whose planes lie in one buffer, against the CPU
 // kernel frame by frame; frames of 35 pixels, so an invocation's four pixels straddle two frames.
-TEST_CASE("The inverse color stage reads a batch's planes from one buffer as the CPU reads each frame's", "[Encode_36]")
+TEST_CASE("The inverse color stage reads a batch's planes from one buffer as the CPU reads each frame's", "[Decode_16]")
 {
     const IrisSlide::GpuDevice device = made_device();
     std::optional<Device::Pipeline> pipeline;
@@ -460,20 +461,41 @@ TEST_CASE("The inverse color stage reads a batch's planes from one buffer as the
     CHECK(device->validation_errors() == 0);
 }
 
-// RTM Encode_37: the open build's device lends its AV1 encode queue to the open AV1 tile encoder, and only
-// when made to encode AV1.
-TEST_CASE("A device made to encode AV1 lends its encode queue, and one made without lends nothing", "[Encode_37]")
+// RTM Decode_16: the device's choice of a memory type (vulkan_owned.hpp), over properties built here.
+namespace {
+using IrisSlide::MemoryFlags;
+constexpr std::uint32_t STAND_IN_TYPES = 4;
+// Every one of the stand-in's memory types allowed, as a resource's memoryTypeBits names them, one bit a type.
+constexpr std::uint32_t EVERY_TYPE = (1U << STAND_IN_TYPES) - 1;
+
+/// A type's property flags as a device reports them, Vulkan's bits.
+constexpr std::uint32_t reported (MemoryFlags flags) noexcept { return static_cast<std::uint32_t>(flags); }
+
+struct StandInType {
+    std::uint32_t propertyFlags = 0;
+};
+struct StandInProperties {
+    std::uint32_t                memoryTypeCount = 0;
+    std::array<StandInType, STAND_IN_TYPES> memoryTypes {};
+};
+} // namespace
+
+TEST_CASE("A memory type is the first allowed one with the required flags, one with the preferred flags too first, and none where no allowed type has the required flags", "[Decode_16]")
 {
-    IrisSlide::GpuDevice encoding;
-    const Iris::Result made = IrisSlide::create_gpu_device({.encodes_av1 = true}, encoding);
-    INFO(made.message);
-    REQUIRE(encoding != nullptr);   // this machine's GPU encodes AV1
-    const auto lent = encoding->lent();
-    CHECK(lent.device != nullptr);
-    CHECK(lent.instance != nullptr);
-    CHECK(lent.encode_queue != nullptr);
-    CHECK(lent.get_instance_proc_addr != nullptr);
-    const IrisSlide::GpuDevice computing = made_device();
-    CHECK(computing->lent().device == nullptr);
-    CHECK(computing->lent().encode_queue == nullptr);
+    // Type 1 has the required flags alone, type 2 the preferred flag as well, type 3 the preferred flag without coherence.
+    const StandInProperties types {STAND_IN_TYPES, {{{reported(MemoryFlags::DEVICE_LOCAL)},
+                                                     {reported(MemoryFlags::HOST_VISIBLE | MemoryFlags::HOST_COHERENT)},
+                                                     {reported(MemoryFlags::HOST_VISIBLE | MemoryFlags::HOST_COHERENT | MemoryFlags::HOST_CACHED)},
+                                                     {reported(MemoryFlags::HOST_VISIBLE | MemoryFlags::HOST_CACHED)}}}};
+    constexpr MemoryFlags READ_BACK = MemoryFlags::HOST_VISIBLE | MemoryFlags::HOST_COHERENT;
+    const std::uint32_t without_type_2 = EVERY_TYPE & ~(1U << 2);
+
+    CHECK(IrisSlide::memory_type_of(types, EVERY_TYPE, READ_BACK, MemoryFlags::HOST_CACHED) == std::optional<std::uint32_t> {2});
+    CHECK(IrisSlide::memory_type_of(types, without_type_2, READ_BACK, MemoryFlags::HOST_CACHED) == std::optional<std::uint32_t> {1});
+    CHECK(IrisSlide::memory_type_of(types, 1U << 3, MemoryFlags::HOST_VISIBLE, MemoryFlags::HOST_CACHED) == std::optional<std::uint32_t> {3});
+    CHECK_FALSE(IrisSlide::memory_type_of(types, EVERY_TYPE, MemoryFlags::DEVICE_LOCAL | MemoryFlags::HOST_VISIBLE, MemoryFlags::NONE).has_value());
+
+    // Types past the device's count are never chosen, whatever the array holds.
+    const StandInProperties two_types {2, types.memoryTypes};
+    CHECK(IrisSlide::memory_type_of(two_types, EVERY_TYPE, READ_BACK, MemoryFlags::HOST_CACHED) == std::optional<std::uint32_t> {1});
 }

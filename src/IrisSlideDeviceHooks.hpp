@@ -1,14 +1,15 @@
 /**
  * @file IrisSlideDeviceHooks.hpp
  * @brief The device hooks a parent build defines: the slide's model run, trained and coded on its GPU device, and the
- * encoder's tiles held there (DeviceHooks_45.4, DeviceInference_45.27, DeviceTrainer_45.28).
+ * encoder's tiles held there (DeviceHooks_45.4, DeviceInference_45.27, DeviceTrainer_45.28). Each hook below states what
+ * it is asked to do and what it returns; how a parent build does it is the parent's own.
  *
  * RTM Encode_29
  *
  * ARCHITECTURE D42, amended 2026-12-11: a build of Iris-Slide whose parent names its device library
  * (IRIS_SLIDE_DEVICE_CMAKE, which sets IRIS_SLIDE_DEVICE_HOOKS) runs the slide's model on the parent build's own GPU
  * device, through the hooks a parent build defines here, in place of ONNX Runtime; the open build compiles no call to
- * them, and runs its own GPU work, where it has any, on its own device (OpenDevice_47.13).
+ * them and makes no GPU device (D48).
  *
  * The device's hook corrects the encoder's batches as they are, RGB8 tiles in and float corrections out
  * (DeviceModel::correct, a ModelInference), with no packing into the contract's tensors on the CPU (amended 2026-12-14 by
@@ -58,7 +59,7 @@ struct CodeBatch {
     std::span<std::uint64_t>       tissue_weight;
 };
 /// A run of the model and the codebook's pick on a CodeBatch, completed as a ModelInference is.
-using ModelCode = std::function<void(const CodeBatch& batch, InferenceDone done)>;
+using ModelCode = std::function<void(const CodeBatch& batch, InferenceDone on_coded)>;
 /// The pick made with a fitted codebook: each entry's 48 applied values, then each entry's bits, at `lambda`.
 using CodeWith = std::function<ModelCode(std::span<const float> applied, std::span<const float> bits, float lambda)>;
 
@@ -119,17 +120,17 @@ struct TileEncoded {
     HeldPixels                pixels;
     std::string               error;
 };
-/// RTM Encode_34: the encoder's tiles held by the parent build's device from the frame decode to the codebook's pick.
+/// RTM Encode_34: the encoder's tiles held by the parent build through the hooks below, each tile named by its slot.
 /// Each call hands its work over and returns; its completion is called once, later, from the device's thread.
 /// Any thread, several at once.
 struct DeviceTiles {
     /// Frames written into base tiles, at most `frames_max` a batch, each `columns` x `rows`.
     std::function<void(std::uint32_t columns, std::uint32_t rows, std::span<const FrameWrite> frames,
-                       std::function<void(Result result, FramesWritten written)> done)> write_frames;
+                       std::function<void(Result result, FramesWritten written)> on_written)> write_frames;
     /// A tile above the base made from its window below, into a slot of its own.
-    std::function<void(const TileReduce& reduce, std::function<void(Result result, TileSlot slot)> done)> reduce;
+    std::function<void(const TileReduce& reduce, std::function<void(Result result, TileSlot slot)> on_reduced)> reduce;
     /// A tile encoded as AV1 at q-index @p qindex (0-255) from its slot, its slot read in place.
-    std::function<void(TileSlot slot, std::uint32_t qindex, TileScore score, std::function<void(TileEncoded encoded)> done)> encode;
+    std::function<void(TileSlot slot, std::uint32_t qindex, TileScore score, std::function<void(TileEncoded encoded)> on_encoded)> encode;
     /// A slot let go: the caller's last use of it is complete.
     std::function<void(TileSlot slot)> release;
     std::uint32_t frames_max = 0;
@@ -174,10 +175,10 @@ using WeightsTrained = std::function<void(Result result, const Model::Weights& w
 /// tiles @p decoded and @p source (RGB8 row-major, tile after tile, as decoded and as the source holds them): from
 /// schedule.start, each step s over every cell of the tiles schedule.step_tiles names, [recipe.tiles, 48, cells, cells],
 /// the CPU trainer's forward pass, its loss scaled by schedule.loss_scale and each pixel's by its tissue weight (Model::tissue_weight),
-/// and Adam at schedule.adam[s]; then calls @p done. The tiles and the schedule (Model::training_schedule, no tensors)
-/// last until @p done is called. Defined by the parent build; any thread.
+/// and Adam at schedule.adam[s]; then calls @p on_trained. The tiles and the schedule (Model::training_schedule, no tensors)
+/// last until @p on_trained is called. Defined by the parent build; any thread.
 void train_model (const Model::Recipe& recipe, std::uint32_t tile_length, std::span<const std::uint8_t> decoded,
-                  std::span<const std::uint8_t> source, const Model::TrainingPlan& schedule, WeightsTrained done);
+                  std::span<const std::uint8_t> source, const Model::TrainingPlan& schedule, WeightsTrained on_trained);
 
 /// RTM Encode_34: the encoder's tiles on the parent build's device for tiles @p tile_length a side; throws
 /// std::exception naming what the device lacks (no AV1 encode). Defined by the parent build; any thread.

@@ -52,7 +52,7 @@
       ]
     },
     "iris-htj2k-gpu": {
-      "description": "Iris-HTJ2K with its GPU stages, for the open build's Vulkan device (IRIS_SLIDE_USE_IRIS_HTJ2K=ON and IRIS_SLIDE_VULKAN_VIDEO=ON)",
+      "description": "Iris-HTJ2K with its GPU stages, for the tests' Vulkan device (IRIS_SLIDE_USE_IRIS_HTJ2K=ON and IRIS_SLIDE_GPU_TESTS=ON)",
       "dependencies": [
         {
           "name": "iris-htj2k",

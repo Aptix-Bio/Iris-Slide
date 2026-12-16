@@ -50,7 +50,7 @@ def encode_slide_file(source: str, outdir: str = "", quality: int | None = None,
     refused in a build without ONNX Runtime.
 
     tier is where the slide's one-plane AV1 tiles are made: 'first', the fastest the build carries that starts (the
-    default), or 'parent', 'vulkan' or 'cpu'; one the build does not carry, or one that does not apply to the encode, is
+    default), or 'parent' or 'cpu'; one the build does not carry, or one that does not apply to the encode, is
     refused by name. write_order is the tiles' order in the file: 'row' (the default), the same bytes every run, or
     'completion', each tile as it is made.
 

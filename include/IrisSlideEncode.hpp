@@ -2,7 +2,7 @@
 //  IrisSlideEncode.hpp
 //  Iris
 //
-//  RTM Api_12 (EncoderApiHome_47.18, decided 2026-12-14 by the maintainer; Iris-Headers' EncoderApiMoved_3.8): the encoder's public surface, Iris-Slide's
+//  RTM Api_12 (EncoderApiHome_47.18, decided 2026-12-14 by the maintainer; Iris-Headers' pull request that moved the encoder's API): the encoder's public surface, Iris-Slide's
 //  own, moved here from Iris-Headers' IrisSlideTypes.hpp and IrisSlideCore.hpp with the same names in namespace
 //  IrisSlide, so a caller's code does not change: what to encode (EncoderDesc), the encoder (Encoder), its progress,
 //  and the calls that make, start, follow and stop it. Only Iris-Slide defines it. The cipher's overload of
@@ -55,7 +55,7 @@ constexpr std::uint32_t LAYER_STEP_DEFAULT  = 2;
 /// reads the machine, so the header names no size.
 constexpr std::uint64_t MEMORY_BUDGET_DEFAULT = 0;
 /// How hard the encoder works on each tile, from EFFORT_MIN, the fastest, to EFFORT_MAX, the
-/// slowest and smallest at the same quality (decided 2026-11-27, EncoderEffort_5.7). An encoding
+/// slowest and smallest at the same quality (decided 2026-11-27). An encoding
 /// with a speed setting (AV1) takes the whole range; one without (JPEG) takes EFFORT_MIN alone.
 using               Effort                  = std::uint8_t;
 constexpr Effort    EFFORT_MIN              = 0;
@@ -63,7 +63,7 @@ constexpr Effort    EFFORT_MAX              = 6;
 constexpr Effort    EFFORT_DEFAULT          = EFFORT_MIN;
 
 // RTM Api_12
-/// The order an encode writes its tiles into the file (TileWriteOrder_5.15, decided 2026-12-13). ROW_ORDER writes each
+/// The order an encode writes its tiles into the file (CompletionOrder_47.24, decided 2026-12-13). ROW_ORDER writes each
 /// layer's rows in the encoder's schedule, so a slide is the same bytes every run and a row of tiles is one range of the
 /// file, which a reader fetching from a bucket store reads in one request; COMPLETION_ORDER writes each tile as soon as it
 /// is made, for an encode the write limits. Both write the same tiles.
@@ -74,23 +74,23 @@ enum class TileWriteOrder : std::uint8_t {
 
 // RTM Encode_35 (EncodeTiers_47.11, decided 2026-12-14 by the maintainer)
 /// Where an encode of one-plane AV1 tiles from a source stored as frames makes its tiles. FIRST_THAT_STARTS, the
-/// default, takes the fastest the build carries that starts on the machine: the parent build's device, then the open
-/// build's Vulkan video encoder, then the CPU; the encode's log names the tier taken, and why a faster one was not.
-/// PARENT, VULKAN and CPU ask for one: create_encoder refuses, by name, a tier the build does not carry or one that does
-/// not apply to the encode (PARENT or VULKAN for JPEG tiles, a Z-stack or a source not stored as frames); one asked for
-/// that cannot start on the machine leaves the encode on the CPU, the reason in the log.
+/// default, takes the fastest the build carries that starts on the machine: the parent build's device, then the CPU;
+/// the encode's log names the tier taken, and why a faster one was not. PARENT and CPU ask for one: create_encoder
+/// refuses, by name, a tier the build does not carry or one that does not apply to the encode (PARENT for JPEG tiles, a
+/// Z-stack or a source not stored as frames); one asked for that cannot start on the machine leaves the encode on the
+/// CPU, the reason in the log. The open build's Vulkan tier was removed 2026-12-16: the library makes no GPU device of
+/// its own (ARCHITECTURE D48).
 enum class EncodeTier : std::uint8_t {
     FIRST_THAT_STARTS,
     PARENT,
-    VULKAN,
     CPU,
 };
 
 // RTM Api_12
-/// What to encode, where and how (EncoderSurface_5.6, decided 2026-11-27): the encoder reads
+/// What to encode, where and how (decided 2026-11-27): the encoder reads
 /// the slide at `source`, derives every lower layer by a 2x bicubic reduction, and writes
 /// <source stem>.<encoding>.iris into `destination`. Made into an Encoder by create_encoder.
-/// The tile encoding, its quality and its subsampling are the encoder's tuning (EncoderTuningInSlide_5.14, decided 2026-12-12), so each is left
+/// The tile encoding, its quality and its subsampling are the encoder's tuning (decided 2026-12-12), so each is left
 /// unset here, a value that asks the encoder for its own, as MEMORY_BUDGET_DEFAULT does for the budget: the encoder
 /// states its defaults, and a caller that names one keeps it.
 struct IRIS_EXPORT EncoderDesc {

@@ -1,11 +1,11 @@
 //
-//  IrisSlideVulkanOwned.hpp
-//  RTM Encode_37
+//  vulkan_owned.hpp
+//  RTM Decode_16
 //  Iris
 //
-//  The one owner of a Vulkan object and the one choice of a memory type, shared by the open build's device
-//  (IrisSlideGpuDevice.cpp) and its AV1 tile encoder (IrisSlideVulkanVideo.cpp), so the two hold their objects through
-//  one template and pick memory by one rule. It includes no Vulkan header: concepts state what each template reads.
+//  The one owner of a Vulkan object and the one choice of a memory type for the tests' device (gpu_test_device.cpp).
+//  It includes no Vulkan header: concepts state what each template reads, so tests/gpu_device_test.cpp checks the
+//  memory-type rule over properties it builds.
 //
 #pragma once
 
@@ -70,7 +70,7 @@ private:
 };
 
 /// The memory property flags a choice of memory type asks for, named as Vulkan's `VkMemoryPropertyFlagBits` and each
-/// equal to Vulkan's bit, which IrisSlideGpuDevice.cpp holds by `static_assert`; a set of them is their bitwise or. A
+/// equal to Vulkan's bit, which gpu_test_device.cpp holds by `static_assert`; a set of them is their bitwise or. A
 /// device reports other bits too (protected, lazily allocated), which a type's flags keep and a request never names.
 enum class MemoryFlags : std::uint32_t {
     NONE          = 0,

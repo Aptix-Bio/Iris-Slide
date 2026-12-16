@@ -59,7 +59,6 @@ inline const char* tier_name (EncodeTier tier) noexcept
     switch (tier) {
         case EncodeTier::FIRST_THAT_STARTS: return "first";
         case EncodeTier::PARENT:            return "parent";
-        case EncodeTier::VULKAN:            return "vulkan";
         case EncodeTier::CPU:               return "cpu";
     }
     return "unknown";
@@ -67,12 +66,12 @@ inline const char* tier_name (EncodeTier tier) noexcept
 /// The tier @p text names; throws std::invalid_argument naming any other.
 inline EncodeTier tier_of (std::string_view text)
 {
-    for (const EncodeTier tier : {EncodeTier::FIRST_THAT_STARTS, EncodeTier::PARENT, EncodeTier::VULKAN, EncodeTier::CPU})
+    for (const EncodeTier tier : {EncodeTier::FIRST_THAT_STARTS, EncodeTier::PARENT, EncodeTier::CPU})
         if (text == tier_name(tier)) return tier;
-    throw std::invalid_argument("tier \"" + std::string(text) + "\" is not first, parent, vulkan or cpu");
+    throw std::invalid_argument("tier \"" + std::string(text) + "\" is not first, parent or cpu");
 }
 
-// RTM Encode_12 (TileWriteOrder_5.15): the write order's names, as the command line takes them.
+// RTM Encode_12 (CompletionOrder_47.24): the write order's names, as the command line takes them.
 inline TileWriteOrder write_order_of (std::string_view text)
 {
     if (text == "row") return TileWriteOrder::ROW_ORDER;

@@ -1,20 +1,19 @@
 //
-//  IrisSlideGpuDevice.hpp
-//  RTM Encode_37
+//  gpu_test_device.hpp
+//  RTM Decode_16
 //  Iris
 //
-//  The open build's stripped-down GPU device: Iris-Slide's own, for its use alone, made where no parent build
-//  supplies a device of its own. One
-//  Vulkan device, loaded at run time, that runs Iris-HTJ2K's GPU stages (it offers the operations of
-//  Iris::Htj2k::ComputeDevice) and, made with encodes_av1, lends its AV1 encode queue to the open AV1 tile encoder,
-//  so the open build opens one device for both.
+//  The tests' Vulkan device, for tests/gpu_device_test.cpp alone: it runs Iris-HTJ2K's GPU stages (it offers the
+//  operations of Iris::Htj2k::ComputeDevice) so each is held to its CPU kernel. Iris-Slide's library makes no GPU device
+//  (decided 2026-12-16 by the maintainer, ARCHITECTURE D48): an encode's GPU work runs on a parent build's device alone,
+//  and this device is the tests' scaffolding, as Iris-HTJ2K's own tests carry theirs.
 //
-//  Moved 2026-12-13 from Iris-HTJ2K (its src/IrisHtj2kVulkan.cpp, where it was the rudimentary device; DeviceQuestion_8
-//  amended there: the consumer supplies the device), loaded through Iris-Slide's own entry-point tables instead of
-//  volk, and given the AV1 encode queue.
+//  Moved 2026-12-13 from Iris-HTJ2K (its src/IrisHtj2kVulkan.cpp, where it was the rudimentary device; Iris-HTJ2K's question
+//  of where the device lives, answered 2026-12-13: the consumer supplies it), loaded through Iris-Slide's own entry-point tables instead of
+//  volk; moved 2026-12-16 from src/ into tests/.
 //
-#ifndef IrisSlideGpuDevice_hpp
-#define IrisSlideGpuDevice_hpp
+#ifndef IrisSlideGpuTestDevice_hpp
+#define IrisSlideGpuTestDevice_hpp
 
 #include <chrono>
 #include <cstddef>
@@ -48,9 +47,6 @@ using Iris::Htj2k::WORKGROUPS_MAX;
 /// the errors it reports (validation_errors); creation fails naming the layer when it is absent.
 struct GpuDeviceDesc {
     bool validation = false;
-    /// A device that encodes AV1 too (VK_KHR_video_encode_av1): the GPU chosen has a queue family that does, and its
-    /// queue is lent to the AV1 tile encoder (lent()), so the open build opens one device for both.
-    bool encodes_av1 = false;
 };
 
 class GpuDevice_t;
@@ -79,7 +75,7 @@ class GpuDevice_t : public std::enable_shared_from_this<GpuDevice_t> {
         explicit Key () = default;
     };
 public:
-    /// The device's Vulkan objects, defined in src/IrisSlideGpuDevice.cpp, where Vulkan is included.
+    /// The device's Vulkan objects, defined in tests/gpu_test_device.cpp, where Vulkan is included.
     struct State;
 
     /// What a buffer and a pipeline share: their device, held so it outlives them, and their slot
@@ -134,34 +130,12 @@ public:
     [[nodiscard]] Result create_buffer (const BufferDesc& desc, std::optional<Buffer>& buffer) noexcept;
     [[nodiscard]] Result write_buffer (const Buffer& buffer, std::size_t offset, std::span<const std::byte> bytes) noexcept;
     [[nodiscard]] Result copy_buffer (const Buffer& from, const Buffer& to) noexcept;
-    /// RTM Encode_36: `bytes` of `from` at `from_offset` copied to `to` at `to_offset`, recorded as copy_buffer is.
-    [[nodiscard]] Result copy_buffer (const Buffer& from, std::size_t from_offset, const Buffer& to, std::size_t to_offset, std::size_t bytes) noexcept;
     [[nodiscard]] Result dispatch (const Dispatch<GpuDevice_t>& dispatch) noexcept;
     [[nodiscard]] Result submit (Ticket& ticket) noexcept;
     [[nodiscard]] bool is_complete (Ticket ticket) noexcept;
     void poll () noexcept;
     [[nodiscard]] Result mapped (const Buffer& buffer, std::span<const std::byte>& bytes) noexcept;
-    /// RTM Encode_36: a host-coherent buffer's bytes as the host writes them, for a submission made after the
-    /// write to read; written only while no submission that reads it is outstanding.
-    [[nodiscard]] Result mapped (const Buffer& buffer, std::span<std::byte>& bytes) noexcept;
     [[nodiscard]] Result flush (std::chrono::nanoseconds bound) noexcept;
-    /// RTM Encode_36: waits at most `bound` for submission `ticket` and those before it, then polls;
-    /// `complete` says whether it finished in the bound, which is no failure where it did not. The frame decode's own
-    /// thread's wait for its oldest batch, never a worker's.
-    [[nodiscard]] Result wait (Ticket ticket, std::chrono::nanoseconds bound, bool& complete) noexcept;
-
-    /// The Vulkan objects lent to the AV1 tile encoder (IrisSlideVulkanVideo.cpp), which drives them on the encode
-    /// queue alone and destroys none; the handles as opaque pointers, so this header names no Vulkan type. Null
-    /// handles for a device made without encodes_av1.
-    struct LentVulkan {
-        void*         instance = nullptr;                 ///< VkInstance
-        void*         physical_device = nullptr;          ///< VkPhysicalDevice
-        void*         device = nullptr;                   ///< VkDevice
-        void*         get_instance_proc_addr = nullptr;   ///< PFN_vkGetInstanceProcAddr
-        std::uint32_t encode_family = 0;
-        void*         encode_queue = nullptr;             ///< VkQueue
-    };
-    [[nodiscard]] LentVulkan lent () const noexcept;
 
     /// The name the driver gives the physical device.
     [[nodiscard]] std::string_view name () const noexcept;
@@ -173,7 +147,7 @@ private:
     std::unique_ptr<State> _state;
 };
 
-static_assert(Iris::Htj2k::ComputeDevice<GpuDevice_t>, "the rudimentary device offers every operation a stage and a host use");
+static_assert(Iris::Htj2k::ComputeDevice<GpuDevice_t>, "the tests' device offers every operation a stage and a host use");
 
 } // namespace IrisSlide
-#endif /* IrisSlideGpuDevice_hpp */
+#endif /* IrisSlideGpuTestDevice_hpp */

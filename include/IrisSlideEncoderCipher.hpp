@@ -69,14 +69,14 @@ using InferenceDone = std::function<void(Result result)>;
 // RTM Encode_29
 /// A model's inference over a batch of decoded tiles (InferenceBatch). It may return before it
 /// completes, as an asynchronous operation's initiating function does, so no encoder thread waits on a
-/// device; the encoder goes on from @p done. The encoder calls it on its worker threads, several at
+/// device; the encoder goes on from @p on_inferred. The encoder calls it on its worker threads, several at
 /// once, so it must be safe to call concurrently. The encoder holds it only while its tasks may call it:
 /// until every tile is drawn, or, for an encode that fails or is interrupted, until the last batch it
 /// was handed has completed or the call that handed it has returned, whichever is later. An inference
 /// that holds the Encoder that calls it keeps that encoder alive until then; when that release drops the
 /// encoder's last handle, the encoder is destroyed on a thread of its own, since its pool cannot be
 /// destroyed from one of its own workers.
-using ModelInference = std::function<void(const InferenceBatch& batch, InferenceDone done)>;
+using ModelInference = std::function<void(const InferenceBatch& batch, InferenceDone on_inferred)>;
 
 // RTM Encode_29
 /// The most tiles a model's inference may take a call (TrainedModel::batch_tiles): a batch the encoder
