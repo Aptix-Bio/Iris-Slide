@@ -17,7 +17,7 @@
 
 namespace IrisSlide {
 // RTM Dicom_03
-/// A pixel's physical size, in millimetres as DICOM stores it, row spacing first (PS3.3 10.7.1.3).
+/// A pixel's physical size, in millimeters as DICOM stores it, row spacing first (PS3.3 10.7.1.3).
 struct PixelSpacing {
     double row_mm    = 0.0;
     double column_mm = 0.0;

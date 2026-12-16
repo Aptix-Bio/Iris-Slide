@@ -61,7 +61,7 @@ requirement, with its consequence. "None" if none. -->
 
 ## Clinical impact
 
-<!-- What a pathologist would see differently: decode, colour, tile geometry, or patient identity
+<!-- What a pathologist would see differently: decode, color, tile geometry, or patient identity
 (ARCHITECTURE.md D2, D3, D8). "None" if none. -->
 
 ## Consumer impact
@@ -74,7 +74,7 @@ surface; and, for a coordinated change, each sibling pull request and the order 
 ## Security impact
 
 - New input parsed from a file or the network? _no / yes: where, and how every length is bounded_
-- New or upgraded dependency? _no / yes: name, version, licence, how vcpkg pins it_
+- New or upgraded dependency? _no / yes: name, version, license, how vcpkg pins it_
 - New permission, secret, environment or token? _no / yes: which, and why_
 - Patient data, real slide files or secrets anywhere in the diff, logs or fixtures? _no_
 
@@ -92,14 +92,14 @@ surface; and, for a coordinated change, each sibling pull request and the order 
 - [ ] **Traceability** — WBS tasks and RTM rows named; code and tests tagged; ticks carry evidence and a link to the work commit
 - [ ] **StyleGuide** — the style rules and CONTRIBUTING.md followed
 - [ ] **MinimumSurface** — no near-duplicates, Iris-Headers and IFE types reused, nothing ahead of its sprint
-- [ ] **TestsFirst** — new behaviour tested and shown red first; per-cell results; no test weakened
+- [ ] **TestsFirst** — new behavior tested and shown red first; per-cell results; no test weakened
 - [ ] **AbiAndConsumers** — consumer impact of a pin, public API or Python change stated; sibling changes coordinated
 - [ ] **PublicRepository** — nothing private, proprietary or internal; no quotations; no local paths
 - [ ] **SecurityImpact** — the section above filled in and matching the diff
 - [ ] **Pipeline** — workflows follow the CI-runner rules and `PIPELINE.md`
 - [ ] **DataProtection** — no patient data, slide files, secrets, keys or binaries
 - [ ] **Documentation** — Mermaid diagrams match the code; decisions recorded (advisory)
-- [ ] **ClinicalIntegrity** — decode, colour, tile geometry and identity changes listed under Clinical impact
+- [ ] **ClinicalIntegrity** — decode, color, tile geometry and identity changes listed under Clinical impact
 - [ ] **AgentDisclosure** — AI authorship disclosed and specific
 - [ ] **SlideLayoutThroughIfe** — blocks written with IFE's Builder and read with its Parser or generated readers
 - [ ] **SlideBindingParity** — a public call added to a public header (`IrisSlideCore.hpp`, `IrisSlideTiles.hpp`) gains its Python binding and stub, and its JavaScript binding where exposed

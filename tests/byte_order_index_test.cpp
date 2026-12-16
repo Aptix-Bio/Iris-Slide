@@ -1,6 +1,6 @@
 // RTM Phantom_02
 // ByteOrderIndex_20.2 (ARCHITECTURE D13): a phantom fetches a leaf of tiles whose bytes lie next to
-// each other in one range request, so the index must give each tile's neighbours in the file and
+// each other in one range request, so the index must give each tile's neighbors in the file and
 // pack them into leaves no wider than one request. The slide is written through
 // IFE's Builder in the test, its tiles appended in a shuffled order as a multithreaded encoder
 // appends them, and read back through IFE's Parser, so the index is built from the entries a reader
@@ -81,7 +81,7 @@ std::vector<Iris::File::Abstraction::TileEntry> read_entries(const std::filesyst
 
 } // namespace
 
-TEST_CASE("On a slide written in a shuffled tile order, each tile's neighbours in the byte-order index are its neighbours in the file",
+TEST_CASE("On a slide written in a shuffled tile order, each tile's neighbors in the byte-order index are its neighbors in the file",
           "[Phantom_02]")
 {
     const encoder_test::ScratchFolder folder("byte_order");

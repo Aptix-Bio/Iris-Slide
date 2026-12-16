@@ -67,7 +67,7 @@ std::vector<std::uint8_t> in_focus_tile()
         }
     return rgba;
 }
-/// The k-th of 2·radius + 1 samples centred on @p i, clamped to the tile.
+/// The k-th of 2·radius + 1 samples centered on @p i, clamped to the tile.
 std::size_t window_sample(std::size_t i, std::size_t k, std::size_t radius)
 {
     if (i + k < radius) return 0;
@@ -180,10 +180,10 @@ Iris::Result encode_stack(const ScratchFolder& folder, std::uint32_t planes, Iri
                           IrisSlide::EncoderProgress& progress, IrisSlide::Effort effort = IrisSlide::EFFORT_DEFAULT,
                           IrisSlide::LayerSize size = SLIDE, std::uint64_t budget = IrisSlide::MEMORY_BUDGET_DEFAULT,
                           std::uint32_t concurrency = std::thread::hardware_concurrency(),
-                          IrisSlide::PressureProbe probe = IrisSlide::memory_pressure)
+                          IrisSlide::PressureProbe probe = IrisSlide::memory_pressure, std::uint32_t layer_step = 2)
 {
     IrisSlide::EncoderDesc desc {.source = folder.path / "stack.dcm", .destination = folder.path,
-                                 .memory_budget = budget, .concurrency = concurrency};
+                                 .memory_budget = budget, .concurrency = concurrency, .layer_step = layer_step};
     desc.encoding = encoding;
     desc.subsampling = IrisSlide::default_subsampling(encoding);
     desc.effort = effort;
@@ -196,13 +196,16 @@ Iris::Result encode_stack(const ScratchFolder& folder, std::uint32_t planes, Iri
 }
 /// A system under memory pressure the whole encode long.
 IrisSlide::MemoryPressure always_critical() noexcept { return IrisSlide::MemoryPressure::CRITICAL; }
+IrisSlide::MemoryPressure always_normal() noexcept { return IrisSlide::MemoryPressure::NORMAL; }
 
 /// The smallest budget create_encoder accepts for a Z-stack of @p planes and @p size at
 /// @p concurrency, read from its refusal of a 1-byte budget, so no test copies the encoder's arithmetic.
-std::uint64_t smallest_budget(const ScratchFolder& folder, std::uint32_t planes, IrisSlide::LayerSize size, std::uint32_t concurrency)
+std::uint64_t smallest_budget(const ScratchFolder& folder, std::uint32_t planes, IrisSlide::LayerSize size, std::uint32_t concurrency,
+                              std::uint32_t layer_step = 2)
 {
     IrisSlide::EncoderProgress progress;
-    const auto refused = encode_stack(folder, planes, IrisSlide::TILE_ENCODING_AV1, progress, IrisSlide::EFFORT_DEFAULT, size, 1, concurrency);
+    const auto refused = encode_stack(folder, planes, IrisSlide::TILE_ENCODING_AV1, progress, IrisSlide::EFFORT_DEFAULT, size, 1, concurrency,
+                                      IrisSlide::memory_pressure, layer_step);
     constexpr std::string_view BELOW = "below the ";
     const auto from = refused.message.find(BELOW);
     REQUIRE(from != std::string::npos);
@@ -282,7 +285,7 @@ TEST_CASE("A Z-stacked slide is written with every focal plane of every tile, in
     for (std::size_t k = 0; k < STACK_PLANES; ++k) {
         INFO("frame and plane " << k);
         const auto plane = std::span<const std::uint8_t>(planes).subspan(k * SIDE * SIDE * RGBA, SIDE * SIDE * RGBA);
-        const auto source_luma = IrisSlide::tile_to_i420(plane);
+        const auto source_luma = IrisSlide::tile_to_i420(plane, IrisSlide::TileLayout::RGBA);
         CHECK(luma_psnr(decoded[k].luma, std::span(source_luma).first(SIDE * SIDE)) > LUMA_PSNR_FLOOR_DB);
     }
 }
@@ -322,6 +325,31 @@ TEST_CASE("Under critical memory pressure an encode keeps to the least the slide
     CHECK(progress.peak_resident_bytes <= smallest);
 }
 
+TEST_CASE("With no memory pressure an encode still keeps to the least the slide needs, whatever its budget", "[Encode_11]")
+{
+    // RTM Encode_11 (FreedOnReduce_45.29): a row's pixels are freed by the completion of the last row above that
+    // reduces from them, and base rows are admitted only as the working set needs them, so a roomy budget is a ceiling
+    // the encode never nears. A slide 8 tiles wide and 32 tall, one plane, at a layer step of 2 and of 4 (two 2x
+    // reductions through a layer that is reduced from and never written): before this, every base row was admitted at
+    // once against the budget, and each kept its pixels until the row above it was written.
+    constexpr std::uint32_t WORKERS = 4;
+    constexpr IrisSlide::LayerSize TALL {.width = 2000, .height = 8000};   // 8 x 32 tiles
+    constexpr std::uint64_t ROOMY = 1ull << 30;
+    for (const std::uint32_t layer_step : {2U, 4U}) {
+        INFO("layer step " << layer_step);
+        const ScratchFolder folder;
+        IrisSlide::EncoderProgress progress;
+        const std::uint64_t smallest = smallest_budget(folder, 1, TALL, WORKERS, layer_step);
+        REQUIRE(smallest < ROOMY);
+        const auto created = encode_stack(folder, 1, IrisSlide::TILE_ENCODING_AV1, progress, IrisSlide::EFFORT_DEFAULT, TALL, ROOMY, WORKERS,
+                                          always_normal, layer_step);
+        INFO(created.message << progress.error);
+        REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+        INFO("peak " << progress.peak_resident_bytes << " of the smallest budget " << smallest);
+        CHECK(progress.peak_resident_bytes <= smallest);
+    }
+}
+
 TEST_CASE("A JPEG encode of a Z-stacked source is refused naming its planes", "[Encode_09][Encode_13]")
 {
     const ScratchFolder folder;
@@ -351,7 +379,7 @@ TEST_CASE("One focal plane is a bare AV1 stream dav1d decodes: BT.601 full range
     CHECK(sequence.still_picture == 1);
     CHECK(sequence.reduced_still_picture_header == 0);
     CHECK(decoded.front().frame_type == DAV1D_FRAME_TYPE_KEY);
-    const auto source = IrisSlide::tile_to_i420(tile);
+    const auto source = IrisSlide::tile_to_i420(tile, IrisSlide::TileLayout::RGBA);
     CHECK(luma_psnr(decoded.front().luma, std::span(source).first(SIDE * SIDE)) > LUMA_PSNR_FLOOR_DB);
 }
 
@@ -378,7 +406,7 @@ TEST_CASE("An emulated Z-stack is one AV1 stream: the first plane the key frame,
         if (plane > 0) CHECK(decoded[plane].frame_type == DAV1D_FRAME_TYPE_INTER);
         CHECK(decoded[plane].sequence.mtrx == DAV1D_MC_BT601);
         CHECK(decoded[plane].sequence.color_range == FULL_RANGE);
-        const auto source = IrisSlide::tile_to_i420(planes[plane]);
+        const auto source = IrisSlide::tile_to_i420(planes[plane], IrisSlide::TileLayout::RGBA);
         CHECK(luma_psnr(decoded[plane].luma, std::span(source).first(SIDE * SIDE)) > LUMA_PSNR_FLOOR_DB);
     }
 }
@@ -412,10 +440,27 @@ TEST_CASE("Every effort encodes a plane at the quantizer its quality names, and 
     REQUIRE(fastest.size() == 1);
     REQUIRE(slowest.size() == 1);
     CHECK(slowest.front().q_index == fastest.front().q_index);
-    const auto source = IrisSlide::tile_to_i420(tile);
+    const auto source = IrisSlide::tile_to_i420(tile, IrisSlide::TileLayout::RGBA);
     CHECK(luma_psnr(slowest.front().luma, std::span(source).first(SIDE * SIDE)) > LUMA_PSNR_FLOOR_DB);
     CHECK_THROWS_WITH(IrisSlide::encode_av1_tile(one, QUALITY, static_cast<IrisSlide::Effort>(IrisSlide::EFFORT_MAX + 1)),
                       ContainsSubstring("effort 7"));
+}
+
+TEST_CASE("A one-plane tile encodes at libaom's all-intra usage and a Z-stack at good quality, each speed counting down from effort 0", "[Encode_16]")
+{
+    // RTM Encode_16 (Av1AllIntra_47.3): one plane predicts from nothing but itself, so it takes the all-intra
+    // usage, every frame a key frame, at AV1_ALL_INTRA_FASTEST_CPU_USED - effort; a stack keeps good quality.
+    for (int effort = IrisSlide::EFFORT_MIN; effort <= IrisSlide::EFFORT_MAX; ++effort) {
+        INFO("effort " << effort);
+        const auto one = IrisSlide::av1_settings(1, static_cast<IrisSlide::Effort>(effort));
+        CHECK(one.usage == IrisSlide::Av1Usage::ALL_INTRA);
+        CHECK(one.cpu_used == IrisSlide::AV1_ALL_INTRA_FASTEST_CPU_USED - effort);
+        CHECK(one.key_frame_distance == 0);
+        const auto stack = IrisSlide::av1_settings(5, static_cast<IrisSlide::Effort>(effort));
+        CHECK(stack.usage == IrisSlide::Av1Usage::GOOD_QUALITY);
+        CHECK(stack.cpu_used == IrisSlide::AV1_FASTEST_CPU_USED - effort);
+        CHECK(stack.key_frame_distance == 5);
+    }
 }
 
 TEST_CASE("An AV1 slide encodes at an effort above the default, every tile decoding", "[Encode_16]")

@@ -19,10 +19,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 #include "IrisSlideFidelity.hpp"   // Fidelity::PEAK, an 8-bit value's range
 #include "IrisSlideTiles.hpp"      // Cipher::CELL_SIDE, the public cell edge
 #include "IrisSlideGeometry.hpp"   // RGB_BYTES
+#include "IrisSIMDTensor.hpp"     // the tensor's packing
 
 namespace IrisSlide::Model {
 
@@ -45,6 +47,36 @@ inline std::uint8_t drawn_value (std::uint8_t decoded, double correction, double
 {
     return static_cast<std::uint8_t>(
         std::lround(std::clamp(static_cast<double>(decoded) + Fidelity::PEAK * correction + entry, 0.0, Fidelity::PEAK)));
+}
+
+// RTM Encode_19, Encode_29
+/// @p tile's values, each / 255 in float32, into @p tensor in the model's [48, cells, cells] layout, a 4 x 4
+/// space-to-depth of the tile (MODEL_CONTRACT_RGB_CORRECTIONS'): the layout ONNX Runtime runs the model on and the
+/// trainer trains it on (TileBatched_45.17), one definition for both, packed by Iris::SIMD's kernel (TensorSimd_45.21).
+inline void to_tensor (std::span<const std::uint8_t> tile, std::uint32_t tile_length, std::span<float> tensor) noexcept
+{
+    Iris::SIMD::tile_to_tensor_f32(tile.data(), tile_length, tensor.data());
+}
+
+// RTM Encode_29 (DeviceInference_45.27)
+/// Whole RGB8 tiles @p tile_length a side, one after another in @p tiles, into @p tensor as the contract's input:
+/// [tiles, 48, cells, cells] binary16 bits, each value / 255, the one tensor ONNX Runtime and a device's inference run
+/// on (TensorInference). @p tensor holds as many values as @p tiles.
+inline void to_contract (std::span<const std::uint8_t> tiles, std::uint32_t tile_length, std::span<std::uint16_t> tensor) noexcept
+{
+    const std::size_t bytes = tile_bytes(tile_length);
+    for (std::size_t at = 0; at + bytes <= tiles.size(); at += bytes) Iris::SIMD::tile_to_tensor_f16(tiles.data() + at, tile_length, tensor.data() + at);
+}
+
+/// The contract's output, [tiles, 48, cells, cells] binary16 bits in @p tensor, into @p corrections as float32, RGB in
+/// row order a tile after another; whether every value is finite. @p corrections holds as many values as @p tensor.
+inline bool from_contract (std::span<const std::uint16_t> tensor, std::uint32_t tile_length, std::span<float> corrections) noexcept
+{
+    const std::size_t bytes = tile_bytes(tile_length);
+    bool finite = true;
+    for (std::size_t at = 0; at + bytes <= tensor.size(); at += bytes)
+        finite = Iris::SIMD::tensor_f16_to_tile(tensor.data() + at, tile_length, corrections.data() + at) && finite;
+    return finite;
 }
 
 } // namespace IrisSlide::Model

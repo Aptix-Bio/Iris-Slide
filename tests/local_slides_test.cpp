@@ -238,7 +238,7 @@ double psnr_rgb(const std::vector<std::uint8_t>& a, const std::uint8_t* b)
     double squared = 0;
     std::size_t samples = 0;
     for (std::size_t i = 0; i < a.size(); ++i) {
-        if (i % IrisSlide::RGBA_BYTES == IrisSlide::RGB_BYTES) continue;   // the alpha byte, after the colour bytes
+        if (i % IrisSlide::RGBA_BYTES == IrisSlide::RGB_BYTES) continue;   // the alpha byte, after the color bytes
         const double difference = double(a[i]) - double(b[i]);
         squared += difference * difference;
         ++samples;

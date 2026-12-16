@@ -28,7 +28,7 @@ file, and each of its findings names the rule it applies.
   Iris-Headers, merged first, and this pull request pins that commit (PIPELINE.md rule 4). The
   merge order across the family is Iris-Headers, then the Iris File Extension (IFE), then
   Iris-Slide, since merging a dependent first breaks its `main`.
-- **Red first.** A change in behaviour comes with a test shown failing before the code that
+- **Red first.** A change in behavior comes with a test shown failing before the code that
   makes it pass; the description's "Red first" section quotes the failure.
 - **Tags.** Code that implements a requirement carries `// RTM <ID>` (C++) or `# RTM <ID>`
   (Python, CMake, workflows); its Catch2 test carries the tag `[<ID>]`. Test names, tags
@@ -99,4 +99,6 @@ file, and each of its findings names the rule it applies.
 python3 -m unittest discover -s tools/tests       # the tools, the workflow lint, the review configuration
 cmake -P cmake/check_review_configuration.cmake   # the review workflow's safety properties
 cmake --workflow --preset release                 # configure and build (development/PIPELINE.md, "Building locally")
+cmake --workflow --preset tsan                    # the tests under ThreadSanitizer, by Clang on macOS or Linux (development/PIPELINE.md, rule 15)
+cmake --workflow --preset asan                    # the tests under AddressSanitizer and UndefinedBehaviorSanitizer, by Clang on macOS or Linux (rule 15)
 ```

@@ -109,7 +109,7 @@ class Htj2k(unittest.TestCase):
         options = options_for(TransferSyntax.HTJ2K_LOSSLESS, "RGB", 8, 240, 240)
         self.assertEqual(options, Htj2kOptions(rgb=False, bits_stored=8, rpcl_resolutions=None))
 
-    def test_monochrome_takes_no_colour_transform(self) -> None:
+    def test_monochrome_takes_no_color_transform(self) -> None:
         self.assertIsNone(options_for(TransferSyntax.HTJ2K_LOSSLESS, "MONOCHROME2", 16, 512, 512).rgb)
 
     def test_resolutions_reach_64_pixels(self) -> None:

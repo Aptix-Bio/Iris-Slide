@@ -20,7 +20,7 @@
 
 namespace IrisSlide {
 namespace {
-constexpr double MICRONS_PER_MILLIMETRE = 1000.0;
+constexpr double MICRONS_PER_MILLIMETER = 1000.0;
 
 [[noreturn]] void refuse (const DicomInstance& instance, const std::string& why)
 {
@@ -50,9 +50,9 @@ _codec          (source_codec(instance.transfer_syntax)),   // refuses a syntax 
 _color          (frame_color(_codec, instance.photometric)),
 _grid           {.width = instance.total_columns, .height = instance.total_rows,
                  .frame = {.columns = instance.columns, .rows = instance.rows}},
-_measurements   {.microns_per_pixel = instance.spacing ? instance.spacing->column_mm * MICRONS_PER_MILLIMETRE : 0.0,
+_measurements   {.microns_per_pixel = instance.spacing ? instance.spacing->column_mm * MICRONS_PER_MILLIMETER : 0.0,
                  .magnification     = instance.objective_power,
-                 .microns_between_planes = instance.focal_planes > 1 ? instance.plane_spacing_mm * MICRONS_PER_MILLIMETRE : 0.0,
+                 .microns_between_planes = instance.focal_planes > 1 ? instance.plane_spacing_mm * MICRONS_PER_MILLIMETER : 0.0,
                  .icc_profile       = instance.icc_profile},
 _index          (instance.path, instance.frames)
 {
@@ -88,6 +88,29 @@ std::uint64_t DicomSource::read_scratch_bytes () const noexcept
     const std::uint64_t across = (RECUT_TILE - 1) / _grid.frame.columns + 2;
     const std::uint64_t down   = (RECUT_TILE - 1) / _grid.frame.rows + 2;
     return (across * down + 1) * std::uint64_t{_grid.frame.columns} * _grid.frame.rows * RGB_BYTES;
+}
+
+
+// RTM Encode_13
+std::optional<Source::FrameGrid> DicomSource::frame_grid () const noexcept
+{
+    return FrameGrid {.frame_columns = _grid.frame.columns, .frame_rows = _grid.frame.rows, .frames_across = _frames_across,
+                      .frames_down = static_cast<std::uint32_t>(_frames_per_plane / _frames_across)};
+}
+
+void DicomSource::decode_frame_rgb (std::uint32_t column, std::uint32_t row, std::uint32_t plane, std::span<std::uint8_t> rgb)
+{
+    std::vector<std::uint8_t> joined;   // a frame in several fragments is joined here
+    decode_frame(_codec, _color, _index.frame(static_cast<std::uint32_t>(plane * _frames_per_plane + std::uint64_t{row} * _frames_across + column), joined),
+                 _grid.frame, rgb);
+}
+
+// RTM Encode_34
+std::span<const std::uint8_t> DicomSource::frame_codestream (std::uint32_t column, std::uint32_t row, std::uint32_t plane,
+                                                           std::vector<std::uint8_t>& joined)
+{
+    if (_codec != SourceCodec::HTJ2K || _color != FrameColor::YCBCR) return {};
+    return _index.frame(static_cast<std::uint32_t>(plane * _frames_per_plane + std::uint64_t{row} * _frames_across + column), joined);
 }
 
 void DicomSource::read_tile (std::uint32_t x, std::uint32_t y, std::span<std::uint8_t> rgba)

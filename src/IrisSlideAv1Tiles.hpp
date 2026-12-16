@@ -14,6 +14,7 @@
 
 #include "IrisSlideGeometry.hpp"
 #include "IrisSlideTypes.hpp"
+#include "IrisSlideEncode.hpp"
 
 namespace IrisSlide {
 // RTM Encode_13
@@ -33,11 +34,36 @@ constexpr std::uint32_t AV1_QUANTIZER_MAX = 63;
 /// (macOS arm64, 2026-11-27).
 constexpr int AV1_FASTEST_CPU_USED = 6;
 static_assert(AV1_FASTEST_CPU_USED == EFFORT_MAX, "each effort is one of libaom's good-quality speeds");
+// RTM Encode_16 (Av1AllIntra_47.3)
+/// libaom's speed for a tile of one focal plane at effort 0, in its all-intra usage (0 slowest, 9 fastest).
+/// Picked 2026-12-12 from a sweep of whole encodes (av1, quality 80, the default cipher, M5 Pro, 18 threads)
+/// against good-quality speed 6: at 8, RMS2272 (a case of the public RMS-Mutation-Prediction collection, D27) took 28.0 s against 83.7, RMS2252 22.4 s against 86.9 and
+/// RMS2279 17.3 s against 50.4, for 8.0%, 0.2% and 2.8% more bytes and a final PSNR 0.02, 0.05 and 0.17 dB
+/// lower; at 9, 15.8%, 5.3% and 7.1% more bytes (the encode-speed analysis, 2026-12-12).
+constexpr int AV1_ALL_INTRA_FASTEST_CPU_USED = 8;
+static_assert(AV1_ALL_INTRA_FASTEST_CPU_USED >= EFFORT_MAX, "every effort is one of libaom's all-intra speeds");
 
-/// @p rgba (RECUT_TILE² × 4 bytes) as 8-bit 4:2:0 with BT.601 coefficients at full range, the
-/// colour D22 states: libyuv's ABGRToJ420, whose ABGR is R, G, B, A in memory. Throws
-/// std::invalid_argument when @p rgba is not a tile's size.
-std::vector<std::uint8_t> tile_to_i420 (std::span<const std::uint8_t> rgba);
+/// The libaom usage a tile is encoded in: all-intra for a tile of one focal plane, which predicts from
+/// nothing but itself, and good quality for a Z-stack, whose planes predict from the ones before them.
+enum class Av1Usage { GOOD_QUALITY, ALL_INTRA };
+/// What encode_av1_tile asks libaom for: its usage, its speed and the most frames between key frames.
+struct Av1Settings {
+    Av1Usage      usage;
+    int           cpu_used;
+    unsigned      key_frame_distance;
+};
+/// The settings for a tile of @p planes focal planes at @p effort (Encode_16): one plane, the all-intra
+/// usage at speed AV1_ALL_INTRA_FASTEST_CPU_USED - effort, every frame a key frame; more, the good-quality
+/// usage at AV1_FASTEST_CPU_USED - effort, one key frame opening the stack.
+Av1Settings av1_settings (std::size_t planes, Effort effort) noexcept;
+
+/// The layout of a tile's pixels handed to tile_to_i420: R, G, B, A in memory (the pyramid's tiles), or R, G, B
+/// (RTM Encode_35: the tile arena's RGB24 slots).
+enum class TileLayout : std::uint8_t { RGBA, RGB };
+/// @p pixels (RECUT_TILE² pixels of @p layout) as 8-bit 4:2:0 with BT.601 coefficients at full range, the
+/// color D22 states: libyuv's ABGRToJ420 for RGBA (libyuv's ABGR is R, G, B, A in memory) and RAWToJ420 for RGB (its
+/// RAW is R, G, B), which share their coefficients. Throws std::invalid_argument when @p pixels is not a tile's size.
+std::vector<std::uint8_t> tile_to_i420 (std::span<const std::uint8_t> pixels, TileLayout layout);
 
 /// A tile's focal planes as one bare AV1 stream (D9, D22), @p planes in the order they are coded:
 /// Z order, the first plane first (Q24, resolved 2026-11-27); a tile of one plane is a stack of
@@ -47,10 +73,13 @@ std::vector<std::uint8_t> tile_to_i420 (std::span<const std::uint8_t> rgba);
 /// every decoder reads), then the frame, each OBU with its size field. The first plane is
 /// the key frame and every later plane an inter frame predicted from the ones before it. @p
 /// quality is QUALITY_MIN to QUALITY_MAX, mapped onto libaom's quantizer range, and @p effort
-/// EFFORT_MIN to EFFORT_MAX, libaom's speed AV1_FASTEST_CPU_USED - effort. Throws
+/// EFFORT_MIN to EFFORT_MAX, libaom's usage and speed as av1_settings gives them. Throws
 /// std::invalid_argument for no planes, a wrong-sized plane, or a quality or effort outside its
 /// range, and std::runtime_error naming libaom's error when an encode fails.
 std::vector<std::uint8_t> encode_av1_tile (std::span<const std::span<const std::uint8_t>> planes, std::uint32_t quality,
                                            Effort effort = EFFORT_DEFAULT);
+/// RTM Encode_35: the same encode from a tile's focal planes already in 4:2:0, each I420_TILE_BYTES; throws as
+/// encode_av1_tile does.
+std::vector<std::uint8_t> encode_av1_tile_i420 (std::span<const std::vector<std::uint8_t>> i420, std::uint32_t quality, Effort effort);
 } // namespace IrisSlide
 #endif /* IrisSlideAv1Tiles_hpp */

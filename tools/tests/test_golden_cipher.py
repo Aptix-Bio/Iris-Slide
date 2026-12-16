@@ -45,7 +45,7 @@ class CommandLines(unittest.TestCase):
         golden = next(g for g in CIPHER_GOLDENS if g.encoding is Encoding.AV1)
         arguments = cipher_arguments(Path("bin") / "IrisSlideEncoder", Path("set"), golden, Path("work"))
         expected = [str(Path("bin") / "IrisSlideEncoder"), "-s", str(Path("set") / "src" / "grid_8x8" / "grid_8x8.dcm"),
-                    "-o", "work", "-e", "av1", "--model", "reference"]
+                    "-o", "work", "-e", "av1", "-q", "90", "--model", "reference", "--precision", "fp16", "--ssim", "on"]
         for key, value in I2S_PAIRS:
             expected += ["--i2s", f"{key}={value}"]
         expected += ["--i2s-version", I2S_VERSION]

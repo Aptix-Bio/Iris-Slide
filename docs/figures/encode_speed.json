@@ -1,0 +1,195 @@
+{
+ "measured": "2026-12-14, Windows 11 x64, AMD Ryzen 7 5800X (8 cores, 16 threads), NVIDIA GeForce RTX 5070 (driver 610.88), idle; the 15-slide RMS set (NCI Imaging Data Commons, RMS-Mutation-Prediction) from their lossless HTJ2K DICOM sources, each encoded once on each build, one encode at a time, with the encoder's defaults: AV1 tiles at quality 80 and the slide's model and codebook; seconds are wall time",
+ "builds": [
+  {
+   "key": "cpu",
+   "name": "CPU"
+  },
+  {
+   "key": "core",
+   "name": "Iris-Core (proprietary)"
+  }
+ ],
+ "slides": [
+  {
+   "slide": "RMS2176",
+   "seconds": {
+    "cpu": 62.0,
+    "core": 10.2
+   },
+   "cpu_seconds": {
+    "cpu": 839.0,
+    "core": 29.0
+   },
+   "source_bytes": 1825745922
+  },
+  {
+   "slide": "RMS2191",
+   "seconds": {
+    "cpu": 89.3,
+    "core": 14.2
+   },
+   "cpu_seconds": {
+    "cpu": 1248.0,
+    "core": 33.0
+   },
+   "source_bytes": 2823909584
+  },
+  {
+   "slide": "RMS2252",
+   "seconds": {
+    "cpu": 70.1,
+    "core": 10.1
+   },
+   "cpu_seconds": {
+    "cpu": 992.0,
+    "core": 30.0
+   },
+   "source_bytes": 2227338670
+  },
+  {
+   "slide": "RMS2272",
+   "seconds": {
+    "cpu": 100.6,
+    "core": 16.1
+   },
+   "cpu_seconds": {
+    "cpu": 1343.0,
+    "core": 33.0
+   },
+   "source_bytes": 3079670326
+  },
+  {
+   "slide": "RMS2279",
+   "seconds": {
+    "cpu": 54.8,
+    "core": 9.1
+   },
+   "cpu_seconds": {
+    "cpu": 767.0,
+    "core": 28.0
+   },
+   "source_bytes": 1325473390
+  },
+  {
+   "slide": "RMS2283",
+   "seconds": {
+    "cpu": 94.5,
+    "core": 12.1
+   },
+   "cpu_seconds": {
+    "cpu": 1326.0,
+    "core": 30.0
+   },
+   "source_bytes": 2538133162
+  },
+  {
+   "slide": "RMS2293",
+   "seconds": {
+    "cpu": 79.2,
+    "core": 12.1
+   },
+   "cpu_seconds": {
+    "cpu": 1111.0,
+    "core": 31.0
+   },
+   "source_bytes": 2529714468
+  },
+  {
+   "slide": "RMS2366",
+   "seconds": {
+    "cpu": 109.8,
+    "core": 14.1
+   },
+   "cpu_seconds": {
+    "cpu": 1494.0,
+    "core": 32.0
+   },
+   "source_bytes": 3228983604
+  },
+  {
+   "slide": "RMS2402",
+   "seconds": {
+    "cpu": 44.6,
+    "core": 9.1
+   },
+   "cpu_seconds": {
+    "cpu": 600.0,
+    "core": 28.0
+   },
+   "source_bytes": 1153658230
+  },
+  {
+   "slide": "RMS2408",
+   "seconds": {
+    "cpu": 52.8,
+    "core": 10.1
+   },
+   "cpu_seconds": {
+    "cpu": 713.0,
+    "core": 29.0
+   },
+   "source_bytes": 1560121654
+  },
+  {
+   "slide": "RMS2417",
+   "seconds": {
+    "cpu": 57.9,
+    "core": 10.1
+   },
+   "cpu_seconds": {
+    "cpu": 805.0,
+    "core": 30.0
+   },
+   "source_bytes": 1469006502
+  },
+  {
+   "slide": "RMS2449",
+   "seconds": {
+    "cpu": 110.7,
+    "core": 14.1
+   },
+   "cpu_seconds": {
+    "cpu": 1535.0,
+    "core": 34.0
+   },
+   "source_bytes": 3276937114
+  },
+  {
+   "slide": "RMS2485",
+   "seconds": {
+    "cpu": 45.7,
+    "core": 9.1
+   },
+   "cpu_seconds": {
+    "cpu": 630.0,
+    "core": 28.0
+   },
+   "source_bytes": 1328279484
+  },
+  {
+   "slide": "RMS2494",
+   "seconds": {
+    "cpu": 62.1,
+    "core": 10.1
+   },
+   "cpu_seconds": {
+    "cpu": 872.0,
+    "core": 29.0
+   },
+   "source_bytes": 1637080384
+  },
+  {
+   "slide": "RMS2508",
+   "seconds": {
+    "cpu": 63.0,
+    "core": 11.1
+   },
+   "cpu_seconds": {
+    "cpu": 881.0,
+    "core": 29.0
+   },
+   "source_bytes": 2083516834
+  }
+ ]
+}

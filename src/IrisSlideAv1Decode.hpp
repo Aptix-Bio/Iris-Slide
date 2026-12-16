@@ -19,7 +19,7 @@
 namespace IrisSlide {
 // RTM Decode_09
 /// The focal plane shown of a tile of @p planes when the caller names none: the middle one, since a
-/// scanner centres its stack on the focus it found *(inference)*. The one place that chooses it, so
+/// scanner centers its stack on the focus it found *(inference)*. The one place that chooses it, so
 /// a better choice (the plane measured sharpest) changes no caller (decided 2026-11-28).
 constexpr std::uint16_t shown_plane (std::uint16_t planes) noexcept { return planes / 2; }
 

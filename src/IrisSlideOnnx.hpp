@@ -38,9 +38,39 @@ public:
     ~OnnxModel ();
     OnnxModel (const OnnxModel&) = delete;
     OnnxModel& operator= (const OnnxModel&) = delete;
-    /// The model's corrections for @p decoded (RGB8 in row order) into @p corrections (RGB in row
-    /// order, in 0..1); throws std::runtime_error naming a run that failed or a correction not finite.
+    /// The model's corrections for each tile of @p decoded, whole tiles one after another (RGB8 in row
+    /// order), into @p corrections (RGB in row order, in 0..1), in one run of [N, 48, cells, cells]; throws
+    /// std::runtime_error naming tiles of another size, a run that failed or a correction not finite.
     void run (std::span<const std::uint8_t> decoded, std::span<float> corrections) const;
+    // RTM Encode_29 (DeviceInference_45.27)
+    /// The model on the contract's tensors alone: @p tiles tiles of @p input, [tiles, 48, cells, cells] binary16 bits (each
+    /// value / 255, Model::to_contract), into @p corrections, the same shape, as a device's inference runs them
+    /// (TensorInference); throws std::runtime_error naming spans of other sizes or a run that failed.
+    void run_tensor (std::uint32_t tiles, std::span<const std::uint16_t> input, std::span<std::uint16_t> corrections) const;
+
+private:
+    struct Session;
+    std::unique_ptr<Session> _session;
+};
+// RTM Encode_25
+/// The SSIM of whole RGB8 tiles against their source, Fidelity's definition (IrisSlideFidelity.hpp), computed by
+/// its SSIM graph in ONNX Runtime on its CPU provider, one thread a run, so the encoder's workers run it at once
+/// (ScoreOnce_45.5, decided 2026-12-11: the log's SSIM is an option, scored through ONNX Runtime for its speed).
+/// The moments are float32, within Fidelity::SSIM_AGREEMENT of the double-precision definition.
+class OnnxSsim {
+public:
+    /// The SSIM graph for tiles @p tile_length a side, built and loaded through ONNX Runtime (OrtReads_45.25); throws
+    /// std::runtime_error naming a length below Fidelity::SSIM_WINDOW or what ONNX Runtime refused.
+    explicit OnnxSsim (std::uint32_t tile_length);
+    ~OnnxSsim ();
+    OnnxSsim (const OnnxSsim&) = delete;
+    OnnxSsim& operator= (const OnnxSsim&) = delete;
+    /// Each tile of @p images (whole tiles one after another, RGB8 in row order) against the tile of @p sources
+    /// at the same place, in one run: its SSIM summed over its windows into @p sums, one a tile, each added in
+    /// double; throws std::runtime_error naming spans of other sizes or a run that failed.
+    void sums (std::span<const std::uint8_t> images, std::span<const std::uint8_t> sources, std::span<double> sums) const;
+    /// The windows one tile's sum is over: every window wholly inside the tile, each channel apart.
+    [[nodiscard]] std::uint64_t windows () const noexcept;
 
 private:
     struct Session;

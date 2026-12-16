@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -86,7 +87,7 @@ void check_frame (const Dav1dPicture& picture, std::uint32_t length)
         throw std::runtime_error("AV1 tile: " + std::to_string(picture.p.bpc) + "-bit, dav1d pixel layout " +
                                  std::to_string(int(picture.p.layout)) + ", where 8-bit 4:2:0 is read");
     if (picture.seq_hdr->mtrx != DAV1D_MC_BT601 || picture.seq_hdr->color_range != FULL_RANGE)
-        throw std::runtime_error("AV1 tile: matrix coefficients " + std::to_string(int(picture.seq_hdr->mtrx)) + ", colour range " +
+        throw std::runtime_error("AV1 tile: matrix coefficients " + std::to_string(int(picture.seq_hdr->mtrx)) + ", color range " +
                                  std::to_string(int(picture.seq_hdr->color_range)) + ", where BT.601 (" + std::to_string(int(DAV1D_MC_BT601)) +
                                  ") at full range (" + std::to_string(FULL_RANGE) + ") is read");
 }
@@ -122,7 +123,17 @@ void decode_av1_tile (std::span<const std::uint8_t> stream, std::uint16_t plane,
         throw std::runtime_error("AV1 tile: " + std::to_string(pixels.size()) + " bytes were given for the " + std::to_string(needed) + " it decodes to");
     if (stream.empty()) throw std::runtime_error("AV1 tile: the stream is empty");
 
-    const Decoder decoder(length);   // declared first, so it closes after the stream and pictures that came from it
+    // HandleReuse_18.2: one decoder a thread, flushed between streams, in place of one opened a tile: 16 threads
+    // opening and closing one a tile wait on each other for the memory it maps and frees (2026-12-13, Windows).
+    thread_local std::unique_ptr<Decoder> reused;
+    thread_local std::uint32_t reused_length = 0;
+    if (!reused || reused_length != length) {
+        reused = std::make_unique<Decoder>(length);
+        reused_length = length;
+    } else {
+        dav1d_flush(reused->context());
+    }
+    const Decoder& decoder = *reused;
     Stream use;
     const int wrapped = dav1d_data_wrap(&use.data, stream.data(), stream.size(), [](const std::uint8_t*, void*) {}, nullptr);   // the caller keeps its bytes
     if (wrapped != 0) throw std::runtime_error("AV1 tile: dav1d did not take the stream (" + std::to_string(wrapped) + ")");

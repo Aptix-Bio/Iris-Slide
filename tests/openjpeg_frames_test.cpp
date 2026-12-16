@@ -65,7 +65,7 @@ OPJ_BOOL seek_bytes(OPJ_OFF_T offset, void* user)
     return OPJ_TRUE;
 }
 
-/// A lossless (reversible 5/3, with the reversible colour transform) J2K codestream of @p rgb.
+/// A lossless (reversible 5/3, with the reversible color transform) J2K codestream of @p rgb.
 std::vector<std::uint8_t> encode_lossless(const std::vector<std::uint8_t>& rgb)
 {
     std::array<opj_image_cmptparm_t, RGB_CHANNELS> parameters {};
@@ -147,14 +147,14 @@ TEST_CASE("Bytes that are not a codestream are refused", "[Dicom_05]")
                     std::runtime_error);
 }
 
-TEST_CASE("A codestream whose colour transform disagrees with its PhotometricInterpretation is refused naming both",
+TEST_CASE("A codestream whose color transform disagrees with its PhotometricInterpretation is refused naming both",
           "[Dicom_05]")
 {
-    // encode_lossless applies the reversible colour transform: the instance must say YBR_RCT, and
+    // encode_lossless applies the reversible color transform: the instance must say YBR_RCT, and
     // "RGB" (no transform) is refused instead of decoded as if it matched.
     const auto codestream = encode_lossless(pattern_frame());
     std::vector<std::uint8_t> decoded(std::size_t{FRAME_SIDE} * FRAME_SIDE * RGB_CHANNELS);
     CHECK_THROWS_WITH(IrisSlide::decode_jpeg2000_frame(codestream, IrisSlide::FrameColor::RGB,
                                                        {.columns = FRAME_SIDE, .rows = FRAME_SIDE}, decoded),
-                      ContainsSubstring("colour transform") && ContainsSubstring("RGB"));
+                      ContainsSubstring("color transform") && ContainsSubstring("RGB"));
 }

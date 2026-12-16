@@ -56,6 +56,18 @@ constexpr std::uint32_t PATCH_INPUTS       = PATCH_SIDE * PATCH_SIDE * CHANNELS;
 constexpr std::uint32_t POSITION_INPUTS    = 8;                         ///< zero in the portable form
 constexpr std::uint32_t INPUTS             = PATCH_INPUTS + CHANNELS + POSITION_INPUTS;   ///< 203: the patch, the cell's mean and its position
 constexpr std::uint32_t HIDDEN             = 32;
+// RTM Encode_33
+/// The most a pixel's tissue weight is, an opaque black pixel's: one byte's range.
+constexpr std::uint32_t TISSUE_WEIGHT_MAX = 255U;
+/// A pixel's tissue weight (TissueWeighted_47.7, decided 2026-12-13): its opacity as the viewer draws the slide, white
+/// made transparent (alpha = 1 - min(r, g, b)), here in integer steps, TISSUE_WEIGHT_MAX - min(r, g, b): 0 for white
+/// glass, TISSUE_WEIGHT_MAX for black. The trainer weighs each pixel's error by it (times TISSUE_WEIGHT_SCALE), and the
+/// encode's log scores PSNR weighted by it. A parent build's device computes the same.
+constexpr std::uint32_t tissue_weight (std::uint8_t r, std::uint8_t g, std::uint8_t b) noexcept
+{
+    return TISSUE_WEIGHT_MAX - std::min({r, g, b});
+}
+constexpr float TISSUE_WEIGHT_SCALE = 1.0F / static_cast<float>(TISSUE_WEIGHT_MAX);
 constexpr float         CELL_FEATURE_SCALE = 4.0F;                      ///< the patch inputs' scale, and the outputs' divisor
 /// The chunks a batch's gradient is summed over, each in sample order, then added in chunk order:
 /// fixed, so the thread count never changes a sum.
@@ -77,10 +89,11 @@ struct TrainingTile {
     std::span<const std::uint8_t> source;
 };
 
-/// The PyTorch recipe the trainer reproduces, at 32 hidden units.
+/// The trainer's recipe, at 32 hidden units: Adam on a cosine schedule, each step's batch every cell of `tiles` whole
+/// training tiles (TileBatched_45.17, decided 2026-12-11, in place of 8,192 cells drawn at random).
 struct Recipe {
     std::uint32_t steps    = 3000;
-    std::uint32_t batch    = 8192;
+    std::uint32_t tiles    = 2;        ///< a step's batch: every cell of this many training tiles, [tiles, 48, cells, cells]
     float         rate     = 2e-3F;    ///< the cosine schedule's peak
     float         floor    = 1e-5F;    ///< added to the schedule at every step
     float         beta1    = 0.9F;
@@ -121,13 +134,11 @@ TrainResult train (const TrainDesc& desc);
 
 /// Refuses @p desc as train() does, naming the value.
 void check_train (const TrainDesc& desc);
-/// Cell @p cell's 48 values of @p tile, of edge @p length, in 0..1: its pixels in row order, RGB together.
-void cell_values (std::span<const std::uint8_t> tile, std::uint32_t length, std::uint32_t cell, float* out) noexcept;
 /// The weights training starts from: Kaiming normal for the hidden layer, zero for the output layer.
 Weights initial_weights (std::uint64_t seed) noexcept;
-/// The cell sample @p sample of step @p step's batch trains on: train tile (index / cells a tile),
-/// its cell (index % cells a tile).
-std::uint64_t sample_of (const TrainDesc& desc, std::uint32_t step, std::uint32_t sample) noexcept;
+/// The training tile in slot @p slot of step @p step's batch (TileBatched_45.17): a seeded draw, so the batches are the
+/// same on every machine and for any thread count.
+std::size_t tile_of (const TrainDesc& desc, std::uint32_t step, std::uint32_t slot) noexcept;
 /// dL/dy for each correction y of a cell per unit of its error (decoded + y / CELL_FEATURE_SCALE -
 /// source, in 0..1): the loss is the batch's mean of 255^2 times each cell's mean squared error.
 float loss_scale (const TrainDesc& desc) noexcept;
@@ -146,14 +157,29 @@ AdamStep adam_step (const Recipe& recipe, std::uint32_t step, AdamPowers& powers
 /// @p weights, quantized as they ship, scored on @p desc's held-out tiles.
 TrainResult scored (const TrainDesc& desc, const Weights& weights);
 
+// RTM Encode_19, Encode_29 (DeviceTrainer_45.28)
+/// What every step of the recipe reads, made once from a TrainDesc, the same for the CPU trainer and a device's: the
+/// training tiles as tensors (to_tensor), decoded and source, [T, 48, cells, cells] float32 one tile after another;
+/// each step's tiles, recipe.tiles a step (tile_of), so step s's batch is [recipe.tiles, 48, cells, cells]; each step's
+/// Adam scalars (adam_step); the loss's scale (loss_scale); and the weights the first step starts from.
+struct TrainingPlan {
+    std::vector<float>         decoded, source;
+    std::vector<std::uint32_t> step_tiles;
+    std::vector<AdamStep>      adam;
+    float                      loss_scale = 0.F;
+    Weights                    start {};
+};
+/// @p desc's plan, from initial_weights(recipe.seed); refuses @p desc as train() does.
+TrainingPlan training_plan (const TrainDesc& desc);
+/// @p desc's steps alone, as training_plan's but with no tensors: what a device that takes the tiles as RGB8 needs.
+TrainingPlan training_schedule (const TrainDesc& desc);
+/// Trained @p weights quantized as they ship and scored on @p desc's held-out tiles: how every trainer of the reference
+/// model ends, the CPU's and a device's.
+TrainResult finished (const TrainDesc& desc, Weights weights);
+
 /// @p weights quantized in place as they ship: each output column's weights to the int8 levels of
 /// an fp16 scale (the column's largest magnitude / 127), each bias to fp16.
 void quantize (Weights& weights) noexcept;
-
-/// The corrections @p weights makes to the tile @p decoded, of edge @p tile_length: for each value, the
-/// amount in 0..1 a viewer adds to the value / 255 before it clamps, into @p corrections (tile_bytes
-/// floats, pixels in row order). What a trainer's ModelInference returns.
-void tile_corrections (const Weights& weights, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections);
 
 /// The tile @p decoded, of edge @p tile_length, corrected by @p weights: each value decoded / 255 plus
 /// its correction, clamped to 0..1, times 255, into @p corrected (tile_bytes floats in row order). As
@@ -174,7 +200,7 @@ struct ConvGraph {
 /// weights, the divisor into the 1 x 1's. Exact up to rounding.
 ConvGraph fold (const Weights& weights) noexcept;
 
-/// The graph as an ONNX model (IR 10, opset 21): input `tiles` and output `corrections`, each
+/// The graph as an ONNX model (IR 10, opset 21, ONNX's own ModelProto; OnnxThroughOnnx_45.20): input `tiles` and output `corrections`, each
 /// [N, 48, H, W] fp16, H and W the tile's edge in cells, so one model serves any tile length; its
 /// weights fp16; the model contract RGB_CORRECTIONS.
 std::vector<std::uint8_t> onnx_model (const ConvGraph& graph);
@@ -247,24 +273,17 @@ constexpr std::int32_t output_shift (const QuantizedGraph& g, std::uint32_t k) n
 /// @p graph quantized to D41's profile, its hidden and output scales the smallest powers of two that
 /// hold the largest hidden value and correction @p graph gives on @p calibration (each tile_bytes(@p
 /// tile_length) of decoded RGB8), each weight's the smallest that holds its output's largest weight
-/// on int8's levels -127 to 127. Throws std::invalid_argument naming the output whose sum could reach
-/// SUM_BOUND, or for no calibration tile.
-QuantizedGraph quantize (const ConvGraph& graph, std::span<const std::span<const std::uint8_t>> calibration, std::uint32_t tile_length);
-
-/// The corrections @p graph makes to the tile @p decoded, of edge @p tile_length, computed as D41's
-/// profile defines them, in integers: each layer's int32 sum requantized by a rounding shift, ties to
-/// even, as ONNX's QuantizeLinear rounds, the hidden layer clamped to 0..255 and the output to int8,
-/// then the output dequantized by dequantization_scale and rounded to binary16, as the graph's
-/// output is; into @p corrections, tile_bytes floats in 0..1, pixels in row order, as
-/// tile_corrections writes them. What the encoder fits the codebook against.
-void tile_corrections (const QuantizedGraph& graph, std::span<const std::uint8_t> decoded, std::uint32_t tile_length, std::span<float> corrections);
+/// on int8's levels -127 to 127, the calibration's tiles shared by @p threads workers, the same scales for any count.
+/// Throws std::invalid_argument naming the output whose sum could reach SUM_BOUND, or for no calibration tile.
+QuantizedGraph quantize (const ConvGraph& graph, std::span<const std::span<const std::uint8_t>> calibration, std::uint32_t tile_length,
+                         std::uint32_t threads = 1);
 
 /// @p graph as an ONNX model (IR 10, opset 21) under MODEL_CONTRACT_RGB_CORRECTIONS as IFE 1.1 states
 /// it: input `tiles` [N, 48, H, W] binary16, QuantizeLinear at 1/255 to uint8, QLinearConv,
 /// QLinearConv, DequantizeLinear to output `corrections` [N, 48, H, W] binary16.
 std::vector<std::uint8_t> onnx_model (const QuantizedGraph& graph);
 
-/// SplitMix64 of @p key: a counter-based generator, the model's initialisation and the codebook's
+/// SplitMix64 of @p key: a counter-based generator, the model's initialization and the codebook's
 /// seeding drawing from it, so both are plain integer arithmetic and the same on every platform.
 constexpr std::uint64_t mix (std::uint64_t key) noexcept
 {

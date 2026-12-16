@@ -53,7 +53,7 @@ TEST_CASE("Each codec's PhotometricInterpretation names the components its frame
 TEST_CASE("A PhotometricInterpretation a codec cannot carry is refused naming both", "[Dicom_04]")
 {
     // YBR_FULL in JPEG 2000 stores YCbCr with no multiple-component transform to undo it: decoded as
-    // RGB its colours would be wrong.
+    // RGB its colors would be wrong.
     CHECK_THROWS_WITH(IrisSlide::frame_color(SourceCodec::HTJ2K, "YBR_FULL"),
                       ContainsSubstring("YBR_FULL") && ContainsSubstring("HTJ2K"));
     CHECK_THROWS_WITH(IrisSlide::frame_color(SourceCodec::JPEG, "MONOCHROME2"), ContainsSubstring("MONOCHROME2"));

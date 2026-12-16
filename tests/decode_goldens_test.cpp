@@ -15,10 +15,10 @@
 // it must beat, so a tile in the wrong place or a plane out of Z order fails even when its pixels
 // are good.
 // - Full resolution: each tile within TOP_FLOOR_DB of its own source tile, and nearer it than any
-//   neighbour's or than the tile at its transposed position.
+//   neighbor's or than the tile at its transposed position.
 // - Every layer of a Z-stack: frame k nearer plane k than any other plane.
 // - Lower layers: each tile nearer a box reduction of its own position and plane than of a
-//   neighbour's. The encoder's Mitchell-Netravali kernel keeps more detail than a box, so the two
+//   neighbor's. The encoder's Mitchell-Netravali kernel keeps more detail than a box, so the two
 //   differ at every edge (25-28 dB measured on these goldens); the floor there is loose and the
 //   decoys do the placing.
 // Each AV1 frame's structure is checked on every run: frame 0 the key frame and every later frame
@@ -55,6 +55,8 @@
 #include "IrisSlideAv1Tiles.hpp"
 #include "IrisSlideCore.hpp"
 #include "IrisSlideEncoderCipher.hpp"
+#include "IrisSlideFidelity.hpp"
+#include "IrisSlideFrameCodec.hpp"
 #include "IrisSlideSource.hpp"
 #include "IrisSlideTiles.hpp"
 #include "dav1d_support.hpp"
@@ -71,13 +73,13 @@ constexpr std::uint32_t GRID = 8;                // tiles across and down at ful
 constexpr std::size_t FULL = GRID * SIDE;        // 2048 pixels
 constexpr double TOP_FLOOR_DB = 33.0;            // measured 35.2 (JPEG) and 36.3 (AV1) worst on these goldens
 constexpr double LOWER_FLOOR_DB = 22.0;          // against a box reduction; measured 25-28 dB worst
-// JFIF's YCbCr to RGB (BT.601 at full range), the colour D22 writes AV1 tiles in.
+// JFIF's YCbCr to RGB (BT.601 at full range), the color D22 writes AV1 tiles in.
 constexpr double CR_TO_R = 1.402, CB_TO_G = 0.344136, CR_TO_G = 0.714136, CB_TO_B = 1.772;
 constexpr double CHROMA_ZERO = 128.0;
 constexpr int FULL_RANGE = 1;                    // dav1d's color_range for full range
 constexpr std::uint8_t WHITE = 0xFF;             // a derived layer's padding past the slide (D15)
 constexpr std::uint32_t STACK_PLANES = 5;        // the Z-stack goldens' focal planes
-constexpr int BLOCK = 3, RADIUS = BLOCK / 2, CENTRE = BLOCK * BLOCK / 2;   // a tile's 3 x 3 neighbourhood and its own place in it
+constexpr int BLOCK = 3, RADIUS = BLOCK / 2, CENTER = BLOCK * BLOCK / 2;   // a tile's 3 x 3 neighborhood and its own place in it
 
 /// The goldens, each one row of GOLDENS.
 enum GoldenId : std::size_t { JPEG_S2, AV1_S2, Z5_S2, JPEG_S4, AV1_S4, Z5_S4 };
@@ -307,14 +309,14 @@ std::vector<std::vector<std::uint8_t>> rgb_planes(const DecodedTile& tile)
     return out;
 }
 
-/// The tiles a misplaced tile @p t would most likely be: its neighbours and its transpose.
+/// The tiles a misplaced tile @p t would most likely be: its neighbors and its transpose.
 std::vector<std::uint32_t> decoy_tiles(std::uint32_t t, std::uint32_t across)
 {
     const int x = int(t % across), y = int(t / across), n = int(across);
     std::vector<std::uint32_t> out;
     for (int d = 0; d < BLOCK * BLOCK; ++d) {
         const int nx = x + d % BLOCK - RADIUS, ny = y + d / BLOCK - RADIUS;
-        if (d != CENTRE && nx >= 0 && ny >= 0 && nx < n && ny < n) out.push_back(std::uint32_t(ny * n + nx));
+        if (d != CENTER && nx >= 0 && ny >= 0 && nx < n && ny < n) out.push_back(std::uint32_t(ny * n + nx));
     }
     if (x != y) out.push_back(std::uint32_t(x * n + y));
     return out;
@@ -442,6 +444,41 @@ TEST_CASE("The Z-stack source's pixels are its pinned hash", "[.goldens][golden_
 {
     check_source(SOURCE_Z5, STACK_PLANES);
 }
+#if IRIS_SLIDE_IRIS_HTJ2K
+// RTM Decode_15
+// FramesThroughSimd_46.3: every frame of both golden sources decodes through Iris-HTJ2K, refusing none, to the pixels
+// OpenJPEG decodes from the same codestream, so the pinned source hashes above hold with Iris-HTJ2K in OpenJPEG's place
+// (decode_frame falls back to OpenJPEG on a refusal, which those hashes alone would not see).
+TEST_CASE("Every golden source frame decodes through Iris-HTJ2K to OpenJPEG's pixels", "[.goldens][golden_htj2k_frames][Decode_15]")
+{
+    for (const auto& [path, planes] : {std::pair {SOURCE_SINGLE, std::uint32_t {1}}, std::pair {SOURCE_Z5, STACK_PLANES}}) {
+        const std::unique_ptr<IrisSlide::Source> source = IrisSlide::open_source(goldens_folder() / path);
+        const std::optional<IrisSlide::Source::FrameGrid> grid = source->frame_grid();
+        REQUIRE(grid.has_value());
+        const IrisSlide::FrameShape shape {grid->frame_columns, grid->frame_rows};
+        std::vector<std::uint8_t> joined, ours(std::size_t {shape.columns} * shape.rows * RGB), openjpeg(ours.size());
+        std::size_t frames = 0, refused = 0, differing = 0;
+        for (std::uint32_t plane = 0; plane < planes; ++plane)
+            for (std::uint32_t row = 0; row < grid->frames_down; ++row)
+                for (std::uint32_t column = 0; column < grid->frames_across; ++column) {
+                    const std::span<const std::uint8_t> codestream = source->frame_codestream(column, row, plane, joined);
+                    REQUIRE_FALSE(codestream.empty());
+                    ++frames;
+                    const Iris::Result decoded = IrisSlide::decode_htj2k_frame(codestream, shape, ours);
+                    if (decoded.failed()) {
+                        ++refused;
+                        continue;
+                    }
+                    IrisSlide::decode_jpeg2000_frame(codestream, IrisSlide::FrameColor::YCBCR, shape, openjpeg);
+                    if (ours != openjpeg) ++differing;
+                }
+        INFO(path << ": " << frames << " frames, " << refused << " refused, " << differing << " differing from OpenJPEG");
+        CHECK(frames == std::size_t {grid->frames_across} * grid->frames_down * planes);
+        CHECK(refused == 0);
+        CHECK(differing == 0);
+    }
+}
+#endif
 TEST_CASE("The JPEG golden at layer step 2 decodes to its pinned hashes", "[.goldens][golden_jpeg_s2][Testing_05]")
 {
     check_slide(GOLDENS[JPEG_S2]);
@@ -541,6 +578,14 @@ constexpr double ROUND_TRIP_TOLERANCE_DB = 0.01;
 constexpr double LOG_PRECISION_DB = 0.0001;
 /// The log's score keys, in the order a DECODE_GOLDEN_CIPHER_SCORES row holds their values.
 constexpr std::array<std::string_view, 4> SCORE_KEYS {"final_psnr_db", "final_ssim", "network_psnr_db", "decoded_psnr_db"};
+/// How far an fp16 re-encode's model and final scores may sit from the hosted golden's pins (OrtInference_45.14):
+/// its inference is ONNX Runtime's binary16 run, which rounds by the machine's ONNX Runtime, two 8-bit levels at
+/// most a value (D46's amendment); measured 2026-12-11 on macOS arm64 at 0.0005 dB and 0.000007 SSIM. The scores
+/// as decoded and the quantized model's are exact.
+constexpr double FP16_PIN_TOLERANCE_DB = 0.02;
+constexpr double FP16_PIN_TOLERANCE_SSIM = 0.0002;
+/// Whether a round trip's scores are pinned exactly, the quantized model's, or within FP16_PIN_TOLERANCE_*.
+enum class PinRule : std::uint8_t { EXACT, FP16_TOLERANCE };
 
 /// The value of @p key in the encoder's log at @p path.
 std::string log_value(const std::filesystem::path& path, std::string_view key)
@@ -571,9 +616,14 @@ RoundTrip round_trip(IrisSlide::Encoding encoding, IrisSlide::ModelPrecision pre
     desc.source = (goldens_folder() / "src/grid_8x8/grid_8x8.dcm").string();
     desc.destination = folder.string();
     desc.encoding = encoding;
+    desc.quality = IrisSlide::QUALITY_DEFAULT;   // 90, the quality the pins were measured at, named since the encoder's own is 80
     if (encoding == IrisSlide::TILE_ENCODING_AV1) desc.subsampling = IrisSlide::SUBSAMPLE_420;   // AV1 tiles are 4:2:0 alone
+    // RTM Encode_35: the goldens are the CPU tier's encodes; a device's AV1 encoder, the default where the machine has
+    // one, writes other bytes.
+    desc.tier = IrisSlide::EncodeTier::CPU;
     IrisSlide::EncoderCipher cipher;
     cipher.precision = precision;
+    cipher.log_ssim = true;   // the pins hold the final SSIM (ScoreOnce_45.5: an option, off by default)
     IrisSlide::Encoder encoder;
     REQUIRE(IrisSlide::create_encoder(desc, cipher, encoder).succeeded());
     REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
@@ -617,7 +667,7 @@ RoundTrip round_trip(IrisSlide::Encoding encoding, IrisSlide::ModelPrecision pre
 /// Checks @p trip against the encoder's log and, for a cipher golden, the log against its pins: with
 /// ONNX Runtime, read_tile returns the tile corrected by the slide's model and codebook, the encoder's
 /// final score; without it, the tile as decoded, the encoder's decoded score.
-void check_round_trip(const RoundTrip& trip, std::string_view golden)
+void check_round_trip(const RoundTrip& trip, std::string_view golden, PinRule rule)
 {
     const double logged_decoded = std::stod(log_value(trip.log, "decoded_psnr_db"));
     const double logged_model = std::stod(log_value(trip.log, "network_psnr_db"));
@@ -633,7 +683,19 @@ void check_round_trip(const RoundTrip& trip, std::string_view golden)
         for (const std::string_view score : SCORE_KEYS) {
             const std::size_t bar = rest.find('|');
             INFO(score);
-            CHECK(log_value(trip.log, score) == rest.substr(0, bar));
+            const std::string logged = log_value(trip.log, score);
+            const std::string pinned(rest.substr(0, bar));
+            // The SSIM is ONNX Runtime's float32 graph's (ScoreOnce_45.5), within SSIM_AGREEMENT of its definition.
+            const bool is_ssim = score == "final_ssim";
+            const bool is_exact = (rule == PinRule::EXACT && !is_ssim) || score == "decoded_psnr_db";
+            double tolerance = FP16_PIN_TOLERANCE_DB;
+            if (is_ssim && rule == PinRule::EXACT) {
+                tolerance = IrisSlide::Fidelity::SSIM_AGREEMENT;
+            } else if (is_ssim) {
+                tolerance = FP16_PIN_TOLERANCE_SSIM;
+            }
+            if (is_exact) CHECK(logged == pinned);
+            else CHECK(std::abs(std::stod(logged) - std::stod(pinned)) <= tolerance);
             rest = bar == std::string_view::npos ? std::string_view() : rest.substr(bar + 1);
         }
     }
@@ -652,19 +714,19 @@ void check_round_trip(const RoundTrip& trip, std::string_view golden)
 TEST_CASE("The AV1 cipher golden's encode, read back, scores against the lossless source as the encoder logged and pinned", "[.goldens][golden_cipher_trip_av1][Encode_20][Encode_24][Testing_05]")
 {
     encoder_test::ScratchFolder folder("cipher_trip");
-    check_round_trip(round_trip(IrisSlide::TILE_ENCODING_AV1, IrisSlide::ModelPrecision::MODEL_FP16, folder.path), "cipher/grid_8x8.av1.cpu.iris");
+    check_round_trip(round_trip(IrisSlide::TILE_ENCODING_AV1, IrisSlide::ModelPrecision::MODEL_FP16, folder.path), "cipher/grid_8x8.av1.cpu.iris", PinRule::FP16_TOLERANCE);
 }
 
 TEST_CASE("The JPEG cipher golden's encode, read back, scores against the lossless source as the encoder logged and pinned", "[.goldens][golden_cipher_trip_jpeg][Encode_20][Encode_24][Testing_05]")
 {
     encoder_test::ScratchFolder folder("cipher_trip");
-    check_round_trip(round_trip(IrisSlide::TILE_ENCODING_JPEG, IrisSlide::ModelPrecision::MODEL_FP16, folder.path), "cipher/grid_8x8.jpeg.cpu.iris");
+    check_round_trip(round_trip(IrisSlide::TILE_ENCODING_JPEG, IrisSlide::ModelPrecision::MODEL_FP16, folder.path), "cipher/grid_8x8.jpeg.cpu.iris", PinRule::FP16_TOLERANCE);
 }
 
 TEST_CASE("The AV1 golden encoded with the quantized model, read back, scores against the lossless source as the encoder logged", "[.goldens][golden_cipher_trip_uint8][Encode_20][Encode_24][Testing_05]")
 {
     encoder_test::ScratchFolder folder("cipher_trip");
-    check_round_trip(round_trip(IrisSlide::TILE_ENCODING_AV1, IrisSlide::ModelPrecision::MODEL_UINT8, folder.path), "");
+    check_round_trip(round_trip(IrisSlide::TILE_ENCODING_AV1, IrisSlide::ModelPrecision::MODEL_UINT8, folder.path), "encode/grid_8x8.av1.uint8", PinRule::EXACT);
 }
 
 // RTM Api_04, Api_08
@@ -681,6 +743,7 @@ TEST_CASE("Each focal plane of a Z-stack, read corrected by its model, scores ab
     desc.source = (goldens_folder() / SOURCE_Z5).string();
     desc.destination = folder.path.string();
     desc.encoding = IrisSlide::TILE_ENCODING_AV1;
+    desc.quality = IrisSlide::QUALITY_DEFAULT;   // 90, the quality the planes were measured at
     desc.subsampling = IrisSlide::SUBSAMPLE_420;
     IrisSlide::Encoder encoder;
     REQUIRE(IrisSlide::create_encoder(desc, IrisSlide::EncoderCipher {}, encoder).succeeded());

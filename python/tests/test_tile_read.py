@@ -22,7 +22,7 @@ STACK = 5
 # The full-resolution layer's RGB as read_slide_tile returns it, from DECODE_GOLDEN_PIXELS.
 PINNED = {
     "iris/grid_8x8.jpeg.iris": "ec574d37c2418124b2b078c8c41e0c0c3f626519a0395a9b55e9605518b8b789",
-    "iris/grid_8x8.av1.iris": "6077fd2abd013b1ff975cb3b436a59bbb6ada5ab9711f1df981b3b0e6a8b43bb",
+    "iris/grid_8x8.av1.iris": "127bf663bb8325959c9c88033bc128ae2ef71b6f192c3607261a7a6b6861954c",
     "iris/grid_8x8_z5.av1.iris": "0eae92201b88bb2479a9f0619f30006d3a692b1e2c46a263e01950dccb5853b6",
 }
 
@@ -62,7 +62,7 @@ class TileReadTest(unittest.TestCase):
         self.assertEqual(decoded_info.correction, Slide.TileCorrection.DECODED)
         self.assertEqual(slide.get_tile_read_info(TOP_LAYER, 0).correction, Slide.TileCorrection.CIPHER)
         self.assertNotEqual(corrected.tobytes(), decoded.tobytes())
-        self.assertTrue((corrected[..., 3] == decoded[..., 3]).all())   # the cipher corrects colour alone; alpha is read as decoded
+        self.assertTrue((corrected[..., 3] == decoded[..., 3]).all())   # the cipher corrects color alone; alpha is read as decoded
 
     def test_a_named_focal_plane_is_read_and_reported(self) -> None:
         slide = self.open("iris/grid_8x8_z5.av1.iris")

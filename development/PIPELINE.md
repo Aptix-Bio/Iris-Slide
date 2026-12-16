@@ -47,8 +47,8 @@ flowchart LR
    Iris-Headers' `cmake/dependencies.cmake` where vcpkg has them (table
    below); that file's duplicate pins go once Iris-Headers' consumers read
    them from here (PortsPinMain_17.6).
-4. **First-party repositories are ports pinned by commit.** `ports/iris-headers`
-   and `ports/iris-file-extension` fetch one commit's archive and check its
+4. **First-party repositories are ports pinned by commit.** `ports/iris-headers`,
+   `ports/iris-file-extension` and `ports/iris-htj2k` fetch one commit's archive and check its
    SHA-512. A change across repositories is pinned to the paired branch's
    commit until it merges, then to main's. To build against a local checkout
    instead, `scripts/local_ports.cmake` writes overlay ports whose source is
@@ -60,10 +60,17 @@ flowchart LR
    source, and defines `irisheaders_SOURCE_DIR` and their targets before it adds
    Iris-Slide, has its own copies used in place of these ports, pinned by the parent;
    `parent_build_names_its_target` checks the refusal when a target is missing.
+   A second exception, D42's amendment of 2026-12-11: a parent build that defines the encoder's device hooks
+   (`IRIS_SLIDE_DEVICE_HOOKS`) names its device library by `IRIS_SLIDE_DEVICE_CMAKE`, a CMake file of its own that sets
+   `IRIS_SLIDE_DEVICE_HOOKS_LIBRARY`, and the encoder links that library. It is the parent's code, built and pinned by
+   the parent, so it is outside `vcpkg.json`; the open build sets neither and links no such library, and a file that
+   sets no library is refused by name at configure.
 5. **Prebuilt over built.** Every package is static and release-only (`triplets/`). On Windows,
-   aom is compiled by Visual Studio's clang-cl and every other package by MSVC, since MSVC 19.44
+   aom and OpenJPEG are compiled by Visual Studio's clang-cl and every other package by MSVC: MSVC 19.44
    (Visual Studio 2022 17.14) miscompiles libaom's inter-frame mode search into an aligned SSE
-   load from a misaligned stack slot (ZStackWindowsCrash_27.19). aom's compiler is named by a
+   load from a misaligned stack slot (ZStackWindowsCrash_27.19), and OpenJPEG's SSE2 wavelet paths are
+   gated on `__SSE2__`, which MSVC never defines for x64, so MSVC's build of it runs the scalar wavelet
+   (amended 2026-12-13). aom's compiler is named by a
    chainloaded toolchain (`triplets/toolchains/x64-windows-clang-cl.cmake`), so vcpkg detects
    clang-cl and aom's package hash follows the clang-cl binary (AomCompilerHash_27.20). The encoder
    read vendor slide files through OpenSlide until its rebuild (decided 2026-11-27, ARCHITECTURE
@@ -186,7 +193,12 @@ flowchart LR
     one. A cell whose build and CPU path has no encode pins fails `encode_goldens` and the sampled
     tile tests naming the hashes its encode gave, which are pinned from that run. A regenerated
     set replaces the hosted files under `decode-goldens/`, and its pins change in the same commit,
-    so the cache key moves with them.
+    so the cache key moves with them. *Amended 2026-12-11:* hosted goldens change as the format, the
+    models and the features improve, and each change is proven: the commit that moves a pin adds a row
+    to `tests/decode_goldens_log.md` for each changed golden, its size and SHA-256 before and after, the
+    reason, and the evidence that the new file is equivalent to the old (the same decoded pixels, the
+    same scores, or scores within a tolerance the test names), or the measured difference where the
+    change is meant; a pin moved with no row fails review.
 12. **The goldens' recipe is a developer's tool, pinned apart.** `tools/decode_goldens/` makes the
     decode goldens again from their lossless source (ARCHITECTURE D27). Its convert, window and
     sources steps import pydicom, imagecodecs, numpy and Pillow, pinned in
@@ -209,6 +221,51 @@ flowchart LR
     from the source tree and the generator must import the built module, which a cross-built wheel
     cannot. The decode goldens are restored, fetched and saved as rule 11 says, under a key that
     names the cell's preset, so the `python` cell and the gcc cell save different keys.
+14. **Every test has a timeout, 3 minutes by default** (decided 2026-12-12 by the maintainer: an
+    encode is held to 3 minutes a slide). Every test, C++ and Python, has the TIMEOUT
+    `IRIS_SLIDE_TEST_TIMEOUT`, a cache setting of 180 seconds that a sanitizer's tree raises, since its
+    tests run many times slower (`iris_slide_cap_tests` and the Catch2 discovery's PROPERTIES), and every
+    test preset a 180-second execution timeout, the `tsan` preset's 1,800 seconds and the `asan` preset's 900 (rule 15), so a test that
+    hangs fails by its timeout instead of holding a run for ctest's default of 1,500 seconds;
+    `every_test_is_capped` lists the tests with `ctest --show-only=json-v1` and fails naming any
+    without that timeout (`tests/check_test_timeouts.cmake`). A test that encodes on several workers is given the
+    PROCESSORS it keeps busy (EncodeTestsCores_47.26, 2026-12-16): 4 for each Catch2 case tagged
+    `[trains_reference_model]`, which trains the reference model on its encode's 4 workers, and every core of the host for
+    the cipher's round trips and the command's default encode, which run at the encoder's default concurrency. A parallel
+    run then holds a test to its own cores, in place of four such tests sharing a 4-vCPU runner's 4 cores, which ran each
+    about four times as long as alone and failed 12 at the cap on Linux arm64.
+15. **The sanitizer trees build the ports Iris-Slide shares code with sanitized** (Presets_1.2, 2026-12-12).
+    `cmake --workflow --preset tsan` configures `build/tsan`, builds it and runs every test but the
+    real-slide and full-encode ones, on macOS and Linux. The preset sets `IRIS_SLIDE_SANITIZER`, and the
+    toolchain links the host triplet's sanitized variant, `<host triplet>-tsan` (`arm64-osx-tsan`,
+    `x64-linux-tsan`, `arm64-linux-tsan`), refusing by name a sanitizer with no triplet. Iris-Slide and,
+    on Linux, every port (`triplets/toolchains/linux-clang.cmake`) are compiled by Clang, so one sanitizer
+    runtime is linked: a port compiled by GCC would bring GCC's, which does not mix with Clang's. Linux needs Clang's sanitizer runtimes beside Clang (Ubuntu 24.04: `clang`, `clang-tools-18`, for `clang-scan-deps`, and `libclang-rt-18-dev`). The triplet compiles
+    abseil, protobuf, utf8-range and ONNX with `-fsanitize=thread`, as Iris-Slide's code is compiled,
+    because protobuf's headers add a member to every generated message under ThreadSanitizer: a message
+    compiled into Iris-Slide's code and the same message compiled into an uninstrumented ONNX library
+    differ in size, and the writer of a slide's model then writes past an allocation and crashes. It
+    compiles Iris-Headers and the Iris File Extension the same way, so a race in the queue, the thread pool
+    or the parser is reported; every other port is uninstrumented, for speed. The reference model's
+    per-cell arithmetic is left unchecked (`cmake/sanitizers/thread_ignorelist.txt`), since each call works
+    on arrays of its own and, checked, it ran four training tests past 1,800 seconds. The tree is
+    RelWithDebInfo, every test's timeout 1,800 seconds, eight tests at once. Its test preset names
+    `cmake/sanitizers/thread_suppressions.txt`, which drops a race report one of whose stacks passes through
+    ONNX Runtime: that library is uninstrumented, so on Linux its own threads' allocations and copies are
+    reported as races (macOS ignores an uninstrumented library's accesses by default), and Iris-Slide calls it
+    only through the synchronous Session::Run. On Linux arm64 the tree leaves Highway's SVE targets out
+    (`HWY_DISABLED_TARGETS`, CMakeLists.txt), since Clang 18's ThreadSanitizer pass stops on their scalable
+    vectors; NEON stays. A tree of its own keeps its
+    packages in its own `vcpkg_installed`, since a second tree's configure that shares the folder
+    reinstalls it for that tree's triplet.
+
+    `cmake --workflow --preset asan` does the same in `build/asan` under AddressSanitizer and
+    UndefinedBehaviorSanitizer, any undefined behavior ending its test (`-fno-sanitize-recover=all`). Its
+    triplet, `<host triplet>-asan`, compiles the same six ports with `-fsanitize=address`, because
+    protobuf's containers mark their unused capacity for AddressSanitizer and their inline templates are
+    compiled into both the library and Iris-Slide's code: compiled one way only, a container grown by one
+    side and read by the other is reported as an overflow that is no fault. Every test's timeout is 900
+    seconds. No CI cell runs either tree yet.
 
 ## Pins
 
@@ -229,13 +286,15 @@ and from each upstream's release.
 | zlib | 1.3.2#2 (baseline; libpng's dependency) | zlib-ng 2.3.3 | **differs**: vcpkg's libpng depends on the `zlib` port; zlib-ng's port builds its zlib-compatible library only when a triplet sets `ZLIB_COMPAT`, and the `zlib` port would still be installed for libpng. Ends with libpng (PngRemoved_4) |
 | libdicom | 1.3.0#1 (overlay: vcpkg's port plus a CMake config) | v1.3.0 | vcpkg baseline |
 | OpenJPEG | 2.5.4 (override, feature `encoder`, no default features) | — | vcpkg baseline; BSD-2-Clause; decodes JPEG 2000 and, since 2.5.0, HTJ2K (OpenJPEG NEWS, https://github.com/uclouvain/openjpeg/blob/v2.5.4/NEWS.md, read 2026-11-27); released September 2025 (ARCHITECTURE D17) |
+| ONNX | 1.19.0 (override, feature `encoder`; with protobuf 6.33.4#2 (override) and its abseil 20260107.1#3 from the baseline) | — | vcpkg baseline (`versions/o-/onnx.json`, `versions/p-/protobuf.json`, read 2026-12-11); Apache-2.0 (ONNX), BSD-3-Clause (protobuf), Apache-2.0 (abseil); the encoder writes the slide's model as ONNX's own `ModelProto` (OnnxThroughOnnx_45.20), in place of a protobuf writer of Iris-Slide's own; ONNX Runtime's own writer orders a model's initializers differently run to run (measured 2026-12-11), which would break byte-identical encodes (D24); a reader of slides links neither; vcpkg needs `pkg-config` to build abseil |
 | Vulkan-Headers | 1.4.363.0 (override) | vulkan-sdk-1.4.363.0 | vcpkg baseline |
 | VulkanMemoryAllocator | 3.4.0 (override) | v3.4.0 | vcpkg baseline |
 | GLM | 1.0.3 (override) | 1.0.3 | vcpkg baseline |
 | pybind11 | 3.1.0 (overlay: vcpkg's port without its python3 dependency) | v3.1.0 | vcpkg baseline; the archive's SHA-512 is vcpkg's |
 | Catch2 | 3.15.1 (override, feature `tests`) | 3.15.1 | vcpkg `versions/c-/catch2.json` (baseline 3.16.0) |
 | ONNX Runtime | 1.32.0 (overlay `ports/onnxruntime`, feature `onnxruntime`, with `IRIS_SLIDE_ONNX_RUNTIME`, on by default where Iris-Slide is the project built): Microsoft's NuGet package `Microsoft.ML.OnnxRuntime` 1.32.0, its prebuilt shared library for macOS arm64, Linux x64 and arm64 and Windows x64 and arm64, and its C and C++ headers, the archive's SHA-512 `7e3d8ff6ce68dace4cbf0c1d0e2085e1faf05d425e77580b875c1bd22802527a276ebbdfa07326005b5a8fd6ad8186c17e5710b44dc543acc6bffb3be45404b1` | — | https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.32.0/microsoft.ml.onnxruntime.1.32.0.nupkg; the SHA-512 equals the `packageHash` of NuGet's catalog entry (https://api.nuget.org/v3/catalog0/data/2026.11.13.10.13.14/microsoft.ml.onnxruntime.1.32.0.json, published 2026-11-13, read 2026-12-02); MIT (`licenses/ONNXRUNTIME_LICENSE`; the package's ThirdPartyNotices.txt is installed with the port's copyright); read_tile's cipher (ARCHITECTURE D46) and the encoder's opt-in check of a trained model (D39); a build with the option off carries none |
-| Iris-Headers | `7167100816d30afbf2ce6ddfa92b86f6e27481f4` (main's merge of Aptix-Bio/Iris-Headers#23; moved 2026-12-03 from its head `c465bba`) | — | `Result::where` an `Iris::Location`, the file and the line with no function name, https://github.com/Aptix-Bio/Iris-Headers/commit/7167100816d30afbf2ce6ddfa92b86f6e27481f4, the archive's SHA-512 computed 2026-12-03 |
+| Iris-Headers | `4d662609c04a4ad2608362329bb72dc0ded13fac` (the head of Iris-Headers' branch that pairs with this one: its encoder tuning, write order and API changes, which move the encoder's API into Iris-Slide, `include/IrisSlideEncode.hpp`, and leave the HTJ2K kernels to Iris-HTJ2K; moved 2026-12-15 from `6d8f54d`, whose code it keeps, changing comments and documents alone; that moved 2026-12-14 (EncoderApiHome_47.18) from `51e2919`, 2026-12-12 (CommandDefaults_45.34) from `ce9b5ee`, main's merge of Aptix-Bio/Iris-Headers#24, and moved to that branch's merge once it lands; `ce9b5ee` moved 2026-12-11 (PortMoved_46.2) from `7167100`, main's merge of #23, moved 2026-12-03 from its head `c465bba`) | — | `LayerExtent::zPlanes`; it carries `Result::where` an `Iris::Location` (#23), https://github.com/Aptix-Bio/Iris-Headers/commit/4d662609c04a4ad2608362329bb72dc0ded13fac, the archive's SHA-512 computed 2026-12-15 from GitHub's archive |
+| Iris-HTJ2K | `36d2be0d11b97f1688131eac9eda3fb58f771b17` (overlay `ports/iris-htj2k`, features `iris-htj2k` and `iris-htj2k-gpu`, with `IRIS_SLIDE_USE_IRIS_HTJ2K`; main's merge of Aptix-Bio/Iris-HTJ2K#1; HtJ2kPort_47.16) | — | MIT; decodes HTJ2K source frames on the CPU through its Highway kernels, which the Decode_15 test holds to OpenJPEG, and, with its `gpu` feature, carries the GPU stages the tests' device runs (`IRIS_SLIDE_GPU_TESTS`, Decode_16); its package says which in `IrisHtj2k_GPU`; https://github.com/Aptix-Bio/Iris-HTJ2K/commit/36d2be0d11b97f1688131eac9eda3fb58f771b17, the archive's SHA-512 computed 2026-12-15 from GitHub's archive of that commit (moved 2026-12-15 from `018237e`, the branch's head, whose tree it keeps; that moved 2026-12-15 from `88be330`, which moved 2026-12-14 from `ef92942`, as the paired branch's head moved). The `gpu` feature, for the tests alone (D48), compiles the stages with Slang's compiler, `slangc`, at the release Iris-HTJ2K pins, 2025.17.2 (`IRIS_HTJ2K_DEP_SLANG`, its `cmake/dependencies.cmake`): the port downloads the host's archive from Slang's GitHub release (Windows x64, macOS arm64, Linux x64 and arm64), checks its SHA-512 and hands its `slangc` to Iris-HTJ2K's build, which refuses any other version (each archive's SHA-256 equals Iris-HTJ2K's pin and GitHub's digest; the SHA-512s computed 2026-12-16 from the same downloads). The triplets still pass `VULKAN_SDK` to the port untracked, which nothing reads now; it leaves with the next change to the triplets, since a triplet's change rebuilds every package. The `ci` preset decodes with Iris-HTJ2K on the CPU (`IRIS_SLIDE_USE_IRIS_HTJ2K` ON) and turns the GPU tests off (`IRIS_SLIDE_GPU_TESTS` OFF), since the runners have neither a GPU nor Slang's compiler: every CI cell runs `decode_golden_htj2k_frames`, and no CI cell runs a `[Decode_16]` case |
 | Iris-File-Extension | `92d579b93ba9a0659558b90b344571a742b09f4f` (main's merge of Aptix-Bio/Iris-File-Extension#23: the Builder reserves the file summary after the header and fills it at `finalize`, which takes `append_cipher`'s placement for the cipher run; moved 2026-12-07 (SummaryAdopted_20.8) from `bb2880f`, main's merge of #22, which moved IFE's design notes into `development/` and changed comments alone in its library sources, its specification and generator unchanged; that moved 2026-12-04 from `287886f`, main's merge of #21, the codec cipher made its entries array, as IFE's main holds it after its history was rewritten on 2026-12-03, its library sources, specification and tests the same as the merge first pinned, `349eb0f`; before that, on 2026-12-03, from `ad8dd0f`, then from `060a6a6`, `7030499`, `c86205f`, `f165720` and `a9f99d4`, #20's heads, and `d4ac2d6`, #20's merge) | — | the 1.1 file summary after the header, reserved and filled by the Builder (#23), and the 1.1 codec cipher, an array of slotted entries, read by the Parser's `cipher_entry` and written by `append_cipher`, which returns a `Result` and the run's placement, the codebook's MULTIPLIER (R-10.20.26), with the entropy tables read through a lens over the block, and the codebook and lane rules its reader enforces; it carries main's merges of #17 to #23, https://github.com/Aptix-Bio/Iris-File-Extension/commit/92d579b93ba9a0659558b90b344571a742b09f4f, the archive's SHA-512 computed 2026-12-07 (SummaryAdopted_20.8) |
 | Emscripten SDK | 6.0.13, `35659964bc2762fffec0d257997fb61475f765b7` | — | https://github.com/emscripten-core/emsdk/releases/tag/6.0.13 |
 | sccache | v0.19.0 | — | through mozilla-actions/sccache-action v0.0.11 |

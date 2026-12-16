@@ -17,6 +17,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "IrisSlideCore.hpp"
+#include "IrisSlideEncode.hpp"
 
 namespace encoder_test {
 // RTM Decode_13

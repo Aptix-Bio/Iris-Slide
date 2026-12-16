@@ -7,7 +7,7 @@ those repositories share, holds its safety properties under `pull_request_target
 least privilege, base-only checkouts, the head as data, the confined token and key, forks
 skipped, SHA pins). The tests here hold what that check does not: Iris-Slide's rubric, its pull
 request template, the order of the steps in each job, and cmake/require_settings.cmake's
-behaviour, and that no tracked file names the cache store's bucket or service accounts. Since 2026-11-27 the rubric selects the shared items and names the family's general
+behavior, and that no tracked file names the cache store's bucket or service accounts. Since 2026-11-27 the rubric selects the shared items and names the family's general
 rules and the plans, which are kept privately, by file name; none of them is in this repository. The workflow is read as text, as tools/workflow_lint.py reads every workflow, so no
 YAML parser joins the tools' dependencies.
 

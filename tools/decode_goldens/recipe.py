@@ -2,7 +2,7 @@
 """The decode goldens' recipe on the command line, one command per step (README.md gives the order):
 
   convert -s SOURCE... -o FOLDER [--syntax rpcl|plain] [--workers N]   JPEG 2000 Lossless DICOM to HTJ2K Lossless
-  window  SLIDE [--radius N]                                           rank windows near the slide's centre by tissue
+  window  SLIDE [--radius N]                                           rank windows near the slide's center by tissue
   sources --slide SLIDE [--origin X Y] -o FOLDER                       cut the two sources into the set's folder
   encode  --encoder EXECUTABLE FOLDER                                  encode the six goldens with IrisSlideEncoder
   cipher  --encoder EXECUTABLE --clinical EXECUTABLE FOLDER            the two cipher goldens, with I2S and a test patient
@@ -115,9 +115,9 @@ def _parser() -> argparse.ArgumentParser:
     convert.add_argument("--workers", type=int, default=os.cpu_count(), help="frames transcoded at once")
     convert.set_defaults(step=_convert)
 
-    window = steps.add_parser("window", help="rank windows near the slide's centre by tissue")
+    window = steps.add_parser("window", help="rank windows near the slide's center by tissue")
     window.add_argument("slide", help="a tiled DICOM instance with JPEG 2000 or HTJ2K frames")
-    window.add_argument("--radius", type=int, default=DEFAULT_RADIUS, help="frames from the centre, on each axis")
+    window.add_argument("--radius", type=int, default=DEFAULT_RADIUS, help="frames from the center, on each axis")
     window.set_defaults(step=_window)
 
     sources = steps.add_parser("sources", help="cut the two sources from the slide's window")

@@ -54,7 +54,8 @@ constexpr double FASTEST_RATE = 0x1p62;
 // RTM Phantom_03
 /// A tile's state word: one std::uint64_t per tile in the phantom's arena, read and written through
 /// std::atomic_ref, so one acquire load gives a reader everything it needs. The TileState is in the
-/// low two bits; while GETTING, the claiming request's identity is above them; once RESIDENT, the
+/// low two bits; while WANTED, the view it is wanted in is above them (want_tiles); while GETTING, the
+/// claiming request's identity is above them; once RESIDENT, the
 /// tile's focal planes are in the next 16 bits and its offset in the arena above those. FREE is 0,
 /// which is what the arena's fresh pages hold.
 constexpr unsigned STATE_BITS = 2;
@@ -70,6 +71,18 @@ constexpr TileState state_in(std::uint64_t word) noexcept { return static_cast<T
 constexpr std::uint64_t getting(std::uint64_t identity) noexcept
 {
     return word_of(TileState::GETTING) | identity << STATE_BITS;
+}
+// RTM Phantom_10
+constexpr std::uint64_t wanted_in(std::uint64_t view) noexcept
+{
+    return word_of(TileState::WANTED) | view << STATE_BITS;
+}
+// RTM Phantom_10
+constexpr std::uint64_t view_in(std::uint64_t word) noexcept { return word >> STATE_BITS; }
+/// Whether @p word is a tile wanted only in a view before @p view, which a fetch lets go.
+constexpr bool is_stale(std::uint64_t word, std::uint64_t view) noexcept
+{
+    return state_in(word) == TileState::WANTED && view_in(word) < view;
 }
 constexpr std::uint64_t resident(std::uint16_t planes, Iris::File::Offset at) noexcept
 {
@@ -164,7 +177,7 @@ const char* entry_error(const TileEntry& entry, Iris::File::Size file_size, Iris
 }
 } // namespace
 
-Phantom_t::Phantom_t(const RemoteSlideOpenInfo& desc) :
+RemoteSlide_t::RemoteSlide_t(const RemoteSlideDesc& desc) :
 _context    (desc.context ? desc.context : std::make_shared<Context_t>(ContextCreateInfo {})),
 _source     (desc.source),
 _capacity   (desc.capacity),
@@ -174,8 +187,8 @@ _opening    (HEADER_AND_SUMMARY)
 {
 }
 
-Phantom_t::Opened::Opened(std::vector<TileEntry>&& remote_tiles, Iris::File::Size request_most, std::span<std::uint64_t> state_words,
-                          const Context& context, const Iris::File::Parser& parser, Phantom_t* phantom) :
+RemoteSlide_t::Opened::Opened(std::vector<TileEntry>&& remote_tiles, Iris::File::Size request_most, std::span<std::uint64_t> state_words,
+                          const Context& context, const Iris::File::Parser& parser, RemoteSlide_t* phantom) :
 remote  (std::move(remote_tiles)),
 index   (remote, request_most),
 states  (state_words),
@@ -184,7 +197,7 @@ slide   (context, parser, phantom)
 }
 
 // RTM Phantom_04
-void Phantom_t::next(const Phantom& self, FetchRequest& request)
+void RemoteSlide_t::next(const RemoteSlide& self, FetchRequest& request)
 {
     const Stage stage = _stage.load(std::memory_order_acquire);
     switch (stage) {
@@ -203,7 +216,7 @@ void Phantom_t::next(const Phantom& self, FetchRequest& request)
     }
 }
 
-void Phantom_t::request_opening(const Phantom& self, Stage wanted, Stage getting, Kind kind, ByteRange range,
+void RemoteSlide_t::request_opening(const RemoteSlide& self, Stage wanted, Stage getting, Kind kind, ByteRange range,
                                 FetchRequest& request)
 {
     // Lost to another thread's fetch_tiles, which asks for it instead.
@@ -215,25 +228,30 @@ void Phantom_t::request_opening(const Phantom& self, Stage wanted, Stage getting
                                                   .sent = std::chrono::steady_clock::now()})};
 }
 
-// RTM Phantom_04
-void Phantom_t::request_tiles(const Phantom& self, FetchRequest& request)
+// RTM Phantom_04, Phantom_10
+void RemoteSlide_t::request_tiles(const RemoteSlide& self, FetchRequest& request)
 {
     const bool retried = request_retry(self, request);   // a failed request's tiles first: older reads wait on them
     if (retried) return;
     Opened& opened = *_opened;
     // The oldest wanted tile this fetch claims; one landed or claimed by another fetch since it was
-    // queued is passed over.
+    // queued is passed over, and one no longer wanted is let go (want_tiles).
     Iris::FIFO::Queue<Iris::TileIndex>::Consumer wanted(_wanted);
     std::optional<Iris::TileIndex> popped = wanted.pop();
     std::uint64_t identity = 0;
     for (; popped; popped = wanted.pop()) {
+        const bool released = let_go(*popped);
+        if (released) continue;
         identity = _fetches.fetch_add(1, std::memory_order_relaxed) + 1;
-        const bool won = claim(*popped, identity);
+        const bool won = claim(*popped, identity, Claim::WANTED);
         if (won) break;
     }
     if (!popped) return;   // nothing is wanted
-    const auto state_of = [&opened](Iris::TileIndex tile) noexcept {
-        return state_in(std::atomic_ref<std::uint64_t>(opened.states[tile]).load(std::memory_order_acquire));
+    // A tile wanted only in an earlier view is planned as free: no read waits on it.
+    const std::uint64_t view = _view.load(std::memory_order_acquire);
+    const auto state_of = [&opened, view](Iris::TileIndex tile) noexcept {
+        const std::uint64_t word = std::atomic_ref<std::uint64_t>(opened.states[tile]).load(std::memory_order_acquire);
+        return is_stale(word, view) ? TileState::FREE : state_in(word);
     };
     const auto at = static_cast<std::uint32_t>(opened.index.rank_of(*popped));
     // The request held to the room left for tiles, so the free tiles a least would pad the wanted tile
@@ -247,12 +265,12 @@ void Phantom_t::request_tiles(const Phantom& self, FetchRequest& request)
     std::uint32_t first = at;
     std::uint32_t end = at + 1;
     while (first > static_cast<std::uint32_t>(plan.first)) {
-        const bool won = claim(opened.index.tile_at(ByteRank {first - 1}), identity);
+        const bool won = claim(opened.index.tile_at(ByteRank {first - 1}), identity, Claim::WANTED_OR_FREE);
         if (!won) break;
         --first;
     }
     while (end < static_cast<std::uint32_t>(plan.end)) {
-        const bool won = claim(opened.index.tile_at(ByteRank {end}), identity);
+        const bool won = claim(opened.index.tile_at(ByteRank {end}), identity, Claim::WANTED_OR_FREE);
         if (!won) break;
         ++end;
     }
@@ -260,9 +278,9 @@ void Phantom_t::request_tiles(const Phantom& self, FetchRequest& request)
     ByteRange range;
     Iris::File::Offset landing = 0;
     const auto not_handed_out = [this, &range, &popped](const std::string& why) {
-        // The bytes kept for tiles: the arena past the tile table's room (detail::create_remote).
+        // The bytes kept for tiles: the arena past the tile table's room (detail::create_remote_slide).
         const Iris::File::Size kept = _arena.capacity() - (claims_from(_file_size) + table_bound(_file_size));
-        return "the remote slide " + _source + ": the request of " + std::to_string(range.size) + " bytes around global tile " +
+        return "the remote slide " + shown_source(_source) + ": the request of " + std::to_string(range.size) + " bytes around global tile " +
                std::to_string(*popped) + " was not handed out past the " + std::to_string(kept) +
                " bytes kept for tiles, and its tiles stay wanted: " + why;
     };
@@ -292,7 +310,7 @@ void Phantom_t::request_tiles(const Phantom& self, FetchRequest& request)
 // RTM Phantom_05, Phantom_09
 /// The oldest failed request's tiles not landed, handed out into the arena bytes their request reserved.
 /// Whether there was one.
-bool Phantom_t::request_retry(const Phantom& self, FetchRequest& request)
+bool RemoteSlide_t::request_retry(const RemoteSlide& self, FetchRequest& request)
 {
     Iris::FIFO::Queue<detail::Request>::Consumer retries(_retries);
     std::optional<detail::Request> again = retries.pop();
@@ -303,7 +321,7 @@ bool Phantom_t::request_retry(const Phantom& self, FetchRequest& request)
 }
 
 /// @p record handed to the network function as @p request: its range, the arena bytes it lands in, and its completion.
-void Phantom_t::hand_out(const Phantom& self, const detail::Request& record, FetchRequest& request)
+void RemoteSlide_t::hand_out(const RemoteSlide& self, const detail::Request& record, FetchRequest& request)
 {
     request = {.source = _source, .range = record.range, .destination = destination(record.at, record.range.size),
                .tiles = record.end - record.first, .complete = FetchCompletion(self, record)};
@@ -313,7 +331,7 @@ void Phantom_t::hand_out(const Phantom& self, const detail::Request& record, Fet
 /// Queues the tiles [@p first, @p end) of @p request, which did not land, to be asked for again into the
 /// arena bytes @p request reserved for them (decided 2026-12-08: a retry needs no new room). They stay
 /// GETTING under its identity meanwhile, so no other fetch claims them.
-void Phantom_t::retry(const detail::Request& request, std::uint32_t first, std::uint32_t end)
+void RemoteSlide_t::retry(const detail::Request& request, std::uint32_t first, std::uint32_t end)
 {
     if (first == end) return;
     const ByteRange range = span_of(first, end);
@@ -323,7 +341,7 @@ void Phantom_t::retry(const detail::Request& request, std::uint32_t first, std::
 
 /// The file bytes of the tiles at ranks [@p first, @p end): a Z-stacked layer's tile frame lies just
 /// before its stream, so a span starting on one starts there.
-ByteRange Phantom_t::span_of(std::uint32_t first, std::uint32_t end) const
+ByteRange RemoteSlide_t::span_of(std::uint32_t first, std::uint32_t end) const
 {
     const Iris::TileIndex head_tile = _opened->index.tile_at(ByteRank {first});
     const TileEntry& head = _opened->remote[head_tile];
@@ -332,18 +350,18 @@ ByteRange Phantom_t::span_of(std::uint32_t first, std::uint32_t end) const
     return {.offset = head.offset - frame, .size = tail.offset + tail.size - (head.offset - frame)};
 }
 
-void Phantom_t::complete(const detail::Request& request, const Iris::Result& fetched)
+void RemoteSlide_t::complete(const detail::Request& request, const Iris::Result& fetched)
 {
     if (fetched.succeeded()) time_request(request);
     switch (request.kind) {
-        case Kind::HEADER:    return land_opening(fetched, Stage::HEADER_WANTED, &Phantom_t::land_header);
-        case Kind::STRUCTURE: return land_opening(fetched, Stage::STRUCTURE_WANTED, &Phantom_t::land_structure);
+        case Kind::HEADER:    return land_opening(fetched, Stage::HEADER_WANTED, &RemoteSlide_t::land_header);
+        case Kind::STRUCTURE: return land_opening(fetched, Stage::STRUCTURE_WANTED, &RemoteSlide_t::land_structure);
         case Kind::TILES:     return land_tiles(request, fetched);
     }
 }
 
 // RTM Phantom_01
-void Phantom_t::land_opening(const Iris::Result& fetched, Stage retry, void (Phantom_t::*land)())
+void RemoteSlide_t::land_opening(const Iris::Result& fetched, Stage retry, void (RemoteSlide_t::*land)())
 {
     // A failed read fails the open; bytes the cache refuses refuse the slide for good. Either way the
     // stage leaves GETTING, so an opener waiting on it in await_opening wakes; an exception of another
@@ -364,7 +382,7 @@ void Phantom_t::land_opening(const Iris::Result& fetched, Stage retry, void (Pha
 }
 
 // RTM Phantom_01, Phantom_07
-Iris::Result Phantom_t::refusal_or_lost(const char* why) const noexcept
+Iris::Result RemoteSlide_t::refusal_or_lost(const char* why) const noexcept
 {
     try {
         return refusal(SlideError::REMOTE_VALIDATION_FAILED, why);
@@ -374,7 +392,7 @@ Iris::Result Phantom_t::refusal_or_lost(const char* why) const noexcept
 }
 
 // RTM Phantom_01, Phantom_07
-Iris::Result Phantom_t::lost_refusal() noexcept
+Iris::Result RemoteSlide_t::lost_refusal() noexcept
 {
     // No allocation: only out of memory reaches here, so the refusal carries its code without a message.
     Iris::Result lost;
@@ -384,7 +402,7 @@ Iris::Result Phantom_t::lost_refusal() noexcept
 }
 
 // RTM Phantom_01, Phantom_07
-void Phantom_t::settle(Iris::Result& into, const Iris::Result& result, Stage stage) noexcept
+void RemoteSlide_t::settle(Iris::Result& into, const Iris::Result& result, Stage stage) noexcept
 {
     const bool copied = copy_result(into, result);
     if (!copied) into = lost_refusal();   // its message could not be copied
@@ -392,7 +410,7 @@ void Phantom_t::settle(Iris::Result& into, const Iris::Result& result, Stage sta
 }
 
 // RTM Phantom_01, Phantom_07
-bool Phantom_t::copy_result(Iris::Result& into, const Iris::Result& result) noexcept
+bool RemoteSlide_t::copy_result(Iris::Result& into, const Iris::Result& result) noexcept
 {
     try {
         into = result;
@@ -403,20 +421,20 @@ bool Phantom_t::copy_result(Iris::Result& into, const Iris::Result& result) noex
 }
 
 // RTM Phantom_01, Phantom_07
-void Phantom_t::abandon_opening(const detail::Request& request) noexcept
+void RemoteSlide_t::abandon_opening(const detail::Request& request) noexcept
 {
     if (request.kind == Kind::TILES) return;   // a request for tiles holds no opener
     refuse(refusal_or_lost("an exception of an unknown type"));
 }
 // RTM Phantom_01
-void Phantom_t::land_header()
+void RemoteSlide_t::land_header()
 {
     // Preconditions: the network function wrote the file's first HEADER_AND_SUMMARY bytes into _opening.
     const Iris::File::Size opening = HEADER_AND_SUMMARY;
     const auto* read = reinterpret_cast<const Iris::File::BYTE*>(_opening.data());
     Iris::Result header_check = Iris::File::is_iris_slide_file({.file_ptr = read, .file_size = opening});
     if (header_check.failed()) {   // IFE's own Result, as it came (D12)
-        header_check.message = "the remote slide " + _source + ", its first " + std::to_string(opening) + " bytes: " + header_check.message;
+        header_check.message = "the remote slide " + shown_source(_source) + ", its first " + std::to_string(opening) + " bytes: " + header_check.message;
         throw ResultFailure(header_check);
     }
     // The file's size comes from its own header, so the caller asks the store for nothing before the open.
@@ -437,7 +455,7 @@ void Phantom_t::land_header()
 }
 
 // RTM Phantom_01
-void Phantom_t::reserve_cache(Iris::File::Size file_size)
+void RemoteSlide_t::reserve_cache(Iris::File::Size file_size)
 {
     if (file_size < HEADER_AND_SUMMARY) throw ResultFailure(refusal(SlideError::REMOTE_NOT_IRIS_FILE,
         "its header records FILE_SIZE " + std::to_string(file_size) + " bytes, fewer than the " +
@@ -461,7 +479,7 @@ void Phantom_t::reserve_cache(Iris::File::Size file_size)
 }
 
 // RTM Phantom_01
-Iris::File::Offset Phantom_t::first_in_summary(const blocks::FILE_SUMMARY& summary, Iris::File::Size opening) const
+Iris::File::Offset RemoteSlide_t::first_in_summary(const blocks::FILE_SUMMARY& summary, Iris::File::Size opening) const
 {
     if (summary.__offset > opening || opening - summary.__offset < summary.extent())
         throw ResultFailure(refusal(SlideError::REMOTE_VALIDATION_FAILED,
@@ -478,7 +496,7 @@ Iris::File::Offset Phantom_t::first_in_summary(const blocks::FILE_SUMMARY& summa
 }
 
 // RTM Phantom_01
-Iris::File::Offset Phantom_t::first_in_header(const blocks::FILE_HEADER& header) const
+Iris::File::Offset RemoteSlide_t::first_in_header(const blocks::FILE_HEADER& header) const
 {
     // A slide written without IFE's file summary: the header names the tile table and the metadata, and
     // the tile table names the tile offsets, layer extents and cipher below it, one request later.
@@ -488,7 +506,7 @@ Iris::File::Offset Phantom_t::first_in_header(const blocks::FILE_HEADER& header)
 }
 
 // RTM Phantom_01, Phantom_03
-void Phantom_t::land_structure()
+void RemoteSlide_t::land_structure()
 {
     Iris::File::BYTE* base = _arena.base();
     const auto header = Iris::File::versioned_root(base, _file_size);
@@ -546,7 +564,7 @@ void Phantom_t::land_structure()
 }
 
 // RTM Phantom_05, Phantom_07, Phantom_09
-void Phantom_t::land_tiles(const detail::Request& request, const Iris::Result& fetched)
+void RemoteSlide_t::land_tiles(const detail::Request& request, const Iris::Result& fetched)
 {
     // The tiles from request.next on: those before it landed as they were received.
     if (fetched.failed()) {
@@ -562,10 +580,10 @@ void Phantom_t::land_tiles(const detail::Request& request, const Iris::Result& f
 }
 
 // RTM Phantom_09
-void Phantom_t::receive(detail::Request& request, Iris::File::Size received)
+void RemoteSlide_t::receive(detail::Request& request, Iris::File::Size received)
 {
     if (received < request.received || received > request.range.size) throw ResultFailure(codec_failure(SlideError::REMOTE_FETCH_FAILED,
-        "the request for " + std::to_string(request.range.size) + " bytes of " + _source + " from byte " +
+        "the request for " + std::to_string(request.range.size) + " bytes of " + shown_source(_source) + " from byte " +
         std::to_string(request.range.offset) + " was told " + std::to_string(received) + " bytes were received after " +
         std::to_string(request.received) + ": the count only rises, and to the request's size at most"));
     request.received = received;
@@ -582,7 +600,7 @@ void Phantom_t::receive(detail::Request& request, Iris::File::Size received)
 /// Lands the tile at @p rank of @p request, its bytes written: a Z-stacked tile's frame checked, then
 /// RESIDENT by one release store, and kept for drain_on_received_callbacks. A refused frame leaves the tile as
 /// it was and sets @p outcome. Whether it landed.
-bool Phantom_t::land_tile(const detail::Request& request, std::uint32_t rank, Iris::Result& outcome)
+bool RemoteSlide_t::land_tile(const detail::Request& request, std::uint32_t rank, Iris::Result& outcome)
 {
     const Iris::TileIndex tile = _opened->index.tile_at(ByteRank {rank});
     const std::uint64_t landed = landed_word(request, tile, outcome);
@@ -595,21 +613,21 @@ bool Phantom_t::land_tile(const detail::Request& request, std::uint32_t rank, Ir
 }
 
 /// Whether every byte of the tile at @p rank of @p request lies within the bytes received.
-bool Phantom_t::is_received(const detail::Request& request, std::uint32_t rank) const
+bool RemoteSlide_t::is_received(const detail::Request& request, std::uint32_t rank) const
 {
     const TileEntry& entry = _opened->remote[_opened->index.tile_at(ByteRank {rank})];
     return entry.offset + entry.size - request.range.offset <= request.received;
 }
 
 // RTM Phantom_09
-void Phantom_t::take_received(std::vector<ReceivedTile>& tiles)
+void RemoteSlide_t::take_received(std::vector<RemoteTile>& tiles)
 {
-    Iris::FIFO::Queue<ReceivedTile>::Consumer received(_received);
-    for (std::optional<ReceivedTile> landed = received.pop(); landed; landed = received.pop()) tiles.push_back(*landed);
+    Iris::FIFO::Queue<RemoteTile>::Consumer received(_received);
+    for (std::optional<RemoteTile> landed = received.pop(); landed; landed = received.pop()) tiles.push_back(*landed);
 }
 
 // RTM Phantom_05
-std::uint64_t Phantom_t::landed_word(const detail::Request& request, Iris::TileIndex tile, Iris::Result& outcome) const
+std::uint64_t RemoteSlide_t::landed_word(const detail::Request& request, Iris::TileIndex tile, Iris::Result& outcome) const
 {
     const TileEntry& entry = _opened->remote[tile];
     const Iris::File::Offset at = request.at + (entry.offset - request.range.offset);
@@ -632,63 +650,158 @@ std::uint64_t Phantom_t::landed_word(const detail::Request& request, Iris::TileI
     return word_of(TileState::WANTED);
 }
 
-void Phantom_t::refuse(const Iris::Result& refused) noexcept
+void RemoteSlide_t::refuse(const Iris::Result& refused) noexcept
 {
     settle(_refusal, refused, Stage::REFUSED);
 }
 
 // RTM Phantom_07
-void Phantom_t::publish(Stage stage) noexcept
+void RemoteSlide_t::publish(Stage stage) noexcept
 {
     _stage.store(stage, std::memory_order_release);
     _stage.notify_all();
 }
 
-Iris::Result Phantom_t::refusal(SlideError code, const std::string& why) const
+Iris::Result RemoteSlide_t::refusal(SlideError code, const std::string& why) const
 {
-    return codec_failure(code, "the remote slide " + _source + " was refused: " + why);
+    return codec_failure(code, "the remote slide " + shown_source(_source) + " was refused: " + why);
 }
 
 // RTM Phantom_01, Phantom_05
-Iris::Result Phantom_t::ife_refusal(Iris::File::FileError code, const std::string& why) const
+Iris::Result RemoteSlide_t::ife_refusal(Iris::File::FileError code, const std::string& why) const
 {
     // A failure IFE's checks found keeps IFE's domain and code (D12), as a local slide's open returns it.
-    return Iris::Result::failure(Iris::Domain::IRIS_FILE_EXTENSION, code, "the remote slide " + _source + " was refused: " + why);
+    return Iris::Result::failure(Iris::Domain::IRIS_FILE_EXTENSION, code, "the remote slide " + shown_source(_source) + " was refused: " + why);
 }
 
-Iris::Result Phantom_t::check_refusal(const blocks::Status& status, const std::string& block) const
+Iris::Result RemoteSlide_t::check_refusal(const blocks::Status& status, const std::string& block) const
 {
     return ife_refusal(file_error_of(status.code), block + " fails IFE's check: " + status_text(status));
 }
 
-void Phantom_t::want_again(std::uint32_t first, std::uint32_t end)
+// RTM Phantom_04, Phantom_10
+void RemoteSlide_t::want_again(std::uint32_t first, std::uint32_t end)
 {
+    // Wanted in the latest view: the reads that wanted them still wait on them.
+    const std::uint64_t now = wanted_in(_view.load(std::memory_order_acquire));
     for (std::uint32_t rank = first; rank < end; ++rank) {
         const Iris::TileIndex tile = _opened->index.tile_at(ByteRank {rank});
-        std::atomic_ref<std::uint64_t>(_opened->states[tile]).store(word_of(TileState::WANTED), std::memory_order_release);
+        std::atomic_ref<std::uint64_t>(_opened->states[tile]).store(now, std::memory_order_release);
         _wanted.push(tile);
     }
 }
 
-// RTM Phantom_03, Phantom_07
-bool Phantom_t::claim(Iris::TileIndex tile, std::uint64_t identity) noexcept
+// RTM Phantom_06, Phantom_10
+void RemoteSlide_t::want_tile(Iris::TileIndex tile, std::uint64_t view)
+{
+    std::atomic_ref<std::uint64_t> word(_opened->states[tile]);
+    std::uint64_t seen = word.load(std::memory_order_acquire);
+    // A lost compare-and-swap reloads `seen`; a tile another thread made WANTED in this view, or claimed,
+    // or landed meanwhile is left to it.
+    while (state_in(seen) == TileState::FREE || is_stale(seen, view)) {
+        const bool took = word.compare_exchange_weak(seen, wanted_in(view), std::memory_order_acq_rel, std::memory_order_acquire);
+        if (!took) continue;
+        if (state_in(seen) == TileState::WANTED) return;   // already queued: its entry serves the new view
+        try {
+            _wanted.push(tile);   // queued once, by the thread whose compare-and-swap took it from FREE
+        } catch (const std::bad_alloc&) {
+            // Back to FREE, so a later read queues it, unless a request claimed it meanwhile.
+            std::uint64_t queued = wanted_in(view);
+            static_cast<void>(word.compare_exchange_strong(queued, word_of(TileState::FREE), std::memory_order_acq_rel));
+            throw;
+        }
+        return;
+    }
+}
+
+// RTM Phantom_10
+bool RemoteSlide_t::let_go(Iris::TileIndex tile)
+{
+    std::atomic_ref<std::uint64_t> word(_opened->states[tile]);
+    std::uint64_t seen = word.load(std::memory_order_acquire);
+    const std::uint64_t view = _view.load(std::memory_order_acquire);
+    if (!is_stale(seen, view)) return false;
+    // Kept for the report before the tile is set FREE, so a tile set FREE is reported whenever a report can be
+    // kept: its queue entry is consumed, and a tile FREE and unreported would leave its caller awaiting it. A
+    // report of a tile a read wants again meanwhile only has its caller read it again.
+    try {
+        _released.push(place_of(tile));
+    } catch (const std::bad_alloc&) {
+        // No report could be kept. The tile is set FREE all the same, so a later read or want_tiles wants it and
+        // queues it anew, where a tile left WANTED with its queue entry consumed would never be fetched; the
+        // throw reaches the fetch's caller, which so learns that a report was lost.
+        while (is_stale(seen, view)) {
+            const bool freed = word.compare_exchange_weak(seen, word_of(TileState::FREE), std::memory_order_acq_rel, std::memory_order_acquire);
+            if (freed) break;
+        }
+        throw;
+    }
+    // A lost compare-and-swap reloads `seen`: a read or want_tiles may have wanted it again meanwhile.
+    while (is_stale(seen, view)) {
+        const bool freed = word.compare_exchange_weak(seen, word_of(TileState::FREE), std::memory_order_acq_rel, std::memory_order_acquire);
+        if (freed) return true;
+    }
+    return false;
+}
+
+// RTM Phantom_03, Phantom_07, Phantom_10
+bool RemoteSlide_t::claim(Iris::TileIndex tile, std::uint64_t identity, Claim from) noexcept
 {
     std::atomic_ref<std::uint64_t> word(_opened->states[tile]);
     std::uint64_t seen = word.load(std::memory_order_acquire);
     // A lost compare-and-swap reloads `seen`: a reader may have made the tile WANTED meanwhile, which
     // this fetch may still claim; any other state belongs to another fetch.
-    while (state_in(seen) == TileState::FREE || state_in(seen) == TileState::WANTED)
+    const auto claimable = [from](std::uint64_t state) noexcept {
+        return state_in(state) == TileState::WANTED || (from == Claim::WANTED_OR_FREE && state_in(state) == TileState::FREE);
+    };
+    while (claimable(seen))
         if (word.compare_exchange_weak(seen, getting(identity), std::memory_order_acq_rel, std::memory_order_acquire)) return true;
     return false;
 }
 
-std::uint16_t Phantom_t::layer_planes(Iris::TileIndex tile) const
+// RTM Phantom_10
+Iris::TileIndex RemoteSlide_t::global_of(const RemoteTile& tile) const
+{
+    const Iris::Extent& extent = _opened->slide.abstraction().tileTable.extent;
+    const auto& layers = extent.layers;
+    if (tile.layer >= layers.size()) throw ResultFailure(codec_failure(SlideError::REMOTE_FETCH_FAILED, "the remote slide " + shown_source(_source) +
+        ": want_tiles named layer " + std::to_string(tile.layer) + ", past its " + std::to_string(layers.size()) + " layers"));
+    const std::uint64_t tiles = std::uint64_t {layers[tile.layer].xTiles} * layers[tile.layer].yTiles;
+    if (tile.tile >= tiles) throw ResultFailure(codec_failure(SlideError::REMOTE_FETCH_FAILED, "the remote slide " + shown_source(_source) +
+        ": want_tiles named tile " + std::to_string(tile.tile) + " of layer " + std::to_string(tile.layer) + ", past its " +
+        std::to_string(tiles) + " tiles"));
+    return static_cast<Iris::TileIndex>(first_global_tile(extent, tile.layer) + tile.tile);
+}
+
+// RTM Phantom_10
+void RemoteSlide_t::want(std::span<const RemoteTile> tiles, std::vector<RemoteTile>& released)
+{
+    // Every tile named is checked before any is wanted, so a refusal changes nothing.
+    std::vector<Iris::TileIndex> globals;
+    globals.reserve(tiles.size());
+    for (const RemoteTile& tile : tiles) globals.push_back(global_of(tile));
+    // The new view's tiles are wanted in it before it is published, so a fetch that reads the new view
+    // never finds one of them wanted only in an earlier view; one thread calls want_tiles at a time.
+    const std::uint64_t view = _view.load(std::memory_order_relaxed) + 1;
+    for (const Iris::TileIndex global : globals)
+        if (_opened->remote[global].offset != NULL_TILE) want_tile(global, view);
+    _view.store(view, std::memory_order_release);
+    // Room for one more before each pop, so a report taken from the queue is never lost to a failed append.
+    Iris::FIFO::Queue<RemoteTile>::Consumer reports(_released);
+    released.reserve(released.size() + 1);
+    for (std::optional<RemoteTile> tile = reports.pop(); tile; tile = reports.pop()) {
+        released.push_back(*tile);
+        released.reserve(released.size() + 1);
+    }
+}
+
+std::uint16_t RemoteSlide_t::layer_planes(Iris::TileIndex tile) const
 {
     return _opened->slide.abstraction().tileTable.planes[place_of(tile).layer];
 }
 
 /// The layer of global tile @p tile and its index within the layer.
-ReceivedTile Phantom_t::place_of(Iris::TileIndex tile) const
+RemoteTile RemoteSlide_t::place_of(Iris::TileIndex tile) const
 {
     // IFE's global tile indexing numbers every tile of a layer before the next layer's.
     const auto& layers = _opened->slide.abstraction().tileTable.extent.layers;
@@ -701,17 +814,17 @@ ReceivedTile Phantom_t::place_of(Iris::TileIndex tile) const
     throw std::out_of_range("global tile " + std::to_string(tile) + " is past the slide's " + std::to_string(first) + " tiles");
 }
 
-std::span<std::byte> Phantom_t::destination(Iris::File::Offset at, Iris::File::Size size) const noexcept
+std::span<std::byte> RemoteSlide_t::destination(Iris::File::Offset at, Iris::File::Size size) const noexcept
 {
     return {reinterpret_cast<std::byte*>(_arena.base()) + at, static_cast<std::size_t>(size)};
 }
 
 // RTM Phantom_04
-/// The bytes a request for tiles may span: RemoteSlideOpenInfo's request size, or one sized from the link
+/// The bytes a request for tiles may span: RemoteSlideDesc's request size, or one sized from the link
 /// (LINK_REQUEST_FLOOR). Until both measures hold a landed request's, the request size is the floor's,
 /// LINK_REQUEST_FLOOR to LINK_REQUEST_SPREAD times it: before any request has landed, and when a relaxed
 /// read sees one measure noted and not yet the other.
-RequestBytes Phantom_t::request_size() const noexcept
+RequestBytes RemoteSlide_t::request_size() const noexcept
 {
     if (_request_size) return *_request_size;
     const std::uint64_t quickest = _quickest.load(std::memory_order_relaxed);
@@ -729,7 +842,7 @@ RequestBytes Phantom_t::request_size() const noexcept
 /// Notes what landed @p request measured of the link: the time from its hand-out to its completion,
 /// and the bytes per second it moved. A failed exchange reloads the value it lost to, and the loop
 /// ends once that value is as good, so nothing waits on another thread.
-void Phantom_t::time_request(const detail::Request& request) noexcept
+void RemoteSlide_t::time_request(const detail::Request& request) noexcept
 {
     const auto took = static_cast<std::uint64_t>(std::max<std::chrono::nanoseconds::rep>(
         1, std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - request.sent).count()));
@@ -748,7 +861,7 @@ void Phantom_t::time_request(const detail::Request& request) noexcept
 }
 
 // RTM Phantom_06
-Slide Phantom_t::slide(const Phantom& self)
+Slide RemoteSlide_t::slide(const RemoteSlide& self)
 {
     switch (_stage.load(std::memory_order_acquire)) {
         case Stage::HEADER_WANTED:
@@ -765,7 +878,7 @@ Slide Phantom_t::slide(const Phantom& self)
 }
 
 // RTM Phantom_01, Phantom_07
-void Phantom_t::await_opening(const Phantom& self, Slide& slide)
+void RemoteSlide_t::await_opening(const RemoteSlide& self, Slide& slide)
 {
     // Opening is not a hot path: a local slide's open waits on its file the same way. Only the opener
     // reads _opening_failure, after the acquire load that sees the stage its writer published.
@@ -779,7 +892,7 @@ void Phantom_t::await_opening(const Phantom& self, Slide& slide)
 }
 
 // RTM Phantom_06, Phantom_07
-PhantomTile Phantom_t::tile(std::uint64_t global)
+PhantomTile RemoteSlide_t::tile(std::uint64_t global)
 {
     // Preconditions: the slide is open, since its Slide exists, and Slide_t's read has bounded
     // @p global through the parser.
@@ -791,17 +904,8 @@ PhantomTile Phantom_t::tile(std::uint64_t global)
     std::uint64_t seen = word.load(std::memory_order_acquire);
     if (state_in(seen) == TileState::RESIDENT)
         return {.stream = {_arena.base() + offset_in(seen), entry.size}, .planes = planes_in(seen), .resident = true};
-    // A free tile is wanted from now on, and queued once, by the reader whose compare-and-swap wins.
-    if (state_in(seen) != TileState::FREE || !word.compare_exchange_strong(seen, word_of(TileState::WANTED), std::memory_order_acq_rel))
-        return {};
-    try {
-        _wanted.push(tile);
-    } catch (const std::bad_alloc&) {
-        // Back to FREE, so a later read queues it, unless a request claimed it meanwhile.
-        std::uint64_t wanted = word_of(TileState::WANTED);
-        static_cast<void>(word.compare_exchange_strong(wanted, word_of(TileState::FREE), std::memory_order_acq_rel));
-        throw;
-    }
+    // Wanted from now on, as of the latest view, and queued once, by the reader whose compare-and-swap wins.
+    want_tile(tile, _view.load(std::memory_order_acquire));
     return {};
 }
 
@@ -810,16 +914,16 @@ PhantomTile Phantom_t::tile(std::uint64_t global)
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ //
 
 // RTM Phantom_01
-Iris::Result detail::create_remote(const RemoteSlideOpenInfo& desc, Phantom& phantom) noexcept
+Iris::Result detail::create_remote_slide(const RemoteSlideDesc& desc, RemoteSlide& phantom) noexcept
 {
     const auto not_made = [&desc](SlideError code, const std::string& why) {
-        return codec_failure(code, "the remote slide " + desc.source + " was not opened: " + why);
+        return codec_failure(code, "the remote slide " + shown_source(desc.source) + " was not opened: " + why);
     };
     try {
         if (desc.request_size && (desc.request_size->most == 0 || desc.request_size->least > desc.request_size->most)) return not_made(SlideError::REMOTE_FETCH_FAILED,
             "a request size of at least " + std::to_string(desc.request_size->least) + " and at most " + std::to_string(desc.request_size->most) +
             " bytes: its most must be above 0 and no less than its least");
-        phantom = std::make_shared<Phantom_t>(desc);
+        phantom = std::make_shared<RemoteSlide_t>(desc);
         return Iris::Result::success();
     } catch (const std::exception& e) {
         return not_made(SlideError::REMOTE_FETCH_FAILED, e.what());
@@ -829,7 +933,7 @@ Iris::Result detail::create_remote(const RemoteSlideOpenInfo& desc, Phantom& pha
 }
 
 // RTM Phantom_04
-Iris::Result detail::next_fetch(const Phantom& phantom, FetchRequest& request) noexcept
+Iris::Result detail::next_fetch(const RemoteSlide& phantom, FetchRequest& request) noexcept
 {
     try {
         if (!phantom) return codec_failure(SlideError::REMOTE_FETCH_FAILED, "no remote slide was given to fetch for");
@@ -845,7 +949,7 @@ Iris::Result detail::next_fetch(const Phantom& phantom, FetchRequest& request) n
 }
 
 // RTM Phantom_06
-Iris::Result detail::await_opening(const Phantom& phantom, Slide& slide) noexcept
+Iris::Result detail::await_opening(const RemoteSlide& phantom, Slide& slide) noexcept
 {
     try {
         if (!phantom) return codec_failure(SlideError::REMOTE_FETCH_FAILED, "no remote slide was given to open");
@@ -861,11 +965,11 @@ Iris::Result detail::await_opening(const Phantom& phantom, Slide& slide) noexcep
 }
 
 // RTM Phantom_06
-Iris::Result detail::remote_of(const Slide& slide, Phantom& phantom) noexcept
+Iris::Result detail::remote_of(const Slide& slide, RemoteSlide& phantom) noexcept
 {
     if (!slide) return codec_failure(SlideError::REMOTE_FETCH_FAILED, "no slide was given");
-    // The slide's ownership is the phantom's (Phantom_t::slide), so the phantom shares it.
-    phantom = slide->phantom() ? Phantom(slide, slide->phantom()) : nullptr;
+    // The slide's ownership is the phantom's (RemoteSlide_t::slide), so the phantom shares it.
+    phantom = slide->phantom() ? RemoteSlide(slide, slide->phantom()) : nullptr;
     return Iris::Result::success();
 }
 
@@ -881,42 +985,42 @@ FetchCompletion& FetchCompletion::operator=(FetchCompletion&& other) noexcept
 {
     if (this == &other) return *this;
     // The request this completion held is dropped: it completes as failed, so it is asked for again.
-    if (_phantom) static_cast<void>((*this)(dropped()));
-    _phantom = std::move(other._phantom);
+    if (_remote) static_cast<void>((*this)(dropped()));
+    _remote = std::move(other._remote);
     _request = other._request;
     return *this;
 }
 
 FetchCompletion::~FetchCompletion()
 {
-    if (_phantom) static_cast<void>((*this)(dropped()));
+    if (_remote) static_cast<void>((*this)(dropped()));
 }
 
 Iris::Result FetchCompletion::operator()(const Iris::Result& fetched) noexcept
 {
-    // Moved out first, which leaves _phantom empty, so a second call finds the completion empty.
-    const Phantom phantom = std::move(_phantom);
-    if (!phantom) return codec_failure(SlideError::REMOTE_FETCH_FAILED, "this request was already completed: a completion is called once");
+    // Moved out first, which leaves _remote empty, so a second call finds the completion empty.
+    const RemoteSlide remote = std::move(_remote);
+    if (!remote) return codec_failure(SlideError::REMOTE_FETCH_FAILED, "this request was already completed: a completion is called once");
     try {
-        phantom->complete(_request, fetched);
+        remote->complete(_request, fetched);
         return Iris::Result::success();
     } catch (const ResultFailure& failure) {
         return failure.result();
     } catch (const std::exception& e) {
         return codec_failure(SlideError::REMOTE_FETCH_FAILED, std::string("the request was not landed: ") + e.what());
     } catch (...) {
-        phantom->abandon_opening(_request);   // an opener waits on the stage this refusal publishes
+        remote->abandon_opening(_request);   // an opener waits on the stage this refusal publishes
         return codec_failure(SlideError::REMOTE_FETCH_FAILED, "the request was not landed: an exception of an unknown type");
     }
 }
 
 // RTM Phantom_09
-Iris::Result FetchCompletion::on_received(Iris::File::Size received) noexcept
+Iris::Result FetchCompletion::on_received(Size received) noexcept
 {
-    if (!_phantom) return codec_failure(SlideError::REMOTE_FETCH_FAILED,
+    if (!_remote) return codec_failure(SlideError::REMOTE_FETCH_FAILED,
         "this request was already completed: the bytes received are said before the completion");
     try {
-        _phantom->receive(_request, received);
+        _remote->receive(_request, received);
         return Iris::Result::success();
     } catch (const ResultFailure& failure) {
         return failure.result();
@@ -928,7 +1032,7 @@ Iris::Result FetchCompletion::on_received(Iris::File::Size received) noexcept
 }
 
 // RTM Phantom_09
-Iris::Result detail::take_tiles_received(const Phantom& phantom, std::vector<ReceivedTile>& tiles) noexcept
+Iris::Result detail::take_tiles_received(const RemoteSlide& phantom, std::vector<RemoteTile>& tiles) noexcept
 {
     try {
         if (!phantom) return codec_failure(SlideError::REMOTE_FETCH_FAILED, "no remote slide was given to drain");
@@ -938,6 +1042,21 @@ Iris::Result detail::take_tiles_received(const Phantom& phantom, std::vector<Rec
         return codec_failure(SlideError::REMOTE_FETCH_FAILED, std::string("the tiles received were not drained: ") + e.what());
     } catch (...) {
         return codec_failure(SlideError::REMOTE_FETCH_FAILED, "the tiles received were not drained: an exception of an unknown type");
+    }
+}
+// RTM Phantom_10
+Iris::Result detail::want(const RemoteSlide& phantom, std::span<const RemoteTile> wanted, std::vector<RemoteTile>& released) noexcept
+{
+    try {
+        if (!phantom) return codec_failure(SlideError::REMOTE_FETCH_FAILED, "no remote slide was given to want tiles of");
+        phantom->want(wanted, released);
+        return Iris::Result::success();
+    } catch (const ResultFailure& failure) {
+        return failure.result();
+    } catch (const std::exception& e) {
+        return codec_failure(SlideError::REMOTE_FETCH_FAILED, std::string("the tiles were not wanted: ") + e.what());
+    } catch (...) {
+        return codec_failure(SlideError::REMOTE_FETCH_FAILED, "the tiles were not wanted: an exception of an unknown type");
     }
 }
 } // namespace IrisSlide

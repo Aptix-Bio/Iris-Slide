@@ -29,7 +29,7 @@ constexpr std::size_t SIDE = IrisSlide::RECUT_TILE;
 constexpr std::size_t RGB = 3;
 constexpr std::uint16_t STACK = 5;
 
-/// A tile whose every plane is its own pattern: colour gradients moved by the plane's number.
+/// A tile whose every plane is its own pattern: color gradients moved by the plane's number.
 std::vector<std::uint8_t> pattern(std::uint16_t plane)
 {
     constexpr std::size_t STEP = 37;   // pixels each plane's gradients move by
@@ -75,14 +75,14 @@ using aom_test::Foreign;
 using aom_test::foreign_stream;
 } // namespace
 
-TEST_CASE("An AV1 tile of another size, chroma or colour is refused, naming what it is", "[Decode_09]")
+TEST_CASE("An AV1 tile of another size, chroma or color is refused, naming what it is", "[Decode_09]")
 {
     const auto foreign = GENERATE(
         Foreign {"half the side", SIDE / 2, AOM_IMG_FMT_I420, 0, AOM_CICP_MC_BT_601, AOM_CR_FULL_RANGE, "128 x 128"},
         Foreign {"twice the side", SIDE * 2, AOM_IMG_FMT_I420, 0, AOM_CICP_MC_BT_601, AOM_CR_FULL_RANGE, "dav1d"},
         Foreign {"4:4:4", SIDE, AOM_IMG_FMT_I444, 1, AOM_CICP_MC_BT_601, AOM_CR_FULL_RANGE, "4:2:0 is read"},
         Foreign {"BT.709", SIDE, AOM_IMG_FMT_I420, 0, AOM_CICP_MC_BT_709, AOM_CR_FULL_RANGE, "matrix coefficients 1"},
-        Foreign {"studio range", SIDE, AOM_IMG_FMT_I420, 0, AOM_CICP_MC_BT_601, AOM_CR_STUDIO_RANGE, "colour range 0"});
+        Foreign {"studio range", SIDE, AOM_IMG_FMT_I420, 0, AOM_CICP_MC_BT_601, AOM_CR_STUDIO_RANGE, "color range 0"});
     INFO(foreign.what);
     const auto stream = foreign_stream(foreign);
     std::vector<std::uint8_t> out(SIDE * SIDE * RGB);
@@ -108,7 +108,7 @@ TEST_CASE("Each plane of an AV1 tile decodes to its own frame's pixels, BT.601 f
     }
 }
 
-TEST_CASE("The colour rule is the exact BT.601 formula rounded half up, for every Y, Cb and Cr", "[Decode_09]")
+TEST_CASE("The color rule is the exact BT.601 formula rounded half up, for every Y, Cb and Cr", "[Decode_09]")
 {
     constexpr int VALUES = 256;
     std::size_t differ = 0;
@@ -119,7 +119,7 @@ TEST_CASE("The colour rule is the exact BT.601 formula rounded half up, for ever
     CHECK(differ == 0);
 }
 
-TEST_CASE("An AV1 tile's four layouts hold the same colours, alpha opaque", "[Decode_09]")
+TEST_CASE("An AV1 tile's four layouts hold the same colors, alpha opaque", "[Decode_09]")
 {
     const auto stream = stream_of(1);
     const auto rgb = decoded(stream, 0, Iris::FORMAT_R8G8B8, RGB), bgr = decoded(stream, 0, Iris::FORMAT_B8G8R8, RGB);

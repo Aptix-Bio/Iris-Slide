@@ -1,7 +1,7 @@
 // RTM Encode_10, Dicom_03, Dicom_05, Dicom_06
 // DicomSourceSynthetic_24.12 (decided 2026-11-27): the DICOM source is tested on whole-slide
 // instances built in the test (dicom_builder.hpp), so CI covers it with no slide hosted: series
-// reading, the frame index, the codec and colour checks, the re-cut, and an encode through the
+// reading, the frame index, the codec and color checks, the re-cut, and an encode through the
 // public API. ClinicalSpacing_24.11: a pixel that is not square is refused naming both spacings,
 // since a slide's one microns-per-pixel value would misstate one axis.
 #include <chrono>
@@ -15,11 +15,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
-#include <turbojpeg.h>
-
 #include "IrisSlideCore.hpp"
 #include "IrisSlideDicomSource.hpp"
 #include "IrisSlideGeometry.hpp"
+#include "IrisSlideJpegFrames.hpp"
 #include "dicom_builder.hpp"
 #include "IrisSlideEncoderCipher.hpp"
 
@@ -37,7 +36,7 @@ constexpr int QUALITY = 95;
 constexpr std::size_t RGB = IrisSlide::RGB_BYTES, RGBA = IrisSlide::RGBA_BYTES;
 constexpr std::uint8_t WHITE = 0xFF;
 constexpr double PSNR_FLOOR_DB = 36.0;                    // quality 95, 4:4:4, a smooth pattern
-constexpr double MICRONS_PER_MILLIMETRE = 1000.0;
+constexpr double MICRONS_PER_MILLIMETER = 1000.0;
 
 std::uint8_t pattern(std::uint64_t x, std::uint64_t y, std::size_t channel, std::uint8_t lift = 0)
 {
@@ -53,16 +52,9 @@ dicom_builder::Bytes jpeg_frame(std::uint32_t fx, std::uint32_t fy, std::uint8_t
         const std::size_t pixel = i / RGB;
         rgb[i] = pattern(std::uint64_t{fx} * FRAME + pixel % FRAME, std::uint64_t{fy} * FRAME + pixel / FRAME, i % RGB, lift);
     }
-    std::unique_ptr<void, decltype(&tj3Destroy)> handle(tj3Init(TJINIT_COMPRESS), &tj3Destroy);
-    REQUIRE(handle);
-    REQUIRE(tj3Set(handle.get(), TJPARAM_QUALITY, QUALITY) == 0);
-    REQUIRE(tj3Set(handle.get(), TJPARAM_SUBSAMP, TJSAMP_444) == 0);
-    unsigned char* out = nullptr;
-    std::size_t size = 0;
-    REQUIRE(tj3Compress8(handle.get(), rgb.data(), FRAME, 0, FRAME, TJPF_RGB, &out, &size) == 0);
-    dicom_builder::Bytes jpeg(out, out + size);
-    tj3Free(out);
-    return jpeg;
+    const Iris::Buffer jpeg = IrisSlide::encode_jpeg(rgb, Iris::FORMAT_R8G8B8, QUALITY, IrisSlide::SUBSAMPLE_444, FRAME, FRAME);
+    const auto* bytes = static_cast<const std::uint8_t*>(jpeg->data());
+    return {bytes, bytes + jpeg->size()};
 }
 
 dicom_builder::WholeSlide slide()
@@ -149,7 +141,7 @@ TEST_CASE("A synthetic JPEG whole-slide instance is read as 256-pixel tiles from
     auto source = IrisSlide::open_dicom_source(path);
     CHECK(source->size().width == WIDTH);
     CHECK(source->size().height == HEIGHT);
-    CHECK(source->measurements().microns_per_pixel == 0.00025 * MICRONS_PER_MILLIMETRE);
+    CHECK(source->measurements().microns_per_pixel == 0.00025 * MICRONS_PER_MILLIMETER);
     std::vector<std::uint8_t> tile(std::size_t{IrisSlide::RECUT_TILE} * IrisSlide::RECUT_TILE * RGBA);
     std::size_t not_white = 0;
     for (std::uint32_t ty = 0; ty < 2; ++ty)
@@ -173,11 +165,11 @@ TEST_CASE("A pixel that is not square is refused naming both spacings", "[Dicom_
     std::filesystem::remove_all(path.parent_path());
 }
 
-TEST_CASE("Frames whose colour disagrees with the instance's PhotometricInterpretation are refused", "[Dicom_05]")
+TEST_CASE("Frames whose color disagrees with the instance's PhotometricInterpretation are refused", "[Dicom_05]")
 {
     auto built = slide();
     built.photometric = "RGB";   // the frames store YCbCr
-    const auto path = dicom_builder::write_instance(dicom_builder::whole_slide(built), "source_colour");
+    const auto path = dicom_builder::write_instance(dicom_builder::whole_slide(built), "source_color");
     auto source = IrisSlide::open_dicom_source(path);
     std::vector<std::uint8_t> tile(std::size_t{IrisSlide::RECUT_TILE} * IrisSlide::RECUT_TILE * RGBA);
     CHECK_THROWS_WITH(source->read_tile(0, 0, tile), ContainsSubstring("YCbCr") && ContainsSubstring("RGB"));
@@ -193,7 +185,7 @@ TEST_CASE("A synthetic JPEG whole-slide instance encodes through the public API"
 {
     const auto path = dicom_builder::write_instance(dicom_builder::whole_slide(slide()), "source_encode");
     IrisSlide::Encoder encoder;
-    const IrisSlide::EncoderDesc desc {.source = path, .destination = path.parent_path()};
+    const IrisSlide::EncoderDesc desc {.source = path, .destination = path.parent_path(), .encoding = IrisSlide::TILE_ENCODING_JPEG};
     const auto created = IrisSlide::create_encoder(desc, NO_CIPHER, encoder);
     INFO(created.message);
     REQUIRE(created.succeeded());

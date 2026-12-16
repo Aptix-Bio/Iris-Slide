@@ -71,7 +71,6 @@ HWY_EXPORT(reduce_target_name);
 namespace {
 constexpr std::size_t REGION_VALUES = std::size_t{REDUCE_REGION} * RGBA_BYTES;   // values in a region row
 constexpr std::size_t TILE_VALUES   = std::size_t{RECUT_TILE} * RGBA_BYTES;      // values in a tile row
-constexpr std::uint8_t WHITE = 0xFF;
 
 void check_sizes (std::span<const std::uint8_t> region, std::span<std::uint8_t> tile)
 {
@@ -87,20 +86,20 @@ void reduce_2x (std::span<const std::uint8_t> region, std::span<std::uint8_t> ti
 {
     check_sizes(region, tile);
     // First pass, vertical: output row j reads region rows 2j to 2j+7, every value of each.
-    std::vector<std::int16_t> first(std::size_t{RECUT_TILE} * REGION_VALUES);
+    thread_local std::vector<std::int16_t> first(std::size_t{RECUT_TILE} * REGION_VALUES);   // each pass's scratch kept by its thread
     for (std::uint32_t j = 0; j < RECUT_TILE; ++j) {
         std::array<const std::uint8_t*, REDUCE_TAPS> rows {};
         for (std::uint32_t k = 0; k < REDUCE_TAPS; ++k) rows[k] = region.data() + (REDUCE_SCALE * std::size_t{j} + k) * REGION_VALUES;
         HWY_DYNAMIC_DISPATCH(first_pass_row)(rows.data(), first.data() + std::size_t{j} * REGION_VALUES, REGION_VALUES);
     }
     // Transpose by pixel (4 values): column x of the first pass becomes row x.
-    std::vector<std::int16_t> transposed(std::size_t{REDUCE_REGION} * TILE_VALUES);
+    thread_local std::vector<std::int16_t> transposed(std::size_t{REDUCE_REGION} * TILE_VALUES);
     for (std::uint32_t j = 0; j < RECUT_TILE; ++j)
         for (std::uint32_t x = 0; x < REDUCE_REGION; ++x)
             std::memcpy(&transposed[std::size_t{x} * TILE_VALUES + std::size_t{j} * RGBA_BYTES],
                         &first[std::size_t{j} * REGION_VALUES + std::size_t{x} * RGBA_BYTES], RGBA_BYTES * sizeof(std::int16_t));
     // Second pass, the horizontal one as a vertical pass over the transposed rows.
-    std::vector<std::uint8_t> second(std::size_t{RECUT_TILE} * TILE_VALUES);
+    thread_local std::vector<std::uint8_t> second(std::size_t{RECUT_TILE} * TILE_VALUES);
     for (std::uint32_t i = 0; i < RECUT_TILE; ++i) {
         std::array<const std::int16_t*, REDUCE_TAPS> rows {};
         for (std::uint32_t k = 0; k < REDUCE_TAPS; ++k) rows[k] = transposed.data() + (REDUCE_SCALE * std::size_t{i} + k) * TILE_VALUES;

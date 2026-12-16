@@ -95,9 +95,9 @@ constexpr std::int32_t round_to_int (double v)
 {
     return static_cast<std::int32_t>(v >= 0 ? v + 0.5 : v - 0.5);
 }
-/// Tap k reads the source pixel whose centre is k - (REDUCE_HALO_BEFORE + 0.5) source pixels from
-/// the output pixel's centre, which lies between its pair; the kernel is widened by 2 for a 2x
-/// reduction. The rounded weights' shortfall from 2^REDUCE_WEIGHT_BITS goes to the two centre taps
+/// Tap k reads the source pixel whose center is k - (REDUCE_HALO_BEFORE + 0.5) source pixels from
+/// the output pixel's center, which lies between its pair; the kernel is widened by 2 for a 2x
+/// reduction. The rounded weights' shortfall from 2^REDUCE_WEIGHT_BITS goes to the two center taps
 /// (the pair, REDUCE_HALO_BEFORE and REDUCE_HALO_BEFORE + 1), so the sum is exact and the table
 /// symmetric.
 consteval std::array<std::int32_t, REDUCE_TAPS> make_weights ()

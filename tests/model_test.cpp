@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -26,7 +27,12 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include "IrisSlideModel.hpp"
+#if IRIS_SLIDE_ONNX_RUNTIME
+#include "IrisSlideOnnx.hpp"
+#include "IrisSlideModelValidation.hpp"
+#endif
 #include "encoder_test_support.hpp"
+#include "onnx_test_support.hpp"
 
 namespace N = IrisSlide::Model;
 
@@ -75,7 +81,7 @@ struct Tiles {
 };
 
 /// A short recipe for the tests: the research's rates and betas, fewer and smaller steps.
-N::Recipe short_recipe() { return {.steps = 200, .batch = 512, .seed = 7}; }
+N::Recipe short_recipe() { return {.steps = 200, .tiles = 1, .seed = 7}; }
 
 std::uint64_t hash_of(const N::Weights& w)
 {
@@ -108,7 +114,7 @@ std::vector<double> model_outputs(const N::Weights& w, std::span<const std::uint
 
 /// A cell's channels: each of its pixel rows holds CELL_SIDE pixels of CHANNELS values.
 constexpr std::uint32_t CELL_ROW_CHANNELS = N::CELL_SIDE * N::CHANNELS;
-/// The first convolution's offset from its centre cell to its window's first, a cell before it.
+/// The first convolution's offset from its center cell to its window's first, a cell before it.
 constexpr std::int64_t CONV_REACH = N::CONV_SIDE / 2;
 
 /// Channel @p channel of the cell at (@p row, @p column) of @p decoded, as the graph reads it: the
@@ -209,20 +215,39 @@ TEST_CASE("The model the encoder trains corrects held-out tiles toward their sou
 
 TEST_CASE("The trained weights are the same bits for any thread count, and on every platform", "[Encode_19]")
 {
-    // Pinned from the first macOS arm64 run (Apple clang 21, 2026-12-02); every other cell has to
+    // Pinned from the first macOS arm64 run (Apple clang 21, 2026-12-02; again 2026-12-11, when a step became every
+    // cell of whole tiles, TileBatched_45.17); again 2026-12-13 from Windows x64 (clang-cl 23), when each pixel's error
+    // became weighted by its opacity (TissueWeighted_47.7), for macOS and Linux to reproduce; every other cell has to
     // reproduce it, which only fixed-order arithmetic without fused multiply-add does.
     const Tiles tiles(2, 0);
-    const N::TrainResult one = N::train({.train = tiles.train, .recipe = {.steps = 40, .batch = 256, .seed = 11}, .threads = 1});
-    const N::TrainResult many = N::train({.train = tiles.train, .recipe = {.steps = 40, .batch = 256, .seed = 11}, .threads = 7});
+    const N::TrainResult one = N::train({.train = tiles.train, .recipe = {.steps = 40, .tiles = 1, .seed = 11}, .threads = 1});
+    const N::TrainResult many = N::train({.train = tiles.train, .recipe = {.steps = 40, .tiles = 1, .seed = 11}, .threads = 7});
     CHECK(std::memcmp(&one.weights, &many.weights, sizeof(N::Weights)) == 0);
     INFO("FNV-1a of the weights: 0x" << std::hex << hash_of(one.weights));
-    CHECK(hash_of(one.weights) == 0xF83955F06215E4F5ULL);
+    CHECK(hash_of(one.weights) == 0x93BC5FE94821C04FULL);
 }
+
+namespace {
+/// Per-cell outputs, `outputs[cell * OUTPUTS + k]`, as a tile's values in row order, each divided by @p divisor:
+/// the layout corrections take.
+std::vector<float> in_value_order(const std::vector<double>& outputs, std::uint32_t length, double divisor)
+{
+    const std::uint32_t across = N::cells_across(length);
+    std::vector<float> values(N::tile_bytes(length));
+    for (std::size_t at = 0; at < values.size(); ++at) {
+        const std::size_t pixel = at / N::CHANNELS, x = pixel % length, y = pixel / length;
+        const std::size_t cell = (y / N::CELL_SIDE) * across + x / N::CELL_SIDE;
+        const std::size_t k = ((y % N::CELL_SIDE) * N::CELL_SIDE + x % N::CELL_SIDE) * N::CHANNELS + at % N::CHANNELS;
+        values[at] = static_cast<float>(outputs[cell * N::OUTPUTS + k] / divisor);
+    }
+    return values;
+}
+} // namespace
 
 TEST_CASE("The trained model is quantized as it ships: each weight column on the int8 levels of an fp16 scale, each bias fp16", "[Encode_20]")
 {
     const Tiles tiles(2, 0);
-    const N::TrainResult result = N::train({.train = tiles.train, .recipe = {.steps = 40, .batch = 256}, .threads = 4});
+    const N::TrainResult result = N::train({.train = tiles.train, .recipe = {.steps = 40, .tiles = 1}, .threads = 4});
     const auto check_columns = [](std::span<const float> w, std::uint32_t rows, std::uint32_t cols) {
         for (std::uint32_t col = 0; col < cols; ++col) {
             float largest = 0.0F;
@@ -305,18 +330,28 @@ TEST_CASE("fp16 rounding is to nearest, ties to even, and the same on every plat
         CHECK(float_to_half(half_to_float(static_cast<std::uint16_t>(bits))) == bits);
 }
 
-TEST_CASE("The model is written as ONNX: IR 10, opset 21, Conv, Relu, Conv, fp16 tiles in and corrections out", "[Encode_20]")
+TEST_CASE("The model is written as ONNX: IR 10, Conv, Relu, Conv, fp16 tiles in and corrections out, as ONNX Runtime loads it", "[Encode_20]")
 {
     const Tiles tiles(2, 0);
-    const N::TrainResult result = N::train({.train = tiles.train, .recipe = {.steps = 20, .batch = 256}, .threads = 2});
+    const N::TrainResult result = N::train({.train = tiles.train, .recipe = {.steps = 20, .tiles = 1}, .threads = 2});
     const std::vector<std::uint8_t> model = N::onnx_model(N::fold(result.weights));
-    REQUIRE(model.size() > 2);
-    CHECK(model[0] == 0x08);   // field 1, ir_version
+    // IR 10 (OnnxThroughOnnx_45.20): ir_version is the ModelProto's field 1, a varint, which ONNX's library writes first.
+    REQUIRE(model.size() > 1);
+    CHECK(model[0] == 0x08);
     CHECK(model[1] == 10);
-    const std::string text(model.begin(), model.end());
-    for (const std::string_view name : {"Conv", "Relu", "tiles", "corrections", "first.weight", "second.bias", "kernel_shape", "pads", "N", "H", "W"})
-        CHECK(text.find(name) != std::string::npos);
-    // The four initialisers' fp16 values and little more.
+    // As ONNX Runtime loads it (OrtReads_45.25): its operators, and the contract's tensors, binary16 [N, 48, H, W].
+    const encoder_test::LoadedModel loaded = encoder_test::loaded_model(model);
+    CHECK(loaded.ops == std::vector<std::string> {"Conv", "Relu", "Conv"});
+    REQUIRE(loaded.inputs.size() == 1);
+    REQUIRE(loaded.outputs.size() == 1);
+    for (const encoder_test::LoadedTensor& tensor : {loaded.inputs.front(), loaded.outputs.front()}) {
+        CHECK(tensor.is_float16);
+        CHECK(tensor.sizes == std::vector<std::int64_t> {-1, N::OUTPUTS, -1, -1});
+        CHECK(tensor.names == std::vector<std::string> {"N", "", "H", "W"});
+    }
+    CHECK(loaded.inputs.front().name == "tiles");
+    CHECK(loaded.outputs.front().name == "corrections");
+    // The four initializers' fp16 values and little more.
     const std::size_t values = std::size_t{N::HIDDEN} * N::OUTPUTS * 9 + N::HIDDEN + std::size_t{N::OUTPUTS} * N::HIDDEN + N::OUTPUTS;
     CHECK(model.size() > values * 2);
     CHECK(model.size() < values * 2 + 1024);
@@ -443,18 +478,26 @@ TEST_CASE("The quantized graph keeps D41's profile: int8 weights, every shift 0 
         if (folded.first[at] == 0.0F) CHECK(g.first[at] == 0);
 }
 
-TEST_CASE("The encoder's integer inference is ONNX's QLinearConv, QLinearConv and DequantizeLinear on the quantized graph, value for value",
-          "[Encode_20]")
+#if IRIS_SLIDE_ONNX_RUNTIME
+TEST_CASE("ONNX Runtime's run of the quantized graph is ONNX's QLinearConv, QLinearConv and DequantizeLinear, value for value",
+          "[Encode_20][Encode_29]")
 {
-    // The encoder fits the codebook against these corrections, so a cell's entry is chosen against
-    // the correction a viewer computes from the same graph (D41); the reference here is ONNX's real
-    // arithmetic over the 3 x 3 graph, written apart from the encoder's shifts and patch gather.
+    // The encoder's CPU inference is ONNX Runtime's run of the slide's own graph (OrtInference_45.14), and
+    // it fits the codebook and picks each cell's entry against these corrections, so the slide's indices are
+    // the same bits on every machine only if ONNX Runtime's integer run is exact (D40, D41). The reference
+    // is ONNX's arithmetic over the 3 x 3 graph, written in this test apart from ONNX Runtime.
     const std::uint32_t length = GENERATE(TILE_SIDE, 36U);
     const Tiles tiles(2, 1, length);
     const N::QuantizedGraph g = quantized_on(tiles, length).graph;
     const auto& tile = tiles.decoded.back();
     std::vector<float> corrections(tile.size());
-    N::tile_corrections(g, tile, length, corrections);
+    const std::vector<std::uint8_t> onnx = N::onnx_model(g);
+    const IrisSlide::OnnxModel session(onnx, length, IrisSlide::OnnxDevice::CPU);
+    session.run(tile, corrections);
+    // A batch that is not whole tiles is refused naming the sizes, nothing run.
+    std::vector<float> short_corrections(tile.size() - 1);
+    CHECK_THROWS_WITH(session.run(std::span(tile).first(tile.size() - 1), short_corrections),
+                      Catch::Matchers::ContainsSubstring("whole tiles of " + std::to_string(tile.size()) + " bytes each"));
     const std::vector<double> expected = quantized_graph_outputs(g, tile, length);
     const std::uint32_t across = N::cells_across(length);
     std::size_t differing = 0;
@@ -467,15 +510,40 @@ TEST_CASE("The encoder's integer inference is ONNX's QLinearConv, QLinearConv an
     INFO("tile length " << length);
     CHECK(differing == 0);
 }
+#endif
+
+#if IRIS_SLIDE_ONNX_RUNTIME
+TEST_CASE("ONNX Runtime's run of the fp16 graph agrees with the model's arithmetic within the bar validation keeps", "[Encode_20][Encode_24]")
+{
+    // The fp16 model's inference is ONNX Runtime's run of its folded graph in binary16, which rounds where the
+    // model's arithmetic (model_outputs, in double) does not: held to ONNX_RUNTIME_AGREEMENT (D39, D46's
+    // amendment: two levels on Linux arm64, whose ONNX Runtime computes fp16 natively), and printed.
+    const Tiles tiles(2, 1);
+    const N::Weights weights = N::train({.train = tiles.train, .held_out = tiles.held_out, .tile_length = TILE_SIDE,
+                                         .recipe = short_recipe(), .threads = 4}).weights;
+    const auto& tile = tiles.decoded.back();
+    const std::vector<float> expected = in_value_order(model_outputs(weights, tile, TILE_SIDE), TILE_SIDE, N::CELL_FEATURE_SCALE);
+    const std::vector<std::uint8_t> onnx = N::onnx_model(N::fold(weights));
+    const IrisSlide::OnnxModel session(onnx, TILE_SIDE, IrisSlide::OnnxDevice::CPU);
+    std::vector<float> ran(tile.size());
+    session.run(tile, ran);
+    float largest = 0.F;
+    for (std::size_t at = 0; at < ran.size(); ++at) largest = std::max(largest, std::abs(ran[at] - expected[at]));
+    std::printf("ONNX Runtime's fp16 run against the model's arithmetic: largest difference %.6f (%.3f 8-bit levels)\n", double(largest),
+                double(largest) * 255.0);
+    CHECK(largest < IrisSlide::ONNX_RUNTIME_AGREEMENT);
+}
+#endif
 
 TEST_CASE("The quantized model corrects held-out tiles about as well as the fp16 model it was made from", "[Encode_20]")
 {
     const Tiles tiles(3, 1);
     const Quantized q = quantized_on(tiles);
     const N::TrainingTile& held = tiles.held_out.front();
-    std::vector<float> fp16(held.decoded.size()), integer(held.decoded.size());
-    N::tile_corrections(q.trained.weights, held.decoded, TILE_SIDE, fp16);
-    N::tile_corrections(q.graph, held.decoded, TILE_SIDE, integer);
+    // The fp16 model's corrections and the quantized graph's, each from the test's own transcription of the
+    // model's arithmetic (model_outputs, quantized_graph_outputs), in the tile's value order.
+    const std::vector<float> fp16 = in_value_order(model_outputs(q.trained.weights, held.decoded, TILE_SIDE), TILE_SIDE, N::CELL_FEATURE_SCALE);
+    const std::vector<float> integer = in_value_order(quantized_graph_outputs(q.graph, held.decoded, TILE_SIDE), TILE_SIDE, 1.0);
     const double decoded = psnr_of(corrected_by(held.decoded, std::vector<float>(held.decoded.size())), held.source);
     const double fp16_psnr = psnr_of(corrected_by(held.decoded, fp16), held.source);
     const double integer_psnr = psnr_of(corrected_by(held.decoded, integer), held.source);
@@ -490,14 +558,19 @@ TEST_CASE("The quantized model is written as ONNX inside the contract's binary16
 {
     const Tiles tiles(2, 0);
     const std::vector<std::uint8_t> model = N::onnx_model(quantized_on(tiles).graph);
-    REQUIRE(model.size() > 2);
-    CHECK(model[0] == 0x08);   // field 1, ir_version
+    // IR 10 (OnnxThroughOnnx_45.20): ir_version is the ModelProto's field 1, a varint, which ONNX's library writes first.
+    REQUIRE(model.size() > 1);
+    CHECK(model[0] == 0x08);
     CHECK(model[1] == 10);
-    const std::string text(model.begin(), model.end());
-    for (const std::string_view name : {"QuantizeLinear", "QLinearConv", "DequantizeLinear", "tiles", "levels.scale", "corrections", "first.weight.scale",
-                                        "hidden.zero", "quantized.scale", "corrections.scale", "second.bias", "kernel_shape", "pads"})
-        CHECK(text.find(name) != std::string::npos);
-    CHECK(text.find("Relu") == std::string::npos);   // the hidden layer's uint8 clamp is its ReLU
+    // As ONNX Runtime loads it (OrtReads_45.25): no Relu, since the hidden layer's uint8 clamp is its ReLU.
+    const encoder_test::LoadedModel loaded = encoder_test::loaded_model(model);
+    CHECK(loaded.ops == std::vector<std::string> {"QuantizeLinear", "QLinearConv", "QLinearConv", "DequantizeLinear"});
+    REQUIRE(loaded.inputs.size() == 1);
+    REQUIRE(loaded.outputs.size() == 1);
+    CHECK(loaded.inputs.front().name == "tiles");
+    CHECK(loaded.outputs.front().name == "corrections");
+    CHECK(loaded.inputs.front().is_float16);
+    CHECK(loaded.outputs.front().is_float16);
     // The int8 weights, each output's int32 bias and float32 scale, and the graph's nodes, names and
     // scalar initializers around them, which take under GRAPH_FRAMING bytes.
     constexpr std::size_t WEIGHT_TAPS = std::size_t{N::CONV_SIDE} * N::CONV_SIDE, OUTPUT_WORDS = 2 * sizeof(std::int32_t), GRAPH_FRAMING = 1536;
@@ -547,3 +620,32 @@ TEST_CASE("The C++ trainer on a real slide's training window, against the resear
     }
     CHECK(result.model_psnr > result.decoded_psnr);
 }
+
+#if IRIS_SLIDE_ONNX_RUNTIME
+TEST_CASE("Timing: one 256 tile's inference through ONNX Runtime, and a batch of 8, on one thread", "[.][Encode_28][benchmark]")
+{
+    // EncodeRateBaseline_45.1: hidden from the default run; prints milliseconds a tile, the best of REPEATS
+    // runs, of the encoder's inference (ONNX Runtime's CPU run of the slide's graph), uint8 and fp16.
+    constexpr int REPEATS = 20;
+    const Tiles tiles(2, 0);
+    const Quantized q = quantized_on(tiles);
+    for (const bool quantized : {true, false}) {
+        const std::vector<std::uint8_t> onnx = quantized ? N::onnx_model(q.graph) : N::onnx_model(N::fold(q.trained.weights));
+        const IrisSlide::OnnxModel session(onnx, TILE_SIDE, IrisSlide::OnnxDevice::CPU);
+        for (const std::uint32_t count : {1U, 8U}) {
+            std::vector<std::uint8_t> batch;
+            for (std::uint32_t at = 0; at < count; ++at) batch.insert(batch.end(), tiles.decoded[at % 2].begin(), tiles.decoded[at % 2].end());
+            std::vector<float> corrections(batch.size());
+            double best = 1e30;
+            for (int at = 0; at < REPEATS; ++at) {
+                const auto start = std::chrono::steady_clock::now();
+                session.run(batch, corrections);
+                best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+            }
+            std::printf("ONNX Runtime, %s model: %u tiles of 256, %.3f ms a tile (best of %d)\n", quantized ? "uint8" : "fp16", count,
+                        best / count, REPEATS);
+        }
+    }
+    SUCCEED();
+}
+#endif

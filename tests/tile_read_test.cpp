@@ -14,7 +14,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
-#include <turbojpeg.h>
 
 #include "IFE_Builder.hpp"
 #include "IrisBuffer.hpp"
@@ -33,17 +32,17 @@ namespace {
 constexpr std::uint32_t HALF_LENGTH = 128;
 constexpr std::uint32_t IFE_DEFAULT_LENGTH = 256;   // IFE's TILE_LENGTH when a file stores none or 0
 constexpr std::uint32_t ODD_SHORT = 255, ODD_LONG = 257;
-constexpr std::uint8_t GREY = 128;
-constexpr int GREY_LOSS = 2;   // a flat grey through either codec
+constexpr std::uint8_t GRAY = 128;
+constexpr int GRAY_LOSS = 2;   // a flat gray through either codec
 using tile_streams::Stream;
 using tile_streams::STACK;
 using tile_streams::LEVEL_STEP;
 using tile_streams::stack_av1;
 
-Stream grey_jpeg(std::uint32_t length) { return tile_streams::flat_jpeg(length, GREY); }
-Stream grey_av1(std::uint32_t length)
+Stream gray_jpeg(std::uint32_t length) { return tile_streams::flat_jpeg(length, GRAY); }
+Stream gray_av1(std::uint32_t length)
 {
-    return aom_test::foreign_stream({"grey", length, AOM_IMG_FMT_I420, 0, AOM_CICP_MC_BT_601, AOM_CR_FULL_RANGE, ""});
+    return aom_test::foreign_stream({"gray", length, AOM_IMG_FMT_I420, 0, AOM_CICP_MC_BT_601, AOM_CR_FULL_RANGE, ""});
 }
 
 /// A slide of one layer, two tiles across: @p stream, then a NULL_TILE.
@@ -86,7 +85,7 @@ TEST_CASE("A tile is read at the file's tile length, JPEG and AV1, and the call 
     const auto length = GENERATE(HALF_LENGTH, ODD_SHORT, IrisSlide::RECUT_TILE, ODD_LONG);
     const encoder_test::ScratchFolder folder;
     const auto slide = open(write_slide(folder.path, encoding, std::uint16_t(length),
-                                        encoding == Iris::TILE_ENCODING_JPEG ? grey_jpeg(length) : grey_av1(length)));
+                                        encoding == Iris::TILE_ENCODING_JPEG ? gray_jpeg(length) : gray_av1(length)));
     IrisSlide::TileReadInfo before, info;
     const IrisSlide::TileReadDesc desc {.slide = slide, .format = Iris::FORMAT_R8G8B8};
     REQUIRE(IrisSlide::get_tile_read_info(desc, before).succeeded());
@@ -105,8 +104,8 @@ TEST_CASE("A tile is read at the file's tile length, JPEG and AV1, and the call 
     REQUIRE(pixels);
     REQUIRE(pixels->size() == info.bytes);
     int worst = 0;
-    for (std::size_t i = 0; i < info.bytes; ++i) worst = std::max(worst, std::abs(int(bytes_of(pixels)[i]) - int(GREY)));
-    CHECK(worst <= GREY_LOSS);
+    for (std::size_t i = 0; i < info.bytes; ++i) worst = std::max(worst, std::abs(int(bytes_of(pixels)[i]) - int(GRAY)));
+    CHECK(worst <= GRAY_LOSS);
     // The earlier call reads the same tile at the same length.
     const Iris::Buffer earlier = IrisSlide::read_slide_tile({.slide = slide, .desiredFormat = Iris::FORMAT_R8G8B8});
     REQUIRE(earlier);
@@ -127,11 +126,11 @@ TEST_CASE("A Z-stacked tile is read at the plane named, and at the middle one wh
     };
     IrisSlide::TileReadInfo info;
     for (std::uint16_t plane = 0; plane < STACK; ++plane) {
-        CHECK(std::abs(level_at(plane, info) - LEVEL_STEP * (plane + 1)) <= GREY_LOSS);
+        CHECK(std::abs(level_at(plane, info) - LEVEL_STEP * (plane + 1)) <= GRAY_LOSS);
         CHECK(info.z_plane == plane);
         CHECK(info.z_planes == STACK);
     }
-    CHECK(std::abs(level_at(IrisSlide::Z_PLANE_SHOWN, info) - LEVEL_STEP * 2) <= GREY_LOSS);
+    CHECK(std::abs(level_at(IrisSlide::Z_PLANE_SHOWN, info) - LEVEL_STEP * 2) <= GRAY_LOSS);
     CHECK(info.z_plane == STACK / 2);
     Iris::Buffer pixels;
     const Iris::Result beyond = IrisSlide::read_tile({.slide = slide, .z_plane = STACK}, pixels, info);
@@ -144,7 +143,7 @@ TEST_CASE("A Z-stacked tile is read at the plane named, and at the middle one wh
 TEST_CASE("A tile read fills the caller's buffer, and refuses one too small naming both sizes", "[Api_04][Decode_04]")
 {
     const encoder_test::ScratchFolder folder;
-    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, HALF_LENGTH, grey_jpeg(HALF_LENGTH)));
+    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, HALF_LENGTH, gray_jpeg(HALF_LENGTH)));
     const IrisSlide::TileReadDesc desc {.slide = slide};
     IrisSlide::TileReadInfo info;
     REQUIRE(IrisSlide::get_tile_read_info(desc, info).succeeded());
@@ -162,7 +161,7 @@ TEST_CASE("A tile read fills the caller's buffer, and refuses one too small nami
 TEST_CASE("A tile that is not encoded is a value: no focal planes, no bytes and no pixels", "[Api_04]")
 {
     const encoder_test::ScratchFolder folder;
-    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, HALF_LENGTH, grey_jpeg(HALF_LENGTH)));
+    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, HALF_LENGTH, gray_jpeg(HALF_LENGTH)));
     IrisSlide::TileReadInfo info;
     Iris::Buffer pixels;
     REQUIRE(IrisSlide::read_tile({.slide = slide, .tile = 1}, pixels, info).succeeded());
@@ -176,7 +175,7 @@ TEST_CASE("A tile that is not encoded is a value: no focal planes, no bytes and 
 TEST_CASE("A tile that cannot be read fails with who refused it", "[Api_04]")
 {
     const encoder_test::ScratchFolder folder;
-    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, IrisSlide::RECUT_TILE, grey_jpeg(HALF_LENGTH)));
+    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, IrisSlide::RECUT_TILE, gray_jpeg(HALF_LENGTH)));
     IrisSlide::TileReadInfo info;
     Iris::Buffer pixels;
     const Iris::Result absent = IrisSlide::read_tile({.slide = slide, .tile = 2}, pixels, info);
@@ -199,7 +198,7 @@ TEST_CASE("A tile length above the largest read is refused before anything is al
 {
     const encoder_test::ScratchFolder folder;
     constexpr std::uint16_t HUGE_LENGTH = IrisSlide::TILE_LENGTH_MAX + 1;
-    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, HUGE_LENGTH, grey_jpeg(HALF_LENGTH)));
+    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, HUGE_LENGTH, gray_jpeg(HALF_LENGTH)));
     IrisSlide::TileReadInfo info;
     const Iris::Result refused = IrisSlide::get_tile_read_info({.slide = slide}, info);
     REQUIRE(refused.failed());
@@ -212,11 +211,11 @@ TEST_CASE("A tile length above the largest read is refused before anything is al
 
 TEST_CASE("A stored tile length of zero reads as IFE's default, so dav1d's frame size limit is never zero", "[Api_04][Decode_08]")
 {
-    // Records IFE's behaviour (0 means the 1.0 default, 256): dav1d reads a limit of 0 as no limit,
+    // Records IFE's behavior (0 means the 1.0 default, 256): dav1d reads a limit of 0 as no limit,
     // so the AV1 decode relies on the length reaching it being at least 1.
     const encoder_test::ScratchFolder folder;
     constexpr std::uint16_t NO_LENGTH = 0;
-    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, NO_LENGTH, grey_jpeg(IFE_DEFAULT_LENGTH)));
+    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, NO_LENGTH, gray_jpeg(IFE_DEFAULT_LENGTH)));
     IrisSlide::TileReadInfo info;
     REQUIRE(IrisSlide::get_tile_read_info({.slide = slide}, info).succeeded());
     CHECK(info.length == IFE_DEFAULT_LENGTH);
@@ -225,7 +224,7 @@ TEST_CASE("A stored tile length of zero reads as IFE's default, so dav1d's frame
 TEST_CASE("A JPEG tile whose frame claims several focal planes is refused naming the count", "[Api_04]")
 {
     const encoder_test::ScratchFolder folder;
-    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, HALF_LENGTH, grey_jpeg(HALF_LENGTH), STACK));
+    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, HALF_LENGTH, gray_jpeg(HALF_LENGTH), STACK));
     IrisSlide::TileReadInfo info;
     const Iris::Result refused = IrisSlide::get_tile_read_info({.slide = slide, .z_plane = 1}, info);
     REQUIRE(refused.failed());
@@ -235,7 +234,7 @@ TEST_CASE("A JPEG tile whose frame claims several focal planes is refused naming
 TEST_CASE("A tile's stream is got as the file stores it, in place, with what read_tile's info says of the tile", "[Api_07]")
 {
     const auto encoding = GENERATE(Iris::TILE_ENCODING_JPEG, Iris::TILE_ENCODING_AV1);
-    const Stream stored = encoding == Iris::TILE_ENCODING_JPEG ? grey_jpeg(HALF_LENGTH) : grey_av1(HALF_LENGTH);
+    const Stream stored = encoding == Iris::TILE_ENCODING_JPEG ? gray_jpeg(HALF_LENGTH) : gray_av1(HALF_LENGTH);
     const encoder_test::ScratchFolder folder;
     const auto slide = open(write_slide(folder.path, encoding, HALF_LENGTH, stored));
     // A format and a focal plane read_tile would refuse: get_tile decodes nothing, so it reads neither.
@@ -277,7 +276,7 @@ TEST_CASE("A Z-stacked tile is got as one stream carrying every focal plane", "[
 TEST_CASE("A tile that is not encoded is got as a value: no stream, no bytes and no focal planes", "[Api_07]")
 {
     const encoder_test::ScratchFolder folder;
-    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, HALF_LENGTH, grey_jpeg(HALF_LENGTH)));
+    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, HALF_LENGTH, gray_jpeg(HALF_LENGTH)));
     IrisSlide::TileGetInfo got;
     REQUIRE(IrisSlide::get_tile({.slide = slide, .tile = 1}, got).succeeded());
     CHECK_FALSE(got.stream);
@@ -290,7 +289,7 @@ TEST_CASE("A tile that is not encoded is got as a value: no stream, no bytes and
 TEST_CASE("A tile that cannot be got fails as read_tile does and leaves the info unchanged", "[Api_07]")
 {
     const encoder_test::ScratchFolder folder;
-    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, HALF_LENGTH, grey_jpeg(HALF_LENGTH)));
+    const auto slide = open(write_slide(folder.path, Iris::TILE_ENCODING_JPEG, HALF_LENGTH, gray_jpeg(HALF_LENGTH)));
     constexpr std::uint64_t MARK = 77;
     IrisSlide::TileGetInfo got {.length = HALF_LENGTH, .global_index = MARK};
     const Iris::Result absent = IrisSlide::get_tile({.slide = slide, .tile = 2}, got);
@@ -303,14 +302,14 @@ TEST_CASE("A tile that cannot be got fails as read_tile does and leaves the info
     CHECK(no_slide.code_as<IrisSlide::SlideError>() == IrisSlide::SlideError::TILE_UNREADABLE);
     constexpr std::uint16_t HUGE_LENGTH = IrisSlide::TILE_LENGTH_MAX + 1;
     const encoder_test::ScratchFolder huge_folder;
-    const auto huge = open(write_slide(huge_folder.path, Iris::TILE_ENCODING_JPEG, HUGE_LENGTH, grey_jpeg(HALF_LENGTH)));
+    const auto huge = open(write_slide(huge_folder.path, Iris::TILE_ENCODING_JPEG, HUGE_LENGTH, gray_jpeg(HALF_LENGTH)));
     const Iris::Result too_long = IrisSlide::get_tile({.slide = huge}, got);
     REQUIRE(too_long.failed());
     CHECK_THAT(too_long.message, ContainsSubstring(std::to_string(HUGE_LENGTH)));
     CHECK(got.global_index == MARK);
     // A JPEG tile whose frame claims several focal planes, which one JPEG stream cannot carry.
     const encoder_test::ScratchFolder framed_folder;
-    const auto framed = open(write_slide(framed_folder.path, Iris::TILE_ENCODING_JPEG, HALF_LENGTH, grey_jpeg(HALF_LENGTH), STACK));
+    const auto framed = open(write_slide(framed_folder.path, Iris::TILE_ENCODING_JPEG, HALF_LENGTH, gray_jpeg(HALF_LENGTH), STACK));
     const Iris::Result several = IrisSlide::get_tile({.slide = framed}, got);
     REQUIRE(several.failed());
     CHECK_THAT(several.message, ContainsSubstring("3 focal planes") && ContainsSubstring("one stream is one plane"));

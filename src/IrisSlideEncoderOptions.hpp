@@ -5,6 +5,12 @@
 //  The encoder's options as a caller types them, read once for the command line and the Python
 //  module, so the two accept the same text and refuse it with the same words.
 //
+//  Each option that is a word (the tile encoding, the reference model's precision, the chroma
+//  subsampling) has one table of word and enumerator, with a function from the word to the value,
+//  which throws naming text it does not know, and one from the value back to the word. The precision's
+//  default, the default that depends on another option (default_subsampling) and the quality range sit
+//  beside them, and `narrowed` refuses a number too large for the field it fills.
+//
 #ifndef IrisSlideEncoderOptions_hpp
 #define IrisSlideEncoderOptions_hpp
 
@@ -47,6 +53,32 @@ inline Encoding encoding_of (std::string_view text)
     throw std::invalid_argument("encoding \"" + std::string(text) + "\" is not jpeg or av1");
 }
 
+// RTM Encode_35: the tiers' names, as the command line, the Python binding and the encode's log give them.
+inline const char* tier_name (EncodeTier tier) noexcept
+{
+    switch (tier) {
+        case EncodeTier::FIRST_THAT_STARTS: return "first";
+        case EncodeTier::PARENT:            return "parent";
+        case EncodeTier::CPU:               return "cpu";
+    }
+    return "unknown";
+}
+/// The tier @p text names; throws std::invalid_argument naming any other.
+inline EncodeTier tier_of (std::string_view text)
+{
+    for (const EncodeTier tier : {EncodeTier::FIRST_THAT_STARTS, EncodeTier::PARENT, EncodeTier::CPU})
+        if (text == tier_name(tier)) return tier;
+    throw std::invalid_argument("tier \"" + std::string(text) + "\" is not first, parent or cpu");
+}
+
+// RTM Encode_12 (CompletionOrder_47.24): the write order's names, as the command line takes them.
+inline TileWriteOrder write_order_of (std::string_view text)
+{
+    if (text == "row") return TileWriteOrder::ROW_ORDER;
+    if (text == "completion") return TileWriteOrder::COMPLETION_ORDER;
+    throw std::invalid_argument("write order \"" + std::string(text) + "\" is not row or completion");
+}
+
 // RTM Encode_20
 /// The reference model's precision and the word callers type for it, which the encode's log also
 /// writes (D41).
@@ -54,7 +86,7 @@ struct PrecisionName {
     std::string_view name;
     ModelPrecision   precision;
 };
-/// Every precision the reference model takes, the first the default.
+/// Every precision the reference model takes, in the enumeration's order.
 constexpr std::array<PrecisionName, 2> PRECISION_NAMES {{
     {"fp16",  ModelPrecision::MODEL_FP16},
     {"uint8", ModelPrecision::MODEL_UINT8},
@@ -71,6 +103,12 @@ inline ModelPrecision precision_of (std::string_view text)
 static_assert(std::ranges::all_of(PRECISION_NAMES, [](const PrecisionName& row) {
     return static_cast<std::size_t>(row.precision) == static_cast<std::size_t>(&row - PRECISION_NAMES.data());
 }));
+/// The precision an encode takes when the caller names none: fp16 for every slide (decided 2026-12-14 by the
+/// maintainer, where OrtInference_45.14 had a slide of one focal plane quantized, only so that its encode gave the same
+/// bytes on every machine). Measured that day on RMS2485 at AV1 quality 80 with the tissue-weighted model: fp16 scored
+/// 39.60 dB against the lossless source where uint8 scored 39.25 dB, in 0.7 % fewer bytes.
+// RTM Encode_20
+constexpr ModelPrecision PRECISION_DEFAULT = ModelPrecision::MODEL_FP16;
 /// The word callers type for @p precision.
 constexpr std::string_view precision_name (ModelPrecision precision) noexcept
 {
@@ -120,6 +158,23 @@ inline std::string_view encoding_word (Encoding encoding)
 inline Subsampling default_subsampling (Encoding encoding) noexcept
 {
     return encoding == TILE_ENCODING_AV1 ? SUBSAMPLE_420 : SUBSAMPLE_DEFAULT;
+}
+
+// RTM Encode_30 (CommandDefaults_45.34)
+/// The encoder's tuning, which Iris-Headers' EncoderDesc leaves unset (decided 2026-12-12 by the maintainer: the
+/// tuning is Iris-Slide's): AV1 tiles at quality 80, for every caller of create_encoder, the command line and Python.
+constexpr Encoding ENCODER_ENCODING_DEFAULT = TILE_ENCODING_AV1;
+constexpr Quality  ENCODER_QUALITY_DEFAULT  = 80;
+
+/// @p desc with the encoder's own value in each field it leaves unset: ENCODER_ENCODING_DEFAULT for
+/// TILE_ENCODING_UNDEFINED, ENCODER_QUALITY_DEFAULT for QUALITY_ENCODER_DEFAULT, and default_subsampling of the
+/// encoding for an empty subsampling. A field the caller named is kept, to be checked as given.
+inline EncoderDesc with_encoder_defaults (EncoderDesc desc)
+{
+    if (desc.encoding == TILE_ENCODING_UNDEFINED) desc.encoding = ENCODER_ENCODING_DEFAULT;
+    if (desc.quality == QUALITY_ENCODER_DEFAULT) desc.quality = ENCODER_QUALITY_DEFAULT;
+    if (!desc.subsampling) desc.subsampling = default_subsampling(desc.encoding);
+    return desc;
 }
 
 /// @p value as T, refused naming @p what when T cannot hold it, so a large number is never

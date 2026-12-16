@@ -130,7 +130,7 @@ struct Layers {
     std::uint32_t number = 0;
     bool operator== (const Layers&) const = default;
 };
-/// An ONNX model as the slide stores it: its serialised ModelProto (the ONNX protobuf), which a
+/// An ONNX model as the slide stores it: its serialized ModelProto (the ONNX protobuf), which a
 /// runtime takes as bytes and a length, and the contract its tensors follow. `serialized` is weak
 /// and read-only, valid while the slide is open; empty, with the contract undefined, for none.
 struct OnnxModel {

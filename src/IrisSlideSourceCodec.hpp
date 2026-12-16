@@ -29,18 +29,18 @@ enum class SourceCodec : std::uint8_t {
 SourceCodec source_codec (std::string_view transfer_syntax_uid);
 
 // RTM Dicom_04
-/// The components a frame's stream stores, before its codec's colour transform: RGB, or YCbCr that
-/// the decoder converts to RGB (JPEG's colour conversion; JPEG 2000's multiple-component transform).
-/// Each decoder checks its stream says the same, so a mislabelled frame is refused instead of
-/// decoded into wrong colours.
+/// The components a frame's stream stores, before its codec's color transform: RGB, or YCbCr that
+/// the decoder converts to RGB (JPEG's color conversion; JPEG 2000's multiple-component transform).
+/// Each decoder checks its stream says the same, so a mislabeled frame is refused instead of
+/// decoded into wrong colors.
 enum class FrameColor : std::uint8_t {
     RGB,
     YCBCR,
 };
 
-/// The frame colour @p photometric (PhotometricInterpretation, PS3.3 C.7.6.3.1.2) declares for
+/// The frame color @p photometric (PhotometricInterpretation, PS3.3 C.7.6.3.1.2) declares for
 /// @p codec (PS3.5 8.2.1, 8.2.4, A.4.4). Throws std::runtime_error naming both for a value the codec
-/// cannot carry as 8-bit colour: YBR_FULL in JPEG 2000 (YCbCr with no transform to undo it), YBR_ICT
+/// cannot carry as 8-bit color: YBR_FULL in JPEG 2000 (YCbCr with no transform to undo it), YBR_ICT
 /// or YBR_RCT in JPEG, and anything monochrome or palette.
 FrameColor frame_color (SourceCodec codec, std::string_view photometric);
 
@@ -73,9 +73,9 @@ constexpr std::array<PhotometricColor, 6> PHOTOMETRIC_COLORS {{
     {"YBR_FULL_422", true,  FrameColor::YCBCR},
     {"YBR_FULL",     true,  FrameColor::YCBCR},
     {"RGB",          true,  FrameColor::RGB},
-    {"YBR_ICT",      false, FrameColor::YCBCR},   // irreversible colour transform
-    {"YBR_RCT",      false, FrameColor::YCBCR},   // reversible colour transform
-    {"RGB",          false, FrameColor::RGB},     // no colour transform
+    {"YBR_ICT",      false, FrameColor::YCBCR},   // irreversible color transform
+    {"YBR_RCT",      false, FrameColor::YCBCR},   // reversible color transform
+    {"RGB",          false, FrameColor::RGB},     // no color transform
 }};
 constexpr std::string_view codec_name (SourceCodec codec)
 {
@@ -104,7 +104,7 @@ inline FrameColor frame_color (SourceCodec codec, std::string_view photometric)
     for (const auto& row : detail::PHOTOMETRIC_COLORS)
         if (row.photometric == photometric && row.is_jpeg == is_jpeg) return row.color;
     throw std::runtime_error("PhotometricInterpretation \"" + std::string(photometric) + "\" is not one " +
-                             std::string(detail::codec_name(codec)) + " frames carry as 8-bit colour (" +
+                             std::string(detail::codec_name(codec)) + " frames carry as 8-bit color (" +
                              (is_jpeg ? "YBR_FULL_422, YBR_FULL or RGB" : "YBR_ICT, YBR_RCT or RGB") + ")");
 }
 } // END IRIS SLIDE NAMESPACE
