@@ -202,7 +202,7 @@ classDiagram
 ```mermaid
 flowchart LR
     SRC["DICOM highest-resolution instance<br/>(D18)"] -->|"Pixel Data mapped read-only"| IDX["DicomFrameIndex<br/>offset tables, fragments"]
-    IDX -->|"a frame's bytes"| DEC["decode_frame<br/>Iris-HTJ2K: HTJ2K, CPU or GPU (D17)<br/>OpenJPEG: JPEG 2000<br/>libjpeg-turbo: JPEG"]
+    IDX -->|"a frame's bytes"| DEC["decode_frame<br/>Iris-HTJ2K: HTJ2K on the CPU (D17, D48)<br/>OpenJPEG: JPEG 2000<br/>libjpeg-turbo: JPEG"]
     DEC -->|"RGB8 frames"| CUT["re-cut to 256 px<br/>Highway RGB8 to RGBA8 (D18)"]
     CUT -->|"RGBA8 tiles"| L0["layer 0 tiles"]
     L0 -->|"2x2 tiles and a 3 px halo"| RED["2x cubic reduction (D15)<br/>scalar reference, Highway (D16)"]
@@ -210,7 +210,7 @@ flowchart LR
     LN -->|"until one tile"| RED
     L0 --> ENC["compress: JPEG (libjpeg-turbo)"]
     LN --> ENC
-    L0 --> AV1["compress: AV1 (D22)<br/>libyuv 4:2:0 BT.601 full range,<br/>libaom or the GPU tier's encoder,<br/>every plane in one stream"]
+    L0 --> AV1["compress: AV1 (D22)<br/>libyuv 4:2:0 BT.601 full range,<br/>libaom, or a parent build's device<br/>through the device hooks (D42, D48),<br/>every plane in one stream"]
     LN --> AV1
     ENC -->|"schedule order (Q21), or as each completes"| B["IFE Builder"]
     AV1 -->|"schedule order (Q21), or as each completes"| B

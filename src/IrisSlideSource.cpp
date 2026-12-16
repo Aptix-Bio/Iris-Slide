@@ -47,11 +47,11 @@ std::unique_ptr<Source> open_source (const std::filesystem::path& path)
 #if IRIS_SLIDE_IRIS_HTJ2K
 Iris::Result decode_htj2k_frame (std::span<const std::uint8_t> codestream, FrameShape shape, std::span<std::uint8_t> rgb) noexcept
 {
-    // Pre: rgb holds shape's pixels, three bytes each.
+    // Pre: rgb holds shape's pixels, RGB_BYTES each.
     Iris::Htj2k::FrameInfo info;
     const Iris::Result read = Iris::Htj2k::read_frame_info(codestream, info);
     if (read.failed()) return read;
-    if (info.width != shape.columns || info.height != shape.rows || rgb.size() != std::size_t{info.width} * info.height * 3)
+    if (info.width != shape.columns || info.height != shape.rows || rgb.size() != std::size_t{info.width} * info.height * RGB_BYTES)
         return Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED,
                                      "an HTJ2K frame of " + std::to_string(info.width) + " x " + std::to_string(info.height) +
                                          " where the source declares " + std::to_string(shape.columns) + " x " +

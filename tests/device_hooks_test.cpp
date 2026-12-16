@@ -52,6 +52,14 @@ struct PlayedDevice {
     std::uint32_t              trainings = 0;
     bool                       is_plan_whole = true;   // every step's tiles and Adam scalars, the tiles as RGB8, from the recipe's start
     std::vector<std::uint8_t>  model;                  // the last model made on the device, its graph's bytes
+    // RTM Encode_39: whether the models made offer the codebook's pick, the picks made with their codebook's entries, and
+    // the tiles of each coded batch, whose tensors were whole.
+    bool                       offers_pick = false;
+    std::uint32_t              picks = 0;
+    std::size_t                pick_entries = 0;
+    bool                       is_pick_whole = true;   // each entry's applied values and its bits, at the cipher's lambda
+    std::vector<std::uint32_t> coded;
+    bool                       is_code_batch_whole = true;
     std::vector<std::thread>   threads;
     ~PlayedDevice()
     {
@@ -243,6 +251,60 @@ void played_release(IrisSlide::TileSlot slot)
     ++tiles.releases;
 }
 
+/// RTM Encode_39: @p batch coded as a device that picks entry 0, the zero correction, for every cell: the indices
+/// written, and each tile's squared error and tissue-weighted error against its source, the same with the model (no
+/// correction) and with the codebook.
+void code_played_batch(const IrisSlide::CodeBatch& batch)
+{
+    const std::size_t tile_values = IrisSlide::Model::tile_bytes(TILE);
+    std::fill(batch.indices.begin(), batch.indices.end(), std::uint16_t {0});
+    for (std::size_t tile = 0; tile < batch.tiles; ++tile) {
+        const auto decoded = batch.decoded.subspan(tile * tile_values, tile_values), source = batch.source.subspan(tile * tile_values, tile_values);
+        std::uint64_t squared = 0, weights = 0;
+        double tissue_squared = 0.0;
+        for (std::size_t at = 0; at < tile_values; at += IrisSlide::RGB_BYTES) {
+            const std::uint32_t weight = IrisSlide::Model::tissue_weight(source[at], source[at + 1], source[at + 2]);
+            for (std::size_t channel = 0; channel < IrisSlide::RGB_BYTES; ++channel) {
+                const std::int64_t e = std::int64_t {decoded[at + channel]} - std::int64_t {source[at + channel]};
+                squared += std::uint64_t(e * e);
+                tissue_squared += double(weight) * double(e * e);
+            }
+            weights += IrisSlide::RGB_BYTES * weight;
+        }
+        batch.model_squared[tile] = squared;   // entry 0 draws as the model does
+        batch.drawn_squared[tile] = squared;
+        batch.model_tissue_squared[tile] = tissue_squared;
+        batch.drawn_tissue_squared[tile] = tissue_squared;
+        batch.tissue_weight[tile] = weights;
+    }
+}
+
+/// RTM Encode_39: the played device's pick with a fitted codebook, recorded, and its run: each batch checked whole and
+/// coded (code_played_batch) from a thread of its own, as a GPU's would.
+IrisSlide::ModelCode played_pick(std::span<const float> applied, std::span<const float> bits, float lambda)
+{
+    {
+        const std::lock_guard lock(device().mutex);
+        ++device().picks;
+        device().pick_entries = bits.size();
+        device().is_pick_whole = !bits.empty() && applied.size() == bits.size() * IrisSlide::Model::OUTPUTS &&
+                                 lambda == float(IrisSlide::CODEBOOK_LAMBDA_DEFAULT);
+    }
+    return [](const IrisSlide::CodeBatch& batch, IrisSlide::InferenceDone on_coded) {
+        const std::lock_guard lock(device().mutex);
+        device().coded.push_back(batch.tiles);
+        const std::size_t bytes = std::size_t {batch.tiles} * IrisSlide::Model::tile_bytes(TILE);
+        const std::size_t cells = std::size_t {batch.tiles} * IrisSlide::Model::cells_of(TILE);
+        device().is_code_batch_whole = device().is_code_batch_whole && batch.slots.empty() && batch.decoded.size() == bytes &&
+                                       batch.source.size() == bytes && batch.indices.size() == cells && batch.model_squared.size() == batch.tiles &&
+                                       batch.tissue_weight.size() == batch.tiles;
+        device().threads.emplace_back([batch, on_coded = std::move(on_coded)] {
+            code_played_batch(batch);
+            on_coded(Iris::Result::success());
+        });
+    };
+}
+
 /// The squared error of two RGBA tiles' color channels, their alpha left out.
 double squared_error_rgb (std::span<const std::uint8_t> expected, std::span<const std::uint8_t> got)
 {
@@ -260,11 +322,13 @@ double squared_error_rgb (std::span<const std::uint8_t> expected, std::span<cons
 namespace IrisSlide::device_hooks {
 DeviceModel model_inference(std::span<const std::uint8_t> onnx, std::uint32_t tile_length)
 {
+    bool offers_pick = false;
     {
         const std::lock_guard lock(device().mutex);
         device().models.push_back(onnx.size());
         device().model.assign(onnx.begin(), onnx.end());
         device().lengths.push_back(tile_length);
+        offers_pick = device().offers_pick;
     }
     return {.correct = [](const InferenceBatch& batch, InferenceDone on_inferred) {
                 const std::lock_guard lock(device().mutex);
@@ -277,7 +341,8 @@ DeviceModel model_inference(std::span<const std::uint8_t> onnx, std::uint32_t ti
                     on_inferred(Iris::Result::success());
                 });
             },
-            .batch_tiles = DEVICE_BATCH};
+            .batch_tiles = DEVICE_BATCH,
+            .code_with = offers_pick ? CodeWith(played_pick) : CodeWith(nullptr)};
 }
 
 /// The played device's trained weights: the plan's start with every output bias at OUTPUT_BIAS, so the slide's graph
@@ -378,6 +443,54 @@ TEST_CASE("Where a parent build defines the device hooks, the reference model tr
     CHECK(device().trainings == trainings_before + 1);
     CHECK(device().is_plan_whole);
     CHECK(device().model == M::onnx_model(M::fold(expected)));
+}
+
+// RTM Encode_39 (DeviceCodebookPick_47.15): where the device's model offers the codebook's pick, the encoder hands it the
+// fitted codebook once and codes every finest tile on the device beside the model. The played device picks entry 0, the
+// zero correction, for every cell, so the slide's codebook stage scores as the tiles decoded, where the CPU's pick, which
+// takes an entry wherever it lowers the error, would score above them.
+TEST_CASE("Where the device's model offers the codebook's pick, every finest tile is coded on the device with the fitted codebook", "[Encode_39]")
+{
+    constexpr std::uint32_t TILES_ACROSS = 6, TILES_DOWN = 4;
+    {
+        const std::lock_guard lock(device().mutex);
+        device().offers_pick = true;
+        device().picks = 0;
+        device().coded.clear();
+    }
+    struct Offers {
+        ~Offers()
+        {
+            const std::lock_guard lock(device().mutex);
+            device().offers_pick = false;
+        }
+    } const offers;
+    encoder_test::ScratchFolder folder;
+    IrisSlide::Encoder encoder;
+    const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path, .encoding = IrisSlide::TILE_ENCODING_AV1,
+                                       .quality = 80, .subsampling = IrisSlide::SUBSAMPLE_420, .concurrency = 4};
+    const IrisSlide::EncoderCipher cipher {.samples = 8};   // the reference model and its codebook, at their defaults
+    const Iris::Result created = IrisSlide::create_encoder(desc, cipher, std::make_unique<TissueSource>(IrisSlide::LayerSize {.width = TILES_ACROSS * TILE, .height = TILES_DOWN * TILE}), encoder);
+    INFO(created.message);
+    REQUIRE(created.succeeded());
+    REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
+    const IrisSlide::EncoderProgress progress = encoder_test::wait_for(encoder);
+    INFO(progress.error);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    {
+        const std::lock_guard lock(device().mutex);
+        CHECK(device().picks == 1);
+        CHECK(device().pick_entries == cipher.codebook_entries);
+        CHECK(device().is_pick_whole);
+        std::uint32_t coded = 0;
+        for (const std::uint32_t tiles : device().coded) coded += tiles;
+        CHECK(coded == TILES_ACROSS * TILES_DOWN);
+        CHECK(device().is_code_batch_whole);
+    }
+    const encoder_test::LogLines lines = encoder_test::read_log(folder.path / "tissue.av1.log");
+    CHECK(encoder_test::value_of(lines, "codebook_entries") == std::to_string(cipher.codebook_entries));
+    CHECK(encoder_test::value_of(lines, "codebook_psnr_db") == encoder_test::value_of(lines, "decoded_psnr_db"));
+    CHECK(encoder_test::value_of(lines, "codebook_tissue_psnr_db") == encoder_test::value_of(lines, "decoded_tissue_psnr_db"));
 }
 
 // RTM Encode_35 (EncodeTiers_47.11): the parent's tier where its hooks are built. A tier that does not apply is refused

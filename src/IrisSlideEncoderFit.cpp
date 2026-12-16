@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -360,6 +361,40 @@ void train_on_cpu (const ModelTrainingInfo& info, ModelPrecision precision, cons
     }
     trained(Result::success(), std::move(model));
 }
+
+#if IRIS_SLIDE_DEVICE_HOOKS
+/// What the device trainer's completion reads, kept until it is called: the samples, the plan and the training tiles.
+struct DeviceTraining {
+    ModelTrainingInfo                info;
+    std::vector<ModelSample>         train;
+    std::vector<Model::TrainingTile> train_tiles;
+    Model::TrainDesc                 desc;
+    Model::TrainingPlan              schedule;
+    std::vector<std::uint8_t>        decoded, source;   // the training tiles back to back, RGB8
+};
+
+/// RTM Encode_29: the device trainer's completion: a failure hands the samples to the CPU (@p on_cpu, the reason kept for
+/// the log); trained @p weights end as the CPU trainer's do, and the reference model completes.
+void finish_device_training (const DeviceTraining& kept, ModelPrecision precision, const ReferenceTrained& trained, ModelRan* ran,
+                             const std::function<void(const std::string&)>& on_cpu, const Result& result, const Model::Weights& weights)
+{
+    if (result.failed()) {
+        on_cpu(result.message);
+        return;
+    }
+    ReferenceModel model;
+    try {
+        const Model::TrainResult ended = Model::finished(kept.desc, weights);
+        const std::span<const ModelSample> fit = std::span<const ModelSample>(kept.train).first(std::min<std::size_t>(kept.train.size(), CODEBOOK_FIT_SAMPLES));
+        model = reference_model_of(ended.weights, precision, fit, kept.desc.tile_length, kept.info.concurrency, ran);
+    } catch (const std::exception& error) {
+        trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the device's model did not end: ") + error.what()), {});
+        return;
+    }
+    if (ran) ran->device_trained = true;
+    trained(Result::success(), std::move(model));
+}
+#endif
 } // namespace
 
 ReferenceTrainer reference_trainer (ModelPrecision precision, std::shared_ptr<ModelRan> ran)
@@ -371,15 +406,7 @@ ReferenceTrainer reference_trainer (ModelPrecision precision, std::shared_ptr<Mo
     // fails, the CPU trains instead (no tier refuses to encode), the reason kept for the log. What the device's
     // completion reads is kept until it is called.
     return [precision, ran](const ModelTrainingInfo& info, ReferenceTrained trained) {
-        struct Kept {
-            ModelTrainingInfo                info;
-            std::vector<ModelSample>         train;
-            std::vector<Model::TrainingTile> train_tiles;
-            Model::TrainDesc                 desc;
-            Model::TrainingPlan              schedule;
-            std::vector<std::uint8_t>        decoded, source;   // the training tiles back to back, RGB8
-        };
-        const auto kept = std::make_shared<Kept>();
+        const auto kept = std::make_shared<DeviceTraining>();
         const auto on_cpu = [kept, precision, trained, ran](const std::string& why) {
             if (ran) ran->fallback += std::string(ran->fallback.empty() ? "" : "; ") + "training on the CPU: " + why;
             train_on_cpu(kept->info, precision, trained, ran.get());
@@ -398,24 +425,7 @@ ReferenceTrainer reference_trainer (ModelPrecision precision, std::shared_ptr<Mo
             }
             device_hooks::train_model(kept->desc.recipe, info.tile_length, kept->decoded, kept->source, kept->schedule,
                                       [kept, precision, trained, ran, on_cpu](Result result, const Model::Weights& weights) {
-                                          if (result.failed()) {
-                                              on_cpu(result.message);
-                                              return;
-                                          }
-                                          ReferenceModel model;
-                                          try {
-                                              const Model::TrainResult ended = Model::finished(kept->desc, weights);
-                                              model = reference_model_of(ended.weights, precision,
-                                                                         std::span<const ModelSample>(kept->train).first(
-                                                                             std::min<std::size_t>(kept->train.size(), CODEBOOK_FIT_SAMPLES)),
-                                                                         kept->desc.tile_length,
-                                                                         kept->info.concurrency, ran.get());
-                                          } catch (const std::exception& error) {
-                                              trained(codec_failure(SlideError::ENCODER_FAILED, std::string("the device's model did not end: ") + error.what()), {});
-                                              return;
-                                          }
-                                          if (ran) ran->device_trained = true;
-                                          trained(Result::success(), std::move(model));
+                                          finish_device_training(*kept, precision, trained, ran.get(), on_cpu, result, weights);
                                       });
         } catch (const std::exception& error) {
             on_cpu(error.what());

@@ -603,6 +603,8 @@ private:
     /// The trainer's completion, under the completion guard's lock: takes @p model when the encode is active.
     void on_model_trained (const Result& result, TrainedModel&& model) noexcept;
     void fit_codebook () noexcept;
+    /// RTM Encode_39: the fitted codebook handed to the device's pick, where the model offers one; under fit_codebook's catch.
+    void start_device_pick ();
     /// Scores a finest-layer tile as decoded (dav1d where @p result holds no decode, Fidelity::score where it holds no
     /// squared error), and hands it on to the model's inference in its batch.
     /// True where the tile went on to its batch's pick on the device, which holds its slot until the pick lets it go.
@@ -661,7 +663,7 @@ private:
     std::unique_ptr<TileArena>   _arena;
     /// RTM Encode_34: a parent build's tier: every tile held through the device hooks.
     std::optional<DeviceTiles>   _device_tiles;
-    std::string                  _tier = "cpu";               // RTM Encode_35: the tier taken, parent or cpu, for the log
+    EncodeTier                   _tier = EncodeTier::CPU;     // RTM Encode_35: the tier taken, for the log
     std::string                  _tier_fallback;              // why a faster tier was passed over, for the log
     // What ran the reference model, and why the device did not where it fell back: the log's, set by its trainer.
     std::shared_ptr<ModelRan>    _model_ran = std::make_shared<ModelRan>();
@@ -878,7 +880,7 @@ void Encoder_t::start_parent_tier ()
     if (row_charge(0) + _reserved > device_tiles_bytes())
         throw std::runtime_error("a base row and what it keeps beside it need " + std::to_string((row_charge(0) + _reserved) / _tile_bytes) +
                                  " tiles; the device holds " + std::to_string(_device_tiles->slots_max));
-    _tier = "parent";
+    _tier = EncodeTier::PARENT;
 }
 #endif
 
@@ -1205,9 +1207,6 @@ void Encoder_t::finish_sample (std::uint32_t sample, std::uint32_t slot, Encoded
     if (is_last_sample) train_model();
 }
 
-namespace {
-} // namespace
-
 // RTM Encode_22: the samples handed to the trainer, every one trained on and none held out (the model is fitted to its
 // own slide, decided 2026-12-13); the encoder goes on from the trainer's completion.
 void Encoder_t::train_model () noexcept
@@ -1462,17 +1461,7 @@ void Encoder_t::fit_codebook () noexcept
             _codebook = fit_cipher_codebook(fit_samples, trained, RECUT_TILE, _cipher.codebook_entries, _cipher.codebook_lambda,
                                             _desc.concurrency);
             _coded_tiles.resize(std::size_t{_layers.front().tiles_across} * _layers.front().tiles_down);
-            // RTM Encode_39: the pick on the device beside the model, where it offers one; the CPU's
-            // code_tile otherwise, or where the log's SSIM needs the corrections themselves.
-            if (_device_pick && !_cipher.log_ssim) {
-                try {
-                    const std::vector<float> applied(_codebook->fitted.applied.begin(), _codebook->fitted.applied.end());
-                    const std::vector<float> bits(_codebook->fitted.bits.begin(), _codebook->fitted.bits.end());
-                    _device_code = _device_pick(applied, bits, _cipher.codebook_lambda);
-                } catch (const std::exception& refused) {
-                    _model_ran->fallback += std::string(_model_ran->fallback.empty() ? "" : "; ") + "codebook pick on the CPU: " + refused.what();
-                }
-            }
+            start_device_pick();
         }
     } catch (const std::exception& error) {
         fail(std::string("the slide's model was not taken: ") + error.what());
@@ -1485,6 +1474,21 @@ void Encoder_t::fit_codebook () noexcept
     std::vector<std::vector<float>>().swap(_sample_corrections);
     charge(-_sample_corrections_charge);
     advance();
+}
+
+// RTM Encode_39: the codebook's pick on the device beside the model, where the model offers one; the CPU's code_tile
+// otherwise, and where the log's SSIM needs the corrections themselves. A device that refuses is passed over, its
+// reason kept for the log.
+void Encoder_t::start_device_pick ()
+{
+    if (!_device_pick || _cipher.log_ssim) return;
+    try {
+        const std::vector<float> applied(_codebook->fitted.applied.begin(), _codebook->fitted.applied.end());
+        const std::vector<float> bits(_codebook->fitted.bits.begin(), _codebook->fitted.bits.end());
+        _device_code = _device_pick(applied, bits, _cipher.codebook_lambda);
+    } catch (const std::exception& refused) {
+        _model_ran->fallback += std::string(_model_ran->fallback.empty() ? "" : "; ") + "codebook pick on the CPU: " + refused.what();
+    }
 }
 
 std::vector<std::uint8_t> Encoder_t::decoded_focus (const Buffer& stream, const std::string& tile) const
@@ -1511,13 +1515,16 @@ namespace {
 Fidelity::Score tissue_error (std::span<const std::uint8_t> image, std::span<const std::uint8_t> source) noexcept
 {
     Fidelity::Score score;
-    for (std::size_t at = 0; at + 2 < source.size() && at + 2 < image.size(); at += 3) {
-        const std::uint32_t weight = Model::tissue_weight(source[at], source[at + 1], source[at + 2]);
-        for (std::size_t channel = 0; channel < 3; ++channel) {
-            const double e = double(image[at + channel]) - double(source[at + channel]);
+    const std::size_t pixels = std::min(source.size(), image.size()) / RGB_BYTES;
+    for (std::size_t pixel = 0; pixel < pixels; ++pixel) {
+        const std::span<const std::uint8_t> from = source.subspan(pixel * RGB_BYTES, RGB_BYTES);   // red, green, blue
+        const std::span<const std::uint8_t> made = image.subspan(pixel * RGB_BYTES, RGB_BYTES);
+        const std::uint32_t weight = Model::tissue_weight(from[0], from[1], from[2]);
+        for (std::size_t channel = 0; channel < RGB_BYTES; ++channel) {
+            const double e = double(made[channel]) - double(from[channel]);
             score.squared_error += double(weight) * e * e;
         }
-        score.values += 3U * weight;
+        score.values += RGB_BYTES * weight;
     }
     return score;
 }
@@ -2496,7 +2503,7 @@ void Encoder_t::write_log () const
         {"slide", _slide_file.filename().string()},
         {"encoding", std::string(encoding_word(_desc.encoding))},
         {"quality", std::to_string(_desc.quality)},
-        {"tier", _tier},
+        {"tier", tier_name(_tier)},
         {"trainer", trainer_name()},
         {"finest_tiles", std::to_string(_finest_scores.size())},
     };

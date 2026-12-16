@@ -9,6 +9,25 @@ writing slides is [encoding.md](encoding.md).
 - [C++](#c)
 - [JavaScript](#javascript)
 
+A slide on disk is mapped into memory and read through the Iris File Extension's `Parser`; a slide on a host is read
+by byte range through the same blocks. Every call below goes through the one `Slide` either open gives:
+
+```mermaid
+flowchart LR
+    F[(".iris file")] -->|"mapped read-only"| P["IFE Parser"]
+    H[("a host serving byte ranges")] -->|"the structure in two requests,<br/>each tile when first read"| R["IFE's block readers<br/>(remote_slides.md)"]
+    subgraph CALLS["what a reader calls"]
+        I["get_info / get_slide_info<br/>layers, tiles, scale, metadata"]
+        T["read_tile<br/>decoded (JPEG, AVIF or AV1), then corrected<br/>by the slide's model and codebook where it has them"]
+        G["get_tile<br/>the stored stream, still encoded"]
+        C["get_clinical_stream<br/>the clinical record as stored"]
+    end
+    P --> S["Slide<br/>open_slide"]
+    R --> S2["Slide<br/>open_remote_slide"]
+    S --> CALLS
+    S2 --> CALLS
+```
+
 ## Install
 
 ```shell

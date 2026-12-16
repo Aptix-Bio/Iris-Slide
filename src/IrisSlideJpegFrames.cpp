@@ -72,20 +72,20 @@ Iris::Buffer encode_jpeg (std::span<const std::uint8_t> pixels, Iris::Format for
     // 2. A compressor at the quality and subsampling asked for, released at scope exit whatever happens.
     std::unique_ptr<void, decltype(&tj3Destroy)> handle(tj3Init(TJINIT_COMPRESS), &tj3Destroy);
     if (!handle) throw std::runtime_error("JPEG tile not compressed: libjpeg-turbo made no compressor");
-    const auto refused = [&handle](const std::string& step) {
-        throw std::runtime_error("JPEG tile not compressed: " + step + ": " + tj3GetErrorStr(handle.get()));
+    const auto require = [&handle](int status, const std::string& step) {   // libjpeg-turbo's status, 0 for success
+        if (status != 0) throw std::runtime_error("JPEG tile not compressed: " + step + ": " + tj3GetErrorStr(handle.get()));
     };
-    if (tj3Set(handle.get(), TJPARAM_QUALITY, quality) != 0) refused("the quality");
-    if (tj3Set(handle.get(), TJPARAM_SUBSAMP, sampling) != 0) refused("the subsampling");
+    require(tj3Set(handle.get(), TJPARAM_QUALITY, quality), "the quality");
+    require(tj3Set(handle.get(), TJPARAM_SUBSAMP, sampling), "the subsampling");
     // The buffer is the Iris::Buffer's own, so libjpeg-turbo must never reallocate it: a block it grew would be
     // its own allocation, which the Iris::Buffer does not own and would leak. With reallocation off, a stream
     // that outgrew the buffer is a refusal naming libjpeg-turbo's error.
-    if (tj3Set(handle.get(), TJPARAM_NOREALLOC, NO_REALLOCATION) != 0) refused("the fixed buffer");
+    require(tj3Set(handle.get(), TJPARAM_NOREALLOC, NO_REALLOCATION), "the fixed buffer");
     // 3. The image compressed into the buffer; the stream's size recorded as the buffer's.
     auto* destination = static_cast<unsigned char*>(stream->data());
     std::size_t size = stream->capacity();
-    if (tj3Compress8(handle.get(), pixels.data(), static_cast<int>(width), 0, static_cast<int>(height), layout, &destination, &size) != 0)
-        refused("the image");
+    require(tj3Compress8(handle.get(), pixels.data(), static_cast<int>(width), 0, static_cast<int>(height), layout, &destination, &size),
+            "the image");
     stream->set_size(size);
     return stream;
 }

@@ -37,10 +37,12 @@
     {
       "name": "ci",
       "inherits": "vcpkg",
-      "displayName": "CI: the library, the encoder and the tests, Release",
+      "displayName": "CI: the library, the encoder and the tests, Release, HTJ2K frames decoded by Iris-HTJ2K on the CPU (its GPU stages need a GPU and Slang's compiler, which the runners have not)",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "IRIS_SLIDE_BUILD_TESTS": "ON"
+        "IRIS_SLIDE_BUILD_TESTS": "ON",
+        "IRIS_SLIDE_USE_IRIS_HTJ2K": "ON",
+        "IRIS_SLIDE_GPU_TESTS": "OFF"
       }
     },
     {

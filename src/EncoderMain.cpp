@@ -180,12 +180,14 @@ Output output_of_stdout ()
 #if defined(_WIN32)
     if (_isatty(_fileno(stdout)) == 0) return {false, COLUMNS_UNKNOWN};
     CONSOLE_SCREEN_BUFFER_INFO console {};
-    if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &console) == 0) return {true, COLUMNS_UNKNOWN};
+    const BOOL has_console = GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &console);
+    if (has_console == 0) return {true, COLUMNS_UNKNOWN};
     return {true, console.srWindow.Right - console.srWindow.Left + 1};
 #else
     if (isatty(STDOUT_FILENO) == 0) return {false, COLUMNS_UNKNOWN};
     winsize size {};
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) != 0 || size.ws_col == 0) return {true, COLUMNS_UNKNOWN};
+    const int status = ioctl(STDOUT_FILENO, TIOCGWINSZ, &size);
+    if (status != 0 || size.ws_col == 0) return {true, COLUMNS_UNKNOWN};
     return {true, int(size.ws_col)};
 #endif
 }
