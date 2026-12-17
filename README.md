@@ -258,6 +258,7 @@ The build system provides several configurable options to customize your build:
 | `IRIS_BUILD_PYTHON` | `OFF` | Build Python bindings |
 | `IRIS_SYSTEM_DEPENDENCIES` | `OFF` | Find the dependencies installed on the system instead of through vcpkg |
 | `IRIS_SLIDE_ONNX_RUNTIME` | `ON` where Iris Slide is the project built, except on Intel macOS, for which ONNX Runtime's package holds no library | Link ONNX Runtime, so `read_tile` returns each tile corrected by the slide's cipher ([reading a slide's cipher](docs/slide_model.md#reading-a-slides-cipher)) and the encoder can check a trained model before embedding it (`--validate on`; [validation](docs/slide_model.md#validation-in-onnx-runtime)). Off, tiles read as decoded |
+| `IRIS_SLIDE_OPEN_GPU` | `ON` | With the encoder, build the open build's Vulkan video device for AV1 tiles (`src/video-ext/`, [ARCHITECTURE D49](development/ARCHITECTURE.md)), which needs vk-bootstrap and volk (vcpkg's `open-gpu` feature, or installed with `IRIS_SYSTEM_DEPENDENCIES`). Left out where `IRIS_SLIDE_DEVICE_CMAKE` names a parent build's device. Off, the encoder needs neither |
 
 ## Python
 [![Conda Version](https://img.shields.io/conda/vn/conda-forge/iris-slide.svg?style=for-the-badge&logo=anaconda)](https://anaconda.org/conda-forge/iris-slide) 

@@ -3,10 +3,11 @@
 //  IrisSlideVideoDevice.cpp
 //  RTM Build_13, Encode_41
 //
-//  The open build's Vulkan device (ARCHITECTURE D49). volk loads the Vulkan loader at run time and hands vk-bootstrap its
-//  vkGetInstanceProcAddr, so one loader serves both and no target links it. vk-bootstrap has no video queue type (its
-//  QueueType is present, graphics, compute or transfer), so the device's queue family is chosen here from each family's
-//  video properties and created through vk-bootstrap's custom queue setup.
+//  The open build's Vulkan device (ARCHITECTURE D49). volk loads the Vulkan loader once a process, at run time, and hands
+//  vk-bootstrap its vkGetInstanceProcAddr, so one loader serves both and no target links it. Instance functions are
+//  called through vk-bootstrap's table of each instance, so no device rewrites a pointer another device's thread reads.
+//  vk-bootstrap has no video queue type (its QueueType is present, graphics, compute or transfer), so the device's queue
+//  family is chosen here from each family's video properties and created through vk-bootstrap's custom queue setup.
 //
 #include "video-ext/IrisSlideVideoDevice.hpp"
 #include <volk.h>          // first: it defines VK_NO_PROTOTYPES before any Vulkan header
@@ -41,16 +42,16 @@ std::string joined (const std::vector<std::string>& reasons)
     return text;
 }
 
-// The first queue family of @p device that encodes AV1 video, or none.
-std::optional<std::uint32_t> av1_encode_family (VkPhysicalDevice device)
+// The first queue family of @p device that encodes AV1 video, or none; @p instance is the table of the device's instance.
+std::optional<std::uint32_t> av1_encode_family (const vkb::InstanceDispatchTable& instance, VkPhysicalDevice device)
 {
     std::uint32_t count = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties2(device, &count, nullptr);
+    instance.getPhysicalDeviceQueueFamilyProperties2(device, &count, nullptr);
     std::vector<VkQueueFamilyVideoPropertiesKHR> video(count, {.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR});
     std::vector<VkQueueFamilyProperties2> families(count, {.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2});
     for (std::uint32_t family = 0; family < count; ++family)
         families[family].pNext = &video[family];
-    vkGetPhysicalDeviceQueueFamilyProperties2(device, &count, families.data());
+    instance.getPhysicalDeviceQueueFamilyProperties2(device, &count, families.data());
     for (std::uint32_t family = 0; family < count; ++family) {
         const bool encodes = (families[family].queueFamilyProperties.queueFlags & VK_QUEUE_VIDEO_ENCODE_BIT_KHR) != 0;
         const bool av1 = (video[family].videoCodecOperations & VK_VIDEO_CODEC_OPERATION_ENCODE_AV1_BIT_KHR) != 0;
@@ -63,9 +64,9 @@ std::optional<std::uint32_t> av1_encode_family (VkPhysicalDevice device)
 // A vk-bootstrap object destroyed with its owner by vk-bootstrap's own destroy function.
 template <std::copy_constructible Object, void (*DESTROY)(const Object&)>
 struct Owned {
-    Object vkb;
-    explicit Owned (const Object& object) : vkb(object) {}
-    ~Owned () { DESTROY(vkb); }
+    Object _vkb;
+    explicit Owned (const Object& object) : _vkb(object) {}
+    ~Owned () { DESTROY(_vkb); }
     Owned (const Owned&) = delete;
     Owned& operator= (const Owned&) = delete;
 };
@@ -74,7 +75,9 @@ using OwnedDevice = Owned<vkb::Device, vkb::destroy_device>;
 
 vkb::Instance make_instance ()
 {
-    const VkResult loaded = volkInitialize();
+    // The loader is loaded once a process and kept to its end, since volk's pointers are the process's; a magic static
+    // makes the first caller load it while any other thread waits only that once.
+    static const VkResult loaded = volkInitialize();
     if (loaded != VK_SUCCESS)
         refuse("no Vulkan loader (volkInitialize: VkResult " + std::to_string(loaded) + ")");
     const auto instance = vkb::InstanceBuilder(vkGetInstanceProcAddr)
@@ -87,7 +90,6 @@ vkb::Instance make_instance ()
     if (!instance)
         refuse("no Vulkan " + std::to_string(VULKAN_MAJOR) + "." + std::to_string(VULKAN_MINOR) + " instance ("
                + instance.error().message() + ")");
-    volkLoadInstanceOnly(instance.value().instance);
     return instance.value();
 }
 
@@ -105,8 +107,9 @@ vkb::Device make_device (const vkb::Instance& instance)
     if (!devices)
         refuse("no Vulkan device offers VK_KHR_video_encode_av1 and its videoEncodeAV1 feature ("
                + joined(devices.detailed_failure_reasons()) + ")");
+    const vkb::InstanceDispatchTable table = instance.make_table();
     for (const vkb::PhysicalDevice& candidate : devices.value()) {
-        const std::optional<std::uint32_t> family = av1_encode_family(candidate.physical_device);
+        const std::optional<std::uint32_t> family = av1_encode_family(table, candidate.physical_device);
         if (!family)
             continue;
         const auto device = vkb::DeviceBuilder(candidate)
@@ -121,9 +124,9 @@ vkb::Device make_device (const vkb::Instance& instance)
 } // namespace
 
 struct Device::Impl {
-    OwnedInstance instance;   // declared first, so it is destroyed after the device made from it
-    OwnedDevice device;
-    Impl () : instance(make_instance()), device(make_device(instance.vkb)) {}
+    OwnedInstance _instance;   // declared first, so it is destroyed after the device made from it
+    OwnedDevice _device;
+    Impl () : _instance(make_instance()), _device(make_device(_instance._vkb)) {}
 };
 
 Device::Device () : _impl(std::make_unique<Impl>()) {}
