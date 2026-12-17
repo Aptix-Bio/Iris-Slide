@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideDeviceHooks.hpp
  * @brief The device hooks a parent build defines: the slide's model run, trained and coded on its GPU device, and the

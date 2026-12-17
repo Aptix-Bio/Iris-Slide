@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_05
 """The decode goldens' two sources: 8 x 8-tile whole-slide instances cut from a lossless slide's tissue.
 

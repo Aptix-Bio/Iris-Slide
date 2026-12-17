@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 """The ci-python cell's CMake scripts: scripts/python_venv.cmake and scripts/check_python_stubs.cmake.
 
 StubsCurrent_15.7 (RTM Bindings_02; PIPELINE.md rule 13). Each case runs the script with `cmake -P` as

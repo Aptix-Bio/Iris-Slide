@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Testing_01, Dicom_05, Dicom_03, Dicom_04, Dicom_06, Encode_10
 // LocalSlideInputs_22.6 and OpenJpegFrames_22.3. Decided 2026-11-27: while the encoder is
 // developed, the tests that need a real slide read the maintainer's own slides from the folder the

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // What the tests read of ONNX models, through ONNX Runtime alone (OrtReads_45.25): a model loaded into a session with
 // every optimization off and its nodes recorded, so a test reads its operators, inputs and outputs as ONNX Runtime does
 // instead of parsing or searching its bytes; and the stub models the tests hand the encoder, written by Iris-Slide's

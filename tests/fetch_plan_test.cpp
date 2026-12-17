@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Phantom_04
 // FetchMissing_20.4 (ARCHITECTURE D13): the span one range request fetches for a tile popped from
 // the pending queue. The tiles here are built directly: twenty 10-byte streams back to back, their

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_05
 """The download pins of a set of decode goldens: each file's size and SHA-256.
 

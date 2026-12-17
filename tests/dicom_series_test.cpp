@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Dicom_03
 // HighestInstanceOnly_22.4. Decided 2026-11-27 (ARCHITECTURE D18): from a DICOM series the encoder
 // reads only the highest-resolution VOLUME instance; a TILED_FULL instance's frames are in

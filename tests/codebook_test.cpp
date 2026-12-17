@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Encode_23
 // CodebookFit_32.9: the slide's VQ codebook, fitted by Lloyd iterations to a residual with its
 // entries' bits, entry 0 the zero correction, its table the final counts, the same bits on every

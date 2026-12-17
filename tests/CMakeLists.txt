@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # The library's tests (TestHarness_1; RTM Testing_01). The test executable compiles the
 # library's objects with the library's own settings, so a test reaches the private codec
 # context (src/IrisSlideContext.hpp) that every tile decode goes through. With the encoder

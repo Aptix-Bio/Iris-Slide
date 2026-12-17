@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_05, Encode_12
 # DecodeGoldens_30: the decode goldens the tests read on every cell, pinned by size and SHA-256.
 # Hosted with the Iris File Extension's conformance fixtures, under decode-goldens/. A regenerated set

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Encode_09
 # CommandLine_24.13: one command-line case, run as `cmake -P`: IrisSlideEncoder (EXE) with the
 # comma-separated ARGUMENTS must exit with CODE and print text matching EXPECT, on stdout or

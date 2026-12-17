@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideCell.hpp
  * @brief The cell a slide's model and its cipher work in: its edge, its pixels and values, and the

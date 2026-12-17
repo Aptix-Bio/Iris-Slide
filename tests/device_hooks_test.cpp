@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Encode_29
 // DeviceHooks_45.4, DeviceInference_45.27, DeviceTrainer_45.28 (ARCHITECTURE D42, amended 2026-12-11): the encoder as a
 // parent build that defines the device hooks compiles them (IRIS_SLIDE_DEVICE_HOOKS=1, tests/CMakeLists.txt). They are

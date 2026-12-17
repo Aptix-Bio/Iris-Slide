@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # The encoding-speed figure, shown in the README and in docs/encoding.md: each build's encode time per GB of HTJ2K source, drawn from
 # encode_speed.json (each slide's measured time and source size) into encode_speed.svg. A bar is a build's whole
 # run over the 15-slide RMS set, its total time over its total source; its error bar runs from the fastest slide to the slowest. Run by

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 //
 //  vulkan_owned.hpp
 //  RTM Decode_16

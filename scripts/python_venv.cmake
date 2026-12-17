@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # StubsCurrent_15.7 (RTM Bindings_02): the ci-python preset's virtual environment, made with the
 # interpreter on PATH (CI pins it with actions/setup-python, PIPELINE.md rule 13) and filled from
 # python/requirements-ci.txt.

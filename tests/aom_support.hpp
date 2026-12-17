@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Decode_09, Api_04
 // What the tests that need an AV1 stream Iris-Slide's encoder does not write share
 // (Av1TileDecode_5.4, TileRead_12.6): one gray key frame by libaom, of any size, chroma and color.

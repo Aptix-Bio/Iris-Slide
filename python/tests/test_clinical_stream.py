@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Api_10, Bindings_01
 """Slide.get_clinical_stream (ClinicalStreamRead_6.10) and Metadata.icc_profile as bytes
 (IccProfileBytes_15.6), against the installed module.

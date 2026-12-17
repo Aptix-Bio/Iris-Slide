@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Encode_10, Pyramid_04
 // Retiled256_24.7, brought forward 2026-11-27 (ARCHITECTURE D16, D18): a source whose frames are
 // not 256 pixels is cut into 256-pixel tiles, each assembled from the frames it overlaps; the row

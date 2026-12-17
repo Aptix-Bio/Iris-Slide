@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # The README's Example Slides figure: each hosted example's stored size (MB, top axis) and its
 # quality (PSNR in dB, bottom axis), a pair of adjacent bars per slide on one plot, drawn into
 # example_slides.light.svg and example_slides.dark.svg (the README picks one with a <picture> element

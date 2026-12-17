@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Api_06
 // IfeReadResults_12.5. IFE's read calls return a Result and write their value through a reference
 // (IFE R-8, decided 2026-11-25). Iris-Slide's public calls that read a file through IFE return

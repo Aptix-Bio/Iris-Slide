@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideCodebook.hpp
  * @brief The slide's VQ codebook, fitted by the encoder to what the slide's model leaves, and each

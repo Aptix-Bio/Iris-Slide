@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_05
 """The six goldens encoded from the set's sources by a built IrisSlideEncoder.
 

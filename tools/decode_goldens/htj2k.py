@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_05
 """Lossless HTJ2K frames, as the converter and the sources' Z-stack write them.
 

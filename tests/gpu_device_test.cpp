@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 //
 //  gpu_device_test.cpp
 //  RTM Decode_16

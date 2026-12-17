@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file CipherMain.cpp
  * @brief IrisSlideCipher: a slide's codec cipher appended to it, in place, from the command line.

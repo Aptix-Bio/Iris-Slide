@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Encode_21, Encode_22, Encode_23
 // EncoderTakesNetwork_32.5, NetworkWritten_32.6, CodebookFit_32.9,
 // IndicesInline_32.10: one encode writes the finished slide with its cipher. The encoder chooses

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Entropy_01, Entropy_02, Entropy_03, Entropy_04, Entropy_05
 // CoderTests_36.1: the rANS coder of the CIPHER block's per-tile index streams (ARCHITECTURE
 // D32): a 32-bit state with 16-bit refills, each lane its own run, block i in lane i mod the lane

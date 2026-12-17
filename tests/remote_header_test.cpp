@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Phantom_01
 // RemoteHeaderSelfContained_42.8: the remote slides' public header compiles first in a translation unit,
 // before any other header, so a consumer includes it alone. At 09c9d79 it named IFE's Iris::File::Size and

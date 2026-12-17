@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # WindowsCompilers_17.9 (RTM Build_08): puts clang-cl on the job's PATH for the ClangCL cell, so the
 # Ninja build finds the compiler CC and CXX name. Visual Studio's own clang-cl is preferred, since
 # it is the version that toolset's standard library is tested with; a clang-cl already on PATH is

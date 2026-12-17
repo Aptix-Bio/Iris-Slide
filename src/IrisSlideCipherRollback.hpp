@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideCipherRollback.hpp
  * @brief What an append records of a slide before it writes, and the rollback that puts the slide

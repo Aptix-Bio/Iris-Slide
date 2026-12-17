@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Encode_09, Encode_10, Encode_11, Encode_12, Concurrency_04, Identity_07, Decode_13
 // EncoderRewrite_24 (ARCHITECTURE D14): the rebuilt encoder reads a Source, derives every lower
 // layer by the 2x reduction until the slide fits one tile, compresses each tile, and writes them

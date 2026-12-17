@@ -1,3 +1,5 @@
+# Copyright (c) 2025 Iris Developers, 2026 Aptix Bio
+#
 """
 Slide submodule that provides access to Iris Encoded Slide Files.
 This module re-exports the Slide functionality from the main Iris C++ extension.

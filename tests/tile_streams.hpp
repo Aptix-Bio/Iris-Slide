@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // Tile streams the read tests write into the slides they build (TileRead_12.6, PhantomSlide_20): a
 // flat JPEG tile at any level, and an AV1 Z-stack of three flat planes as the encoder codes them.
 #ifndef IrisSlideTestTileStreams_hpp

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSIMDTensor.hpp
  * @brief The cipher's per-tile loops as Highway kernels in Iris::SIMD (TensorSimd_45.21, decided 2026-12-11): a tile packed

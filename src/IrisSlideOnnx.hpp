@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideOnnx.hpp
  * @brief A slide's model run through ONNX Runtime: the encoder's validation and read_tile's cipher.

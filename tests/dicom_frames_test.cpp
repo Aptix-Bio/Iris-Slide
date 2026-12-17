@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Dicom_06
 // FrameIndexMapped_22.8 (decided 2026-11-27): a DICOM instance's encapsulated frames are found once,
 // by walking its elements to Pixel Data (PS3.5 7.1, 7.5) and reading the Extended Offset Table, the

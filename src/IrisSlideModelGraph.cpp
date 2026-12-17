@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideModelGraph.cpp
  * @brief The slide's model written as ONNX, its fp16 graph and its quantized one, as ONNX's own ModelProto

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_05
 """Candidate windows for the decode goldens: 9 x 9-frame windows near a slide's center, ranked by tissue.
 

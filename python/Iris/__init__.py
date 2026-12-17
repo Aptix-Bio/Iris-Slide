@@ -1,3 +1,5 @@
+# Copyright (c) 2025 Iris Developers, 2026 Aptix Bio
+#
 # Import the core Iris C++ extension 
 try:
     from .iris_core import *

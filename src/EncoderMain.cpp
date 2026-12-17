@@ -1,3 +1,5 @@
+// Copyright (c) 2025 Iris Developers, 2026 Aptix Bio
+//
 /**
  * @file EncoderMain.cpp
  * @brief IrisSlideEncoder: encode a whole-slide image as an Iris slide (.iris) from the command line.

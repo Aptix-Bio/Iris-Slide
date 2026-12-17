@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Build_11 (ReleaseByDefault_47.2): a configure that names no build type builds Release under a
 # single-config generator, so a plain `cmake -B build` is fully optimized (decided 2026-12-12 by the
 # maintainer). With Unix Makefiles or Ninja and no CMAKE_BUILD_TYPE, CMake adds no optimization flag and

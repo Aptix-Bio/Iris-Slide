@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Bindings_01
 """Iris.Encoder's binding (Bindings_01; EncoderBindings_25.1, decided 2026-11-27).
 

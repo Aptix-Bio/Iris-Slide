@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # The slide model's figure in docs/slide_model.md: quality against the stored slide's size, drawn from
 # quality_against_size.json (the measured numbers) into quality_against_size.svg. Quality is the PSNR of
 # the tiles' pixels before a viewer's GPU block encode, the output Iris Slide hands a caller. Run by hand

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Encode_19, Encode_25, Encode_29
 // TensorSimd_45.21: Iris::SIMD's tensor packing, unpacking and drawn values give their scalar formulas' bits on every
 // compiled and supported Highway target, at tile lengths whose cells are and are not a whole number of vectors, so the

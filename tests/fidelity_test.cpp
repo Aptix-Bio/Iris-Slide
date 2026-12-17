@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Encode_25
 // EncoderQualityLog_32.15, ScoreOnce_45.5: the scores an encode's log reports, PSNR of RGB8 tiles against their
 // source, and SSIM when the encode asks for it, computed by ONNX Runtime's SSIM graph, checked against values worked

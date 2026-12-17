@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_05, Encode_12
 # DecodeGoldens_30: what the decode goldens (decode_goldens.cmake) decode to and what this
 # build's encoder writes from their sources. Kept apart from the download pins, since CI keys its

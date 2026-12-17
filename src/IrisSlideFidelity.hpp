@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideFidelity.hpp
  * @brief The scores an encode's log reports: PSNR of a layer's tiles against the source, and their SSIM when

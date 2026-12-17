@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_05
 """A DICOM whole-slide instance's encapsulated frames: read one at a time, and written whole.
 

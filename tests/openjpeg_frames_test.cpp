@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Dicom_05
 // OpenJpegFrames_22.3. Decided 2026-11-27 (ARCHITECTURE D17): a JPEG 2000 or HTJ2K frame decodes
 // through OpenJPEG into a buffer the caller passes, sized from the codestream's own header; a

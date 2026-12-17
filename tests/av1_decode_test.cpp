@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Decode_09
 // Av1TileDecode_5.4 (ARCHITECTURE D28): AV1 tiles decoded by Iris-Slide. The streams are the
 // encoder's own (encode_av1_tile) and libaom's where a stream the encoder never writes is needed;

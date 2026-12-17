@@ -1,3 +1,5 @@
+# Copyright (c) 2025 Iris Developers, 2026 Aptix Bio
+#
 """Iris.Encoder: encode a whole-slide image as an Iris slide (.iris).
 
 The encoder reads a DICOM whole-slide instance (JPEG, JPEG 2000 or HTJ2K frames), derives every

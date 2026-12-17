@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideCipherAppend.hpp
  * @brief A slide's cipher appended to it in place: its ONNX model, its codebook and its tiles' VQ

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideIndexFile.hpp
  * @brief The version-2 index file a research tool writes: a codebook and each tile's VQ indices, read

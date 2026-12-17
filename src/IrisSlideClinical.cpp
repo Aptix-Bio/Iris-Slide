@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideClinical.cpp
  * @brief A clinical stream appended to a slide already written (ClinicalStreamAppend_6.9).

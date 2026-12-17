@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Encode_12, Encode_13
 // Av1TileEncode_27 (ARCHITECTURE D9, D22, D24): a tile's focal planes as one bare AV1 stream,
 // read back by dav1d. A Z-stack is emulated in the test: an in-focus plane and blurred planes

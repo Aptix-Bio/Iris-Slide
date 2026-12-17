@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideEncoderFit.cpp
  * @brief What the encoder does for a slide's cipher (TrainingSamples_32.4, CodebookFit_32.9): the checks on the

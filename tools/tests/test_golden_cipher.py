@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_05
 """tools/decode_goldens: the cipher goldens' step (CipherGoldens_32.17): their names, the command lines
 that make them, the synthetic patient they carry, their I2S pairs and their scores' pins.

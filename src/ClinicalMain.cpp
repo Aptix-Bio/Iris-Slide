@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file ClinicalMain.cpp
  * @brief IrisSlideClinical: a clinical stream appended to an Iris slide, in place, from the command line.

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Bindings_01
 """Iris.Slide's MetadataType, against the installed module: every attribute format IFE defines is
 bound at IFE's value, METADATA_FREE_TEXT among them (bound after the cipher work's third

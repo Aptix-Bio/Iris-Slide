@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideCipherAppend.cpp
  * @brief A slide's codec cipher appended to it in place (CipherStreamWriter_32.8,

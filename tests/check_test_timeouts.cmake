@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_01 (TestsCapped_45.30): every test this build registers stops within LIMIT seconds, so a test that hangs
 # fails by its timeout in minutes instead of holding a run for ctest's default of 1,500 seconds (decided 2026-12-12 by
 # the maintainer: 3 minutes a test). It lists the tests with ctest's own JSON (`--show-only=json-v1`), the Catch2 cases

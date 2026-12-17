@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # VcpkgCaching_2 (OneReusableBuild_2.5; RTM Build_03): a build folder's install, with the license and
 # README, as one compressed archive for a release (ArtifactsChecked_17.4 adds the checks on it).
 # Usage: cmake -DBUILD=<build folder> -DARCHIVE=<name>.tar.gz -P scripts/package.cmake

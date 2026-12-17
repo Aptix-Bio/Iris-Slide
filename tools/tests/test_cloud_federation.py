@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Build_06
 """tools/cloud_federation.sh's service-account handling, against a stub gcloud.
 

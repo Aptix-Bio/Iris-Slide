@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # VcpkgCaching_2 (WasmThroughVcpkg_2.9; RTM Build_05): the Emscripten SDK the JavaScript module and
 # its vcpkg packages (triplets/wasm32-emscripten.cmake) build with, pinned: emsdk at its release
 # tag, verified to be the commit below, with that release installed and activated, in IRIS_SLIDE_EMSDK

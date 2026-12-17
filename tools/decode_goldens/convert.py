@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_05
 """DICOM whole-slide images from JPEG 2000 Lossless to HTJ2K Lossless, bit-exact.
 

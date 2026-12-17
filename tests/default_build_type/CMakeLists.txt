@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Build_11 (ReleaseByDefault_47.2): a project of no source configured through
 # cmake/DefaultBuildType.cmake, printing the build type it ends with; the default_build_type_* tests in
 # tests/CMakeLists.txt configure it fresh with and without a build type and with a multi-config

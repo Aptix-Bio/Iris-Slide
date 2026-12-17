@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # VcpkgCaching_2 (OneReusableBuild_2.5; RTM Build_06): what a CI job's caches supplied, one line each
 # on the run's summary page, and a failure when a cache looks broken instead of slow
 # (a broken cache fails loudly, since a run that only slows down hides the defect; PIPELINE.md

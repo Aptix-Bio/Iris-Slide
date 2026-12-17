@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Encode_30 (CommandDefaults_45.34): IrisSlideEncoder (EXE) given a source alone encodes AV1 tiles at quality 80
 # and writes the slide's cipher, the trained reference model (decided 2026-12-12 by the maintainer). It encodes the
 # decode goldens' 8 x 8 source (GOLDENS) into OUT and reads the three facts back from the encode's log, which names
