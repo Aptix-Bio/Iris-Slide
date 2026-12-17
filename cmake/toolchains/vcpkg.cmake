@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # VcpkgCaching_2 (VcpkgManifest_2.1; RTM Build_05): the toolchain file every preset names. It hands the
 # configure to vcpkg in manifest mode, which installs vcpkg.json's libraries for the
 # build's triplet (restored from the binary cache when built before) before the project
