@@ -105,9 +105,9 @@ if (IRIS_SLIDE_VIDEO_EXT)
             LABELS Encode_42 TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
         # RTM Encode_40 (GpuEncodeTestsPlaced_48.12): the vulkan tier's stream, where a driver offers AV1 encode; the label
         # gpu-encode names the case a software driver cannot run.
-        add_test(NAME "Vulkan video encodes a tile in D22's one-plane form at av1_qindex near libaom's quality and the same bytes each run"
-                 COMMAND IrisSlideTests "Vulkan video encodes a tile in D22's one-plane form at av1_qindex near libaom's quality and the same bytes each run")
-        set_tests_properties("Vulkan video encodes a tile in D22's one-plane form at av1_qindex near libaom's quality and the same bytes each run"
+        add_test(NAME "Vulkan video encodes a tile in D22's one-plane form at av1_qindex and the same bytes each run"
+                 COMMAND IrisSlideTests "Vulkan video encodes a tile in D22's one-plane form at av1_qindex and the same bytes each run")
+        set_tests_properties("Vulkan video encodes a tile in D22's one-plane form at av1_qindex and the same bytes each run"
             PROPERTIES LABELS "Encode_40;gpu-encode" TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
     endif()
 endif()

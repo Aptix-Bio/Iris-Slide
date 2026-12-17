@@ -57,6 +57,11 @@ constexpr std::uint8_t OBU_SIZE_EMPTY = 0x00;   // a temporal delimiter's obu_si
 /// The temporal delimiter that opens each tile's stream: its header, with a size field, and its size of 0.
 constexpr std::array<std::uint8_t, 2> TEMPORAL_DELIMITER = {
     std::uint8_t(std::uint8_t(ObuType::TEMPORAL_DELIMITER) << OBU_TYPE_SHIFT | OBU_HAS_SIZE_FIELD), OBU_SIZE_EMPTY};
+constexpr std::uint8_t OBU_EXTENSION_FLAG = 0x04;
+// The sequence header's first byte (AV1 specification 5.5.1): seq_profile in bits 7 to 5, still_picture in bit 4,
+// reduced_still_picture_header in bit 3.
+constexpr std::uint8_t STILL_PICTURE_BIT = 0x10, REDUCED_STILL_PICTURE_HEADER_BIT = 0x08;
+constexpr std::uint8_t LEB128_MORE = 0x80;   // a leb128 byte with more bytes after it (AV1 specification 4.10.5)
 constexpr ObuType obu_type_of (std::uint8_t header) noexcept
 {
     return ObuType(header >> OBU_TYPE_SHIFT & OBU_TYPE_MASK);
@@ -79,6 +84,23 @@ struct Pending {
     std::uint32_t             qindex = 0;
     Av1TileDone               done;
 };
+
+/// Marks the sequence header OBU at @p at of @p stream a still picture (still_picture 1): a tile of one focal plane is one
+/// picture, as D22 and libaom's tiles state, and a driver may write 0 whatever the session asked (NVIDIA's driver 610.88,
+/// found 2026-12-17). One bit of the header's first byte; no field moves and the size stays. Throws naming a stream whose
+/// OBU there is no full sequence header.
+void mark_still_picture (std::vector<std::uint8_t>& stream, std::size_t at)
+{
+    if (at >= stream.size() || obu_type_of(stream[at]) != ObuType::SEQUENCE_HEADER || (stream[at] & OBU_HAS_SIZE_FIELD) == 0)
+        throw std::runtime_error("the tile's stream has no sized sequence header OBU at byte " + std::to_string(at));
+    std::size_t payload = at + 1 + ((stream[at] & OBU_EXTENSION_FLAG) != 0 ? 1 : 0);
+    while (payload < stream.size() && (stream[payload] & LEB128_MORE) != 0) ++payload;   // the obu_size's bytes
+    ++payload;
+    if (payload >= stream.size()) throw std::runtime_error("the tile's sequence header OBU ends before its payload");
+    if ((stream[payload] & REDUCED_STILL_PICTURE_HEADER_BIT) != 0)
+        throw std::runtime_error("the encode wrote a reduced still-picture header, where D22 asks the full header");
+    stream[payload] |= STILL_PICTURE_BIT;
+}
 
 [[noreturn]] void refuse (const std::string& missing)
 {
@@ -638,6 +660,7 @@ struct Av1Tiles::Impl {
             if (first_obu >= bytes) throw std::runtime_error("the encode wrote a temporal delimiter and no frame");
             if (obu_type_of(frame[first_obu]) != ObuType::SEQUENCE_HEADER) stream.insert(stream.end(), _sequence_header.begin(), _sequence_header.end());
             stream.insert(stream.end(), frame, frame + bytes);
+            mark_still_picture(stream, TEMPORAL_DELIMITER.size());   // the sequence header follows the delimiter
             tile.done(std::move(stream), {});
         } catch (const std::exception& error) {
             tile.done({}, std::string("Vulkan video: ") + error.what());

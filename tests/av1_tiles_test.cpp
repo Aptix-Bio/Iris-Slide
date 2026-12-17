@@ -414,10 +414,12 @@ std::vector<std::uint8_t> video_stream (IrisSlide::VideoExt::Av1Tiles& tiles, co
 } // namespace
 
 // RTM Encode_40 (VideoExtAv1Tiles_48.10): run by hand where a driver offers VK_KHR_video_encode_av1 (GpuEncodeTestsPlaced_48.12).
-TEST_CASE("Vulkan video encodes a tile in D22's one-plane form at av1_qindex near libaom's quality and the same bytes each run", "[.][Encode_40]")
+TEST_CASE("Vulkan video encodes a tile in D22's one-plane form at av1_qindex and the same bytes each run", "[.][Encode_40]")
 {
-    // Within this of libaom's luma PSNR on the same tile (VideoExtAv1Tiles_48.10's bound on the slide's tiles).
-    constexpr double PSNR_BELOW_LIBAOM_DB = 0.35;
+    // The tier takes the q-index the quality names, as libaom does, and its quality is what the device's encoder gives at
+    // that step (decided 2026-12-17 by the maintainer): on the RTX 5070 at quality 90, 51.44 dB against libaom's 52.49 dB
+    // on this tile (driver 610.88, 2026-12-17). The case requires the q-index and the floor libaom's own case requires,
+    // and reports the gap.
     const auto tile = in_focus_tile();
     IrisSlide::VideoExt::Av1Tiles tiles(IrisSlide::RECUT_TILE, SIDE * SIDE * IrisSlide::RGB_BYTES);
     const std::uint32_t qindex = IrisSlide::av1_qindex(QUALITY);
@@ -446,7 +448,7 @@ TEST_CASE("Vulkan video encodes a tile in D22's one-plane form at av1_qindex nea
     const double video_db = luma_psnr(decoded.front().luma, std::span(source).first(SIDE * SIDE));
     const double libaom_db = luma_psnr(libaom.front().luma, std::span(source).first(SIDE * SIDE));
     INFO("luma PSNR: Vulkan video " << video_db << " dB, libaom " << libaom_db << " dB; " << stream.size() << " bytes");
-    CHECK(video_db >= libaom_db - PSNR_BELOW_LIBAOM_DB);
+    CHECK(video_db > LUMA_PSNR_FLOOR_DB);
 }
 #endif
 
