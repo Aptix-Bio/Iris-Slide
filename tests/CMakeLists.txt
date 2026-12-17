@@ -31,8 +31,9 @@ if (IRIS_BUILD_ENCODER)
                    htj2k_openjpeg_test.cpp)
     set(test_dependencies ${IrisSlideEncoderDependencies} Iris::Htj2k)
     # RTM Encode_41 (VulkanBasePinned_48.9): the open build's Vulkan video device, where the encoder carries it.
+    iris_slide_video_ext_settings(IrisSlideTests)
     if (IRIS_SLIDE_VIDEO_EXT)
-        target_sources(IrisSlideTests PRIVATE video_device_test.cpp)
+        target_sources(IrisSlideTests PRIVATE video_device_test.cpp video_nv12_test.cpp)
     endif()
     # OneUnitAbi_45.33: the one test translation unit that includes ONNX Runtime's headers.
     if (IRIS_SLIDE_ONNX_RUNTIME)
@@ -61,6 +62,7 @@ if (IRIS_BUILD_ENCODER)
     add_executable(IrisSlideDeviceHookTests $<TARGET_OBJECTS:IrisSlideLib> ${IrisSlideEncoderSources} device_hooks_test.cpp)
     iris_slide_compile_settings(IrisSlideDeviceHookTests)
     target_compile_definitions(IrisSlideDeviceHookTests PRIVATE IRIS_SLIDE_DEVICE_HOOKS=1)
+    iris_slide_video_ext_settings(IrisSlideDeviceHookTests)
     target_link_libraries(IrisSlideDeviceHookTests
         PRIVATE Iris::IrisHeaders IrisFileExtensionStatic
         PRIVATE ${IrisSlideEncoderDependencies} Catch2::Catch2WithMain)
@@ -94,6 +96,14 @@ if (IRIS_SLIDE_VIDEO_EXT)
              COMMAND IrisSlideTests "With no Vulkan driver the video device is refused naming why")
     set_tests_properties("With no Vulkan driver the video device is refused naming why" PROPERTIES
         ENVIRONMENT "VK_DRIVER_FILES=${no_video_driver};VK_ICD_FILENAMES=${no_video_driver}" LABELS Encode_41)
+    # RTM Encode_42 (ZeroCopyTiles_48.13): the GPU's RGB to NV12 against the CPU's, on a device made for compute alone,
+    # where IRIS_SLIDE_GPU_TESTS asks for the tests that need a Vulkan driver.
+    if (IRIS_SLIDE_GPU_TESTS)
+        add_test(NAME "The GPU's NV12 of a tile read in place is the CPU's 4:2:0 within one level"
+                 COMMAND IrisSlideTests "The GPU's NV12 of a tile read in place is the CPU's 4:2:0 within one level")
+        set_tests_properties("The GPU's NV12 of a tile read in place is the CPU's 4:2:0 within one level" PROPERTIES
+            LABELS Encode_42 TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
+    endif()
 endif()
 # RTM Encode_09
 # CommandLine_24.13: the command line refuses what it cannot convert by name, before any encode:

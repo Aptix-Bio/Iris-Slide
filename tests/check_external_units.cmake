@@ -55,10 +55,17 @@ set(confined
     # Vulkan code reaches them through volk and vk-bootstrap (src/video-ext/, ARCHITECTURE D49); one test unit drives
     # Vulkan, the tests' device, through its own entry-point table.
     "Vulkan~#include *[<\"]vulkan/~tests/gpu_test_device.cpp"
-    # RTM Build_13 (VulkanBasePinned_48.9, ARCHITECTURE D49): the open build's Vulkan base, vk-bootstrap with volk, is
-    # reached from src/video-ext/ alone; its interface carries Iris-Slide's plain types.
-    "vk-bootstrap~#include *[<\"]VkBootstrap~src/video-ext/IrisSlideVideoDevice.cpp"
-    "volk~#include *[<\"]volk\\.h~src/video-ext/IrisSlideVideoDevice.cpp")
+    # RTM Build_13 (VulkanBasePinned_48.9, ARCHITECTURE D49): the open build's Vulkan base, vk-bootstrap with volk and
+    # VMA, is reached from src/video-ext/ alone; its interface carries Iris-Slide's plain types. The device's private
+    # header holds the base's objects (IrisSlideVideoDevicePriv.hpp), which the device includes, and the conversion's
+    # header below, through which every other unit that records Vulkan work reaches them.
+    "vk-bootstrap~#include *[<\"]VkBootstrap~src/video-ext/IrisSlideVideoDevicePriv.hpp"
+    "volk~#include *[<\"]volk\\.h~src/video-ext/IrisSlideVideoDevicePriv.hpp"
+    "VMA~#include *[<\"]vk_mem_alloc~src/video-ext/IrisSlideVideoDevicePriv.hpp"
+    "the open build's Vulkan base~#include *[<\"]video-ext/IrisSlideVideoDevicePriv~src/video-ext/IrisSlideVideoDevice.cpp,src/video-ext/IrisSlideVideoNv12.hpp"
+    # The RGB to NV12 conversion's pipeline (ZeroCopyTiles_48.13), which brings the base's objects with it: its own unit,
+    # the tile encoder that records it, and the test that holds it to the CPU's 4:2:0 on a device made for compute alone.
+    "the GPU's NV12 conversion~#include *[<\"]video-ext/IrisSlideVideoNv12~src/video-ext/IrisSlideVideoNv12.cpp,src/video-ext/IrisSlideVideoAv1Tiles.cpp,tests/video_nv12_test.cpp")
 
 file(GLOB_RECURSE sources RELATIVE "${SOURCE}"
      "${SOURCE}/src/*.cpp" "${SOURCE}/src/*.hpp" "${SOURCE}/src/*.h" "${SOURCE}/src/*.mm"

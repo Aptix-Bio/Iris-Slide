@@ -244,6 +244,23 @@ if (IRIS_BUILD_ENCODER)
         find_package(vk-bootstrap CONFIG REQUIRED)
         find_package(volk CONFIG REQUIRED)
         list(APPEND IrisSlideEncoderDependencies vk-bootstrap::vk-bootstrap volk::volk)
+        # RTM Encode_42 (ZeroCopyTiles_48.13): the tile's RGB to NV12 shader, GLSL compiled to SPIR-V by vcpkg's glslang,
+        # a host tool linked into nothing, and embedded in a generated header (cmake/embed_spirv.cmake).
+        find_program(IRIS_SLIDE_GLSLANG glslangValidator
+            HINTS "${VCPKG_INSTALLED_DIR}/${VCPKG_HOST_TRIPLET}/tools/glslang" REQUIRED)   # vcpkg's, ahead of a system one
+        set(IrisSlideShaderDir "${CMAKE_BINARY_DIR}/generated/video-ext")
+        set(IrisSlideNv12Spirv "${IrisSlideShaderDir}/rgb_to_nv12.spv")
+        set(IrisSlideNv12Header "${IrisSlideShaderDir}/IrisSlideShaderRgbToNv12.hpp")
+        add_custom_command(
+            OUTPUT "${IrisSlideNv12Header}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${IrisSlideShaderDir}"
+            COMMAND "${IRIS_SLIDE_GLSLANG}" -V --target-env vulkan1.3 -o "${IrisSlideNv12Spirv}" "${PROJECT_SOURCE_DIR}/src/video-ext/rgb_to_nv12.comp"
+            COMMAND "${CMAKE_COMMAND}" -DSPIRV=${IrisSlideNv12Spirv} -DHEADER=${IrisSlideNv12Header} -DNAME=RGB_TO_NV12
+                -P "${PROJECT_SOURCE_DIR}/cmake/embed_spirv.cmake"
+            DEPENDS "${PROJECT_SOURCE_DIR}/src/video-ext/rgb_to_nv12.comp" "${PROJECT_SOURCE_DIR}/cmake/embed_spirv.cmake"
+            COMMENT "Compiling src/video-ext/rgb_to_nv12.comp to SPIR-V"
+            VERBATIM)
+        add_custom_target(IrisSlideVideoShaders DEPENDS "${IrisSlideNv12Header}")
     endif()
 endif()
 
@@ -326,7 +343,9 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideCodebook.cpp
 )
 if (IRIS_SLIDE_VIDEO_EXT)
-    list(APPEND IrisSlideEncoderSources ${SLIDE_SOURCE_DIR}/video-ext/IrisSlideVideoDevice.cpp)
+    list(APPEND IrisSlideEncoderSources ${SLIDE_SOURCE_DIR}/video-ext/IrisSlideVideoDevice.cpp
+                                        ${SLIDE_SOURCE_DIR}/video-ext/IrisSlideVideoAv1Tiles.cpp
+                                        ${SLIDE_SOURCE_DIR}/video-ext/IrisSlideVideoNv12.cpp)
 endif()
 if (IRIS_SLIDE_ONNX_RUNTIME)
     list(APPEND IrisSlideEncoderSources ${SLIDE_SOURCE_DIR}/IrisSlideModelValidation.cpp)
@@ -366,6 +385,16 @@ endfunction()
 # the device hooks (IRIS_SLIDE_DEVICE_HOOKS, set where IRIS_SLIDE_DEVICE_CMAKE names the parent's file, which defines them).
 function(iris_slide_encoder_settings target)
     target_compile_definitions(${target} PRIVATE IRIS_SLIDE_DEVICE_HOOKS=$<BOOL:${IRIS_SLIDE_DEVICE_HOOKS}>)
+    iris_slide_video_ext_settings(${target})
+endfunction()
+# RTM Build_13 (ARCHITECTURE D49): whether a target compiling the encoder's sources carries the open build's Vulkan video
+# tier, and the generated header its shader is embedded in, built before it.
+function(iris_slide_video_ext_settings target)
+    target_compile_definitions(${target} PRIVATE IRIS_SLIDE_VIDEO_EXT=$<BOOL:${IRIS_SLIDE_VIDEO_EXT}>)
+    if (IRIS_SLIDE_VIDEO_EXT)
+        target_include_directories(${target} PRIVATE "${CMAKE_BINARY_DIR}/generated")
+        add_dependencies(${target} IrisSlideVideoShaders)
+    endif()
 endfunction()
 add_library(
     IrisSlideLib OBJECT

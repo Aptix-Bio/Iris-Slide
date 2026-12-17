@@ -137,7 +137,7 @@ PYBIND11_MODULE(encoder, m)
           // write it in the log; refused by the core in a build configured without IRIS_SLIDE_ONNX_RUNTIME.
           py::arg("ssim") = CIPHER_DEFAULTS.log_ssim,
           // RTM Encode_35 (EncodeTiers_47.11): appended likewise. Where one-plane AV1 tiles are made: 'first' (the
-          // fastest the build carries that starts), 'parent' or 'cpu', as the command line's --tier.
+          // fastest the build carries that starts), 'parent', 'vulkan' or 'cpu', as the command line's --tier.
           py::arg("tier") = std::string(IrisSlide::tier_name(DEFAULTS.tier)),
           // RTM Encode_12 (CompletionOrder_47.24): appended likewise. The tiles' order in the file, 'row' (the same
           // bytes every run) or 'completion', as the command line's --write-order.

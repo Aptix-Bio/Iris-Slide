@@ -68,6 +68,10 @@
 #include "IrisSlideCipherAppend.hpp"
 #include "IrisSlideEncoderFit.hpp"
 #include "IrisSlideDeviceHooks.hpp"
+#if IRIS_SLIDE_VIDEO_EXT
+#include "video-ext/IrisSlideVideoAv1Tiles.hpp"
+#include "video-ext/IrisSlideVideoDevice.hpp"
+#endif
 #include "IrisSlideFidelity.hpp"
 #include "IrisSlideModel.hpp"
 #if IRIS_SLIDE_ONNX_RUNTIME
@@ -483,6 +487,14 @@ private:
     void encode_tile (const TilePlace& tile, std::uint32_t slot, std::span<const std::uint8_t> pixels, std::uint32_t sample);
     // RTM Encode_35: a written tile's RGB24 slot handed to the device's AV1 encoder; its completion goes on here.
     void submit_device_tile (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample);
+#if IRIS_SLIDE_VIDEO_EXT
+    /// RTM Encode_40: @p tile encoded by Vulkan video, from its arena @p slot where it has one, else from its RGBA
+    /// @p pixels; its completion goes on in encoded(), as the device's does.
+    void submit_video_tile (const TilePlace& tile, std::uint32_t slot, std::span<const std::uint8_t> pixels, std::uint32_t sample);
+    /// RTM Encode_40, Encode_41: the Vulkan video tier started, its tile arena @p arena_bytes; where Vulkan video does not
+    /// start, passed over for the CPU with the reason kept for the log, or, asked for outright, refused naming it.
+    void start_vulkan_tier (std::size_t arena_bytes);
+#endif
     /// An encode's result to its sample (finish_sample) or its tile (finish_tile), on a worker.
     void encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, Encoded&& result) noexcept;
     /// RTM Encode_13: a written tile's stream copied into the Builder's claimed space the moment it exists
@@ -657,6 +669,11 @@ private:
     std::optional<Source::FrameGrid> _frames;               // RTM Encode_13: set when the source is a grid of frames
     std::uint32_t                _next_frame_row = 0;       // step() alone: the first frame row not yet issued
     std::uint32_t                _base_rows_prepared = 0;   // step() alone: base rows whose tiles are white and counted
+#if IRIS_SLIDE_VIDEO_EXT
+    // RTM Encode_40 (ARCHITECTURE D49): the open build's Vulkan video tier, whose host memory the arena then is; declared
+    // before the arena, so the arena is gone before the memory it names.
+    std::unique_ptr<VideoExt::Av1Tiles> _video;
+#endif
     std::unique_ptr<std::uint8_t[]> _arena_memory;          // RTM Encode_35: host memory, on the tiers below a parent's device
     std::unique_ptr<TileArena>   _arena;
     /// RTM Encode_34: a parent build's tier: every tile held through the device hooks.
@@ -820,10 +837,10 @@ _pool           (std::make_unique<Iris::Async::Pool>(desc.concurrency))
         const std::size_t slots = std::min<std::size_t>(std::size_t{_layers[0].tiles_across} * ARENA_ROWS,
                                                         _budget / _tile_bytes + _layers[0].tiles_across);
         std::span<std::uint8_t> memory;
-        // RTM Encode_35 (ARCHITECTURE D24 and D42, amended 2026-12-14; D48): the first tier the build carries that starts,
-        // the parent build's device, then the CPU, unless EncoderDesc::tier asks for one (check_tier refused one this
-        // encode cannot take). A tier that cannot start is passed over, the reason
-        // kept for the log (tier_fallback): none refuses to encode.
+        // RTM Encode_35 (ARCHITECTURE D24 and D42, amended 2026-12-14; D48, D49): the first tier the build carries that
+        // starts, the parent build's device, then Vulkan video, then the CPU, unless EncoderDesc::tier asks for one
+        // (check_tier refused one this encode cannot take). A tier that cannot start is passed over, the reason kept for
+        // the log (tier_fallback); the vulkan tier asked for outright and not started refuses the encode, naming why.
         _qindex = av1_qindex(std::uint32_t(_desc.quality));
 #if IRIS_SLIDE_DEVICE_HOOKS
         // RTM Encode_34: a parent's tier holds the tiles through the device hooks, where a base row and what it keeps
@@ -839,9 +856,21 @@ _pool           (std::make_unique<Iris::Async::Pool>(desc.concurrency))
             }
         }
 #endif
+#if IRIS_SLIDE_VIDEO_EXT
+        const bool is_vulkan_wanted = _desc.tier == EncodeTier::FIRST_THAT_STARTS || _desc.tier == EncodeTier::VULKAN;
+        if (!_device_tiles && _desc.encoding == TILE_ENCODING_AV1 && _planes == 1 && is_vulkan_wanted)
+            start_vulkan_tier(slots * slot_bytes);
+#endif
         if (!_device_tiles) {   // the tiers below a parent's device: the tiles' RGB24 in host memory
-            _arena_memory = std::make_unique<std::uint8_t[]>(slots * slot_bytes);
-            memory = std::span<std::uint8_t>(_arena_memory.get(), slots * slot_bytes);
+#if IRIS_SLIDE_VIDEO_EXT
+            // RTM Encode_42 (ZeroCopyTiles_48.13): on the vulkan tier the arena is the device's host memory, which the GPU
+            // reads each base tile from where the frames' decode wrote it.
+            if (_video) memory = _video->arena();
+#endif
+            if (memory.empty()) {
+                _arena_memory = std::make_unique<std::uint8_t[]>(slots * slot_bytes);
+                memory = std::span<std::uint8_t>(_arena_memory.get(), slots * slot_bytes);
+            }
             _arena = std::make_unique<TileArena>(memory, slot_bytes);
             // RTM Encode_11 (D26): the arena is held for the whole encode, beside every base row, so the budget keeps to it.
             const std::uint64_t arena_bytes = std::uint64_t{slots} * slot_bytes;
@@ -865,6 +894,19 @@ _pool           (std::make_unique<Iris::Async::Pool>(desc.concurrency))
     const std::uint32_t rows_for_workers = (_desc.concurrency + _layers[0].tiles_across - 1) / _layers[0].tiles_across;
     _working_set = _least_needed + std::uint64_t{rows_for_workers - 1} * row_charge(0);
 }
+
+#if IRIS_SLIDE_VIDEO_EXT
+void Encoder_t::start_vulkan_tier (std::size_t arena_bytes)
+{
+    try {
+        _video = std::make_unique<VideoExt::Av1Tiles>(RECUT_TILE, arena_bytes);
+        _tier = EncodeTier::VULKAN;
+    } catch (const VideoExt::VideoUnavailable& refusal) {   // RTM Encode_41 (OpenGpuFallback_48.11)
+        if (_desc.tier == EncodeTier::VULKAN) throw std::runtime_error(std::string("the vulkan tier did not start: ") + refusal.what());
+        _tier_fallback += std::string(_tier_fallback.empty() ? "" : "; ") + "vulkan: " + refusal.what();
+    }
+}
+#endif
 
 #if IRIS_SLIDE_DEVICE_HOOKS
 void Encoder_t::start_parent_tier ()
@@ -1836,6 +1878,12 @@ void Encoder_t::encode_tile (const TilePlace& tile, std::uint32_t slot, std::spa
         submit_device_tile(tile, slot, sample);
         return;
     }
+#if IRIS_SLIDE_VIDEO_EXT
+    if (_video) {   // RTM Encode_40: every tile of the vulkan tier's one-plane AV1 encode; its completion goes on in encoded()
+        submit_video_tile(tile, slot, pixels, sample);
+        return;
+    }
+#endif
     Encoded result;
     {
         if (tile.depth == 0 && slot != NO_SLOT && _desc.encoding == TILE_ENCODING_AV1 && _planes == 1) {
@@ -1889,6 +1937,29 @@ void Encoder_t::submit_device_tile (const TilePlace& tile, std::uint32_t slot, s
         });
     });
 }
+
+#if IRIS_SLIDE_VIDEO_EXT
+void Encoder_t::submit_video_tile (const TilePlace& tile, std::uint32_t slot, std::span<const std::uint8_t> pixels, std::uint32_t sample)
+{
+    // The completion, on the video encoder's thread, only queues the rest on the pool, under the guard's lock, as the
+    // device's completions do; the tile's slot stays claimed until finish_tile, after encoded(), so the GPU reads it whole.
+    auto on_encoded = [guard = _completion_guard, tile, slot, sample](std::vector<std::uint8_t> stream, std::string error) {
+        const std::lock_guard lock(guard->mutex);
+        Encoder_t* encoder = guard->encoder;
+        if (!encoder) return;
+        auto delivered = std::make_shared<std::pair<std::vector<std::uint8_t>, std::string>>(std::move(stream), std::move(error));
+        encoder->issue([encoder, tile, slot, sample, delivered] {
+            Encoded result {.error = std::move(delivered->second)};
+            if (result.error.empty()) result.stream = Iris::Copy_strong_buffer_from_data(delivered->first.data(), delivered->first.size());
+            encoder->encoded(tile, slot, sample, std::move(result));
+        });
+    };
+    if (slot != NO_SLOT)   // a base tile, or a sample, read by the GPU where it lies in the arena
+        _video->encode_arena(_arena->offset(slot), VideoExt::PixelLayout::RGB, _qindex, std::move(on_encoded));
+    else
+        _video->encode_pixels(pixels, VideoExt::PixelLayout::RGBA, _qindex, std::move(on_encoded));
+}
+#endif
 
 TileScore Encoder_t::score_wanted (const TilePlace& tile, std::uint32_t sample) const noexcept
 {
@@ -2631,6 +2702,9 @@ void check_tier (const EncoderDesc& desc)
 #if !IRIS_SLIDE_DEVICE_HOOKS
     if (desc.tier == EncodeTier::PARENT) throw std::runtime_error(asked + " is refused: this build carries no parent build's device");
 #endif
+#if !IRIS_SLIDE_VIDEO_EXT
+    if (desc.tier == EncodeTier::VULKAN) throw std::runtime_error(asked + " is refused: this build carries no Vulkan video tier");
+#endif
     if (desc.encoding != TILE_ENCODING_AV1)
         throw std::runtime_error(asked + " is refused for " + tile_encoding_name(desc.encoding) + " tiles: it makes AV1 tiles alone");
 }
@@ -2683,7 +2757,7 @@ Encoder make_encoder (const EncoderDesc& given, const EncoderCipher& cipher, std
         throw std::runtime_error("the source has " + std::to_string(planes) + " focal planes and " + tile_encoding_name(desc.encoding) +
                                  " tiles carry one; a Z-stack is encoded as TILE_ENCODING_AV1 (JPEG holds a single plane)");
     // RTM Encode_35: a device's tier makes one plane's tiles from a source stored as frames.
-    if (desc.tier == EncodeTier::PARENT) {
+    if (desc.tier == EncodeTier::PARENT || desc.tier == EncodeTier::VULKAN) {
         const std::string asked = std::string("the ") + tier_name(desc.tier) + " tier";
         if (planes > 1) throw std::runtime_error(asked + " is refused for a Z-stack of " + std::to_string(planes) + " focal planes: it makes one plane's tiles");
         if (!source->frame_grid()) throw std::runtime_error(asked + " is refused: the source is not stored as frames");

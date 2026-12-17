@@ -76,15 +76,16 @@ enum class TileWriteOrder : std::uint8_t {
 
 // RTM Encode_35 (EncodeTiers_47.11, decided 2026-12-14 by the maintainer)
 /// Where an encode of one-plane AV1 tiles from a source stored as frames makes its tiles. FIRST_THAT_STARTS, the
-/// default, takes the fastest the build carries that starts on the machine: the parent build's device, then the CPU;
-/// the encode's log names the tier taken, and why a faster one was not. PARENT and CPU ask for one: create_encoder
-/// refuses, by name, a tier the build does not carry or one that does not apply to the encode (PARENT for JPEG tiles, a
-/// Z-stack or a source not stored as frames); one asked for that cannot start on the machine leaves the encode on the
-/// CPU, the reason in the log. The open build's Vulkan tier was removed 2026-12-16: the library makes no GPU device of
-/// its own (ARCHITECTURE D48).
+/// default, takes the fastest the build carries that starts on the machine: the parent build's device, then Vulkan
+/// video on the open build's device, then the CPU; the encode's log names the tier taken, and why a faster one was not.
+/// PARENT, VULKAN and CPU ask for one: create_encoder refuses, by name, a tier the build does not carry or one that does
+/// not apply to the encode (PARENT or VULKAN for JPEG tiles, a Z-stack or a source not stored as frames). PARENT asked
+/// for that cannot start on the machine leaves the encode on the CPU, the reason in the log; VULKAN asked for that
+/// cannot start fails the encode naming the reason (ARCHITECTURE D49).
 enum class EncodeTier : std::uint8_t {
     FIRST_THAT_STARTS,
     PARENT,
+    VULKAN,
     CPU,
 };
 

@@ -80,7 +80,7 @@ IrisSlide::EncoderProgress progress;   // poll encoder_progress until progress.s
 | `subsampling` | `--subsampling` | `422` (JPEG), `420` (AV1) | chroma subsampling, `444`, `422` or `420`; AV1 tiles are `420` alone |
 | `effort` | `--effort` | 0 | AV1 on the CPU: 0, the fastest, to 6, the slowest and usually the smallest |
 | `layer_step` | `--layer-step` | 2 | the scale between written layers, a power of two from 2 |
-| `tier` | `--tier` | `first` | where one-plane AV1 tiles are made: `first` (the fastest the build carries that starts), `parent` or `cpu` ([below](#builds-and-their-speed)) |
+| `tier` | `--tier` | `first` | where one-plane AV1 tiles are made: `first` (the fastest the build carries that starts), `parent`, `vulkan` or `cpu` ([below](#builds-and-their-speed)) |
 | `write_order` | `--write-order` | `row` | `row`: the same bytes every run; `completion`: each tile as it is made |
 | `memory_budget` | `--memory-budget` | half of physical memory | the most held at once (bytes in Python, GiB on the command line); less under memory pressure |
 | `concurrency` | `-c, --concurrency` | every core | worker threads |
@@ -99,8 +99,11 @@ The model and codebook options (`model` to `ssim`) are described in full in [sli
 Two of them need more than a line:
 
 - **`--tier`**: where one-plane AV1 tiles are made: `first`, the fastest the build carries that starts (the default), or
-  `parent` or `cpu` ([below](#builds-and-their-speed)); one the build does not carry, or one that does not
+  `parent`, `vulkan` or `cpu` ([below](#builds-and-their-speed)); one the build does not carry, or one that does not
   apply to the encode (a device's tier for JPEG tiles, a Z-stack or a source not stored as frames), is refused by name.
+  `vulkan` is the open build's AV1 encode through Vulkan video, on a GPU whose driver offers it; where it does not start
+  on the machine, `first` passes over it and the log's `tier_fallback` names why, and `vulkan` asked for outright fails
+  naming the same reason.
   `EncoderDesc::tier` in C++, `tier=` in Python
 - **`--write-order`**: the tiles' order in the file: `row` (the default), each layer's rows in order, so the same source and
   options give the same bytes every run and a row of tiles is one range of the file; or `completion`, each tile as it is

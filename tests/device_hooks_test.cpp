@@ -27,6 +27,9 @@
 #include "IrisSlideDeviceHooks.hpp"
 #include "IrisSlideEncoderFit.hpp"   // DEVICE_TILES_PER_STEP
 #include "IrisSlideCell.hpp"
+#if IRIS_SLIDE_VIDEO_EXT
+#include "video-ext/IrisSlideVideoDevice.hpp"
+#endif
 #include "IrisBuffer.hpp"
 #include "IrisSlideAv1Decode.hpp"
 #include "IrisSlideAv1Tiles.hpp"
@@ -531,8 +534,21 @@ TEST_CASE("Where the parent's device does not start, the encode takes the next t
         INFO(progress.error);
         REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
         const encoder_test::LogLines lines = encoder_test::read_log(folder.path / "tissue.av1.log");
-        CHECK(encoder_test::value_of(lines, "tier") == "cpu");
-        CHECK(encoder_test::value_of(lines, "tier_fallback") == "parent: the played device holds no tiles");
+        // At first, the next tier is Vulkan video where this build carries it and it starts (ARCHITECTURE D49), else the
+        // CPU's, the log naming each tier passed over in order; the parent's tier asked for falls to the CPU's alone.
+        std::string next = "cpu", passed_over = "parent: the played device holds no tiles";
+#if IRIS_SLIDE_VIDEO_EXT
+        if (tier == IrisSlide::EncodeTier::FIRST_THAT_STARTS) {
+            try {
+                const IrisSlide::VideoExt::Device device;
+                next = "vulkan";
+            } catch (const IrisSlide::VideoExt::VideoUnavailable& refusal) {
+                passed_over += std::string("; vulkan: ") + refusal.what();
+            }
+        }
+#endif
+        CHECK(encoder_test::value_of(lines, "tier") == next);
+        CHECK(encoder_test::value_of(lines, "tier_fallback") == passed_over);
     }
 }
 

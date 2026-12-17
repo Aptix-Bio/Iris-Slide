@@ -63,8 +63,15 @@
       ]
     },
     "open-gpu": {
-      "description": "The open build's AV1 encode through Vulkan video (IRIS_SLIDE_OPEN_GPU, on by default; src/video-ext/): vk-bootstrap makes its device, volk loads Vulkan at run time",
+      "description": "The open build's AV1 encode through Vulkan video (IRIS_SLIDE_OPEN_GPU, on by default; src/video-ext/): vk-bootstrap makes its device, volk loads Vulkan at run time, and glslang, a build-time tool, compiles its RGB to NV12 shader",
       "dependencies": [
+        {
+          "name": "glslang",
+          "host": true,
+          "features": [
+            "tools"
+          ]
+        },
         "vk-bootstrap",
         "volk"
       ]
@@ -139,6 +146,10 @@
       "name": "protobuf",
       "version": "6.33.4",
       "port-version": 2
+    },
+    {
+      "name": "glslang",
+      "version": "16.4.0"
     },
     {
       "name": "vk-bootstrap",
