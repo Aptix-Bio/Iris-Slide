@@ -17,6 +17,7 @@
 #include "IrisSlideGeometry.hpp"
 #include "IrisSlideTypes.hpp"
 #include "IrisSlideEncode.hpp"
+#include "IrisSlideEncoderOptions.hpp"
 
 namespace IrisSlide {
 // RTM Encode_13
@@ -29,6 +30,24 @@ constexpr unsigned AV1_BIT_DEPTH    = 8;
 /// The quality scale callers pass (QUALITY_MIN to QUALITY_MAX) and libaom's quantizer range
 /// (0, the finest, to 63), between which encode_av1_tile maps linearly.
 constexpr std::uint32_t AV1_QUANTIZER_MAX = 63;
+/// AV1's largest q-index, and the q-index steps one of libaom's quantizer steps spans (libaom's quantizer_to_qindex): a
+/// device's encoder takes a q-index where libaom takes a quantizer.
+constexpr std::uint32_t AV1_QINDEX_MAX = 255;
+constexpr std::uint32_t AV1_QINDEX_PER_QUANTIZER = 4;
+// RTM Encode_13 (TileEncoderSeam_48.3)
+/// The quantizer @p quality (QUALITY_MIN to QUALITY_MAX) maps to, linearly: QUALITY_MAX the finest (0), QUALITY_MIN the
+/// coarsest (AV1_QUANTIZER_MAX). The one mapping every tier's AV1 encode takes its step from.
+constexpr std::uint32_t av1_quantizer (std::uint32_t quality) noexcept
+{
+    return (std::uint32_t(QUALITY_MAX) - quality) * AV1_QUANTIZER_MAX / std::uint32_t(QUALITY_MAX - QUALITY_MIN);
+}
+/// The q-index of av1_quantizer(@p quality), as libaom's quantizer_to_qindex gives it, so a device's encode and libaom's
+/// quantize at the same step.
+constexpr std::uint32_t av1_qindex (std::uint32_t quality) noexcept
+{
+    const std::uint32_t quantizer = av1_quantizer(quality);
+    return quantizer >= AV1_QUANTIZER_MAX ? AV1_QINDEX_MAX : quantizer * AV1_QINDEX_PER_QUANTIZER;
+}
 // RTM Encode_16
 /// libaom's fastest speed setting in good-quality mode (0 is its slowest). An encode's effort
 /// counts down from it, so EFFORT_MIN is libaom's 6 and EFFORT_MAX its 0 (decided 2026-11-27):

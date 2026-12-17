@@ -139,8 +139,7 @@ std::vector<std::uint8_t> encode_av1_tile_i420 (std::span<const std::vector<std:
     config.kf_max_dist = settings.key_frame_distance;   // a stack: one key frame, the first plane; one plane: all-intra's 0
     config.g_timebase = {1, TIMEBASE_DENOMINATOR};
     config.rc_end_usage = AOM_Q;             // constant quantizer: quality alone sets the size
-    // Quality 100 is the finest quantizer (0) and quality 1 the coarsest (AV1_QUANTIZER_MAX).
-    const std::uint32_t quantizer = (std::uint32_t(QUALITY_MAX) - quality) * AV1_QUANTIZER_MAX / std::uint32_t(QUALITY_MAX - QUALITY_MIN);
+    const std::uint32_t quantizer = av1_quantizer(quality);
     // Every plane at that quantizer, the key frame included: without the range pinned, libaom's
     // rate control gives a key frame that later planes reference a finer one (found 2026-11-27: a
     // five-plane tissue tile at quality 90 had its key frame at q-index 2 and the rest at 24, 2.63

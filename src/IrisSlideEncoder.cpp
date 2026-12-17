@@ -125,10 +125,6 @@ constexpr std::uint32_t SAMPLE_TILES = 0x80000000u;
 /// The share of a parent's device's slots the admission counts as room, in tenths, DEVICE_SLOTS_ADMITTED_TENTHS / TENTHS:
 /// the rest is kept for the tiles a base row admitted claims later (EncodeTiers_47.11).
 constexpr std::uint64_t TENTHS = 10;
-/// AV1's largest q-index, and the q-index steps one of libaom's quantizer steps spans (its quantizer_to_qindex), for the
-/// devices' encoders, which take a q-index where libaom takes a quantizer.
-constexpr std::uint32_t AV1_QINDEX_MAX = 255;
-constexpr std::uint32_t AV1_QINDEX_PER_QUANTIZER = 4;
 constexpr std::uint64_t DEVICE_SLOTS_ADMITTED_TENTHS = 9;
 /// The base rows of RGB24 tiles the arena holds on the tiers below a parent's device: more than the rows the memory
 /// budget admits at once on the machines measured (2026-12-13), so a claim never finds the arena full.
@@ -828,8 +824,7 @@ _pool           (std::make_unique<Iris::Async::Pool>(desc.concurrency))
         // the parent build's device, then the CPU, unless EncoderDesc::tier asks for one (check_tier refused one this
         // encode cannot take). A tier that cannot start is passed over, the reason
         // kept for the log (tier_fallback): none refuses to encode.
-        const std::uint32_t quantizer = (std::uint32_t(QUALITY_MAX) - std::uint32_t(_desc.quality)) * AV1_QUANTIZER_MAX / std::uint32_t(QUALITY_MAX - QUALITY_MIN);
-        _qindex = quantizer >= AV1_QUANTIZER_MAX ? AV1_QINDEX_MAX : quantizer * AV1_QINDEX_PER_QUANTIZER;   // libaom's quantizer_to_qindex
+        _qindex = av1_qindex(std::uint32_t(_desc.quality));
 #if IRIS_SLIDE_DEVICE_HOOKS
         // RTM Encode_34: a parent's tier holds the tiles through the device hooks, where a base row and what it keeps
         // beside it fit in the hooks' slots at once (the working set below is counted in tiles' pixels, as the slots are).

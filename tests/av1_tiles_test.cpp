@@ -431,6 +431,20 @@ TEST_CASE("Every plane of a stack is coded at the quantizer its quality names, t
     }
 }
 
+TEST_CASE("libaom codes a plane at the q-index av1_qindex gives its quality", "[Encode_13]")
+{
+    // TileEncoderSeam_48.3: one mapping from quality to the quantizer libaom takes and the q-index a device's encoder
+    // takes, so the two tiers quantize at the same step.
+    const auto planes = z_stack();
+    const std::vector<std::span<const std::uint8_t>> one {planes.front()};
+    for (const std::uint32_t quality : {std::uint32_t{IrisSlide::QUALITY_MIN}, 50U, 80U, std::uint32_t{IrisSlide::QUALITY_MAX}}) {
+        INFO("quality " << quality);
+        const auto frames = decode(IrisSlide::encode_av1_tile(one, quality));
+        REQUIRE(frames.size() == 1);
+        CHECK(std::uint32_t(frames.front().q_index) == IrisSlide::av1_qindex(quality));
+    }
+}
+
 TEST_CASE("Every effort encodes a plane at the quantizer its quality names, and an effort above EFFORT_MAX is refused naming it", "[Encode_16]")
 {
     // RTM Encode_16: effort maps to libaom's speed, 6 - effort (D25); one plane keeps the slowest
