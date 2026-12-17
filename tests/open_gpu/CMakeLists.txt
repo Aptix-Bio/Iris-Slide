@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Build_13 (VulkanBasePinned_48.9): a project of no source configured through cmake/OpenGpu.cmake, printing whether
 # the encoder carries src/video-ext/; the open_gpu_* tests in tests/CMakeLists.txt configure it fresh with the option
 # on, off, and on beside a parent build's device. Run as:

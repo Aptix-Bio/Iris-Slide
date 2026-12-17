@@ -283,8 +283,8 @@ foreach(case IN ITEMS "release|Ninja||Release" "kept|Ninja|-DCMAKE_BUILD_TYPE=De
 endforeach()
 # RTM Build_13 (VulkanBasePinned_48.9, ARCHITECTURE D49): the encoder carries src/video-ext/ where IRIS_SLIDE_OPEN_GPU is
 # on, and leaves it out where the option is off or a parent build's device is named, so one Vulkan base is linked.
-foreach(case IN ITEMS "on||ON" "off|-DIRIS_SLIDE_OPEN_GPU=OFF|OFF"
-                      "parent_device|-DIRIS_SLIDE_DEVICE_CMAKE=${CMAKE_CURRENT_SOURCE_DIR}/open_gpu/CMakeLists.txt|OFF")
+foreach(case IN ITEMS "on||Iris-Slide's video extension: ON" "off|-DIRIS_SLIDE_OPEN_GPU=OFF|Iris-Slide's video extension: OFF"
+                      "parent_device|-DIRIS_SLIDE_DEVICE_CMAKE=${CMAKE_CURRENT_SOURCE_DIR}/open_gpu/CMakeLists.txt|left out although IRIS_SLIDE_OPEN_GPU is on.*Iris-Slide's video extension: OFF")
     string(REPLACE "|" ";" case "${case}")
     list(GET case 0 name)
     list(GET case 1 option)
@@ -293,7 +293,7 @@ foreach(case IN ITEMS "on||ON" "off|-DIRIS_SLIDE_OPEN_GPU=OFF|OFF"
              COMMAND ${CMAKE_COMMAND} --fresh ${option} -S ${CMAKE_CURRENT_SOURCE_DIR}/open_gpu
                      -B ${CMAKE_CURRENT_BINARY_DIR}/open_gpu_${name} -DIRIS_SLIDE_SOURCE=${PROJECT_SOURCE_DIR})
     set_tests_properties(open_gpu_${name} PROPERTIES
-        PASS_REGULAR_EXPRESSION "Iris-Slide's video extension: ${expected}" LABELS Build_13)
+        PASS_REGULAR_EXPRESSION "${expected}" LABELS Build_13)
 endforeach()
 add_test(NAME every_test_is_capped
          COMMAND ${CMAKE_COMMAND} -DCTEST=${CMAKE_CTEST_COMMAND} -DBUILD=${PROJECT_BINARY_DIR} -DLIMIT=${IRIS_SLIDE_TEST_TIMEOUT}

@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Aptix Bio
 //
 //  IrisSlideVideoDevice.hpp
 //  RTM Build_13, Encode_41
@@ -9,11 +10,18 @@
 #ifndef IrisSlideVideoDevice_hpp
 #define IrisSlideVideoDevice_hpp
 #include <memory>
+#include <stdexcept>
 
 namespace IrisSlide::VideoExt {
+/// Vulkan video's AV1 encode does not start on this machine; the message names what is missing. Its own type, so the
+/// encoder passes to libaom on this refusal alone, and any other failure stays a failure.
+class VideoUnavailable : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 class Device {
 public:
-    /// The first device, in vk-bootstrap's order, that offers Vulkan video's AV1 encode. Throws std::runtime_error
+    /// The first device, in vk-bootstrap's order, that offers Vulkan video's AV1 encode. Throws VideoUnavailable
     /// beginning "Vulkan video does not start: " and naming what is missing (the Vulkan loader, a driver, a device with
     /// the AV1 encode extensions and feature, or a queue family that encodes AV1), so the encoder passes to libaom.
     Device ();

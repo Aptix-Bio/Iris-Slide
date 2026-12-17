@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Aptix Bio
 //
 //  video_device_test.cpp
 //  RTM Encode_41 (VulkanBasePinned_48.9, ARCHITECTURE D49): the open build's Vulkan video device is refused, naming what
@@ -7,10 +8,12 @@
 //
 #include "video-ext/IrisSlideVideoDevice.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_exception.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 TEST_CASE("With no Vulkan driver the video device is refused naming why", "[.][Encode_41]")
 {
-    REQUIRE_THROWS_WITH(IrisSlide::VideoExt::Device {},
-                        Catch::Matchers::Matches("Vulkan video does not start: no Vulkan (loader|driver|device)\\b.*"));
+    REQUIRE_THROWS_MATCHES(IrisSlide::VideoExt::Device {}, IrisSlide::VideoExt::VideoUnavailable,
+                           Catch::Matchers::MessageMatches(
+                               Catch::Matchers::Matches("Vulkan video does not start: no Vulkan (loader|driver|device)\\b.*")));
 }

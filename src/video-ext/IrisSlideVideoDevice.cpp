@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Aptix Bio
 //
 //  IrisSlideVideoDevice.cpp
 //  RTM Build_13, Encode_41
@@ -11,6 +12,7 @@
 #include <volk.h>          // first: it defines VK_NO_PROTOTYPES before any Vulkan header
 #include <VkBootstrap.h>
 #include <array>
+#include <concepts>
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
@@ -21,10 +23,14 @@ namespace IrisSlide::VideoExt {
 namespace {
 constexpr std::array AV1_ENCODE_EXTENSIONS {
     VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME};
+// Vulkan 1.3, since VK_KHR_video_queue needs synchronization2, which 1.3 makes core.
+constexpr std::uint32_t VULKAN_MAJOR = 1;
+constexpr std::uint32_t VULKAN_MINOR = 3;
+constexpr float ENCODE_QUEUE_PRIORITY = 1.0F;   // the device's one queue
 
 [[noreturn]] void refuse (const std::string& missing)
 {
-    throw std::runtime_error("Vulkan video does not start: " + missing);
+    throw VideoUnavailable("Vulkan video does not start: " + missing);
 }
 
 std::string joined (const std::vector<std::string>& reasons)
@@ -54,21 +60,17 @@ std::optional<std::uint32_t> av1_encode_family (VkPhysicalDevice device)
     return std::nullopt;
 }
 
-// vk-bootstrap's instance and device, each destroyed with its owner.
-struct OwnedInstance {
-    vkb::Instance vkb;
-    explicit OwnedInstance (const vkb::Instance& instance) : vkb(instance) {}
-    ~OwnedInstance () { vkb::destroy_instance(vkb); }
-    OwnedInstance (const OwnedInstance&) = delete;
-    OwnedInstance& operator= (const OwnedInstance&) = delete;
+// A vk-bootstrap object destroyed with its owner by vk-bootstrap's own destroy function.
+template <std::copy_constructible Object, void (*DESTROY)(const Object&)>
+struct Owned {
+    Object vkb;
+    explicit Owned (const Object& object) : vkb(object) {}
+    ~Owned () { DESTROY(vkb); }
+    Owned (const Owned&) = delete;
+    Owned& operator= (const Owned&) = delete;
 };
-struct OwnedDevice {
-    vkb::Device vkb;
-    explicit OwnedDevice (const vkb::Device& device) : vkb(device) {}
-    ~OwnedDevice () { vkb::destroy_device(vkb); }
-    OwnedDevice (const OwnedDevice&) = delete;
-    OwnedDevice& operator= (const OwnedDevice&) = delete;
-};
+using OwnedInstance = Owned<vkb::Instance, vkb::destroy_instance>;
+using OwnedDevice = Owned<vkb::Device, vkb::destroy_device>;
 
 vkb::Instance make_instance ()
 {
@@ -78,12 +80,13 @@ vkb::Instance make_instance ()
     const auto instance = vkb::InstanceBuilder(vkGetInstanceProcAddr)
         .set_app_name("Iris-Slide")
         .set_headless()
-        .require_api_version(1, 3, 0)
+        .require_api_version(VULKAN_MAJOR, VULKAN_MINOR)
         .build();
     if (!instance && instance.vk_result() == VK_ERROR_INCOMPATIBLE_DRIVER)
         refuse("no Vulkan driver (" + instance.error().message() + ")");
     if (!instance)
-        refuse("no Vulkan 1.3 instance (" + instance.error().message() + ")");
+        refuse("no Vulkan " + std::to_string(VULKAN_MAJOR) + "." + std::to_string(VULKAN_MINOR) + " instance ("
+               + instance.error().message() + ")");
     volkLoadInstanceOnly(instance.value().instance);
     return instance.value();
 }
@@ -93,7 +96,7 @@ vkb::Device make_device (const vkb::Instance& instance)
     const VkPhysicalDeviceVideoEncodeAV1FeaturesKHR av1 {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_ENCODE_AV1_FEATURES_KHR, .videoEncodeAV1 = VK_TRUE};
     const auto devices = vkb::PhysicalDeviceSelector(instance)
-        .set_minimum_version(1, 3)
+        .set_minimum_version(VULKAN_MAJOR, VULKAN_MINOR)
         .add_required_extensions(AV1_ENCODE_EXTENSIONS.size(), AV1_ENCODE_EXTENSIONS.data())
         .add_required_extension_features(av1)
         .select_devices();
@@ -107,7 +110,7 @@ vkb::Device make_device (const vkb::Instance& instance)
         if (!family)
             continue;
         const auto device = vkb::DeviceBuilder(candidate)
-            .custom_queue_setup(std::vector {vkb::CustomQueueDescription(*family, std::vector {1.0F})})
+            .custom_queue_setup(std::vector {vkb::CustomQueueDescription(*family, std::vector {ENCODE_QUEUE_PRIORITY})})
             .build();
         if (!device)
             refuse("the device " + candidate.name + " was not made (" + device.error().message() + ")");

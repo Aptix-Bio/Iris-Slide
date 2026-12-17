@@ -49,15 +49,14 @@ set(confined
     # library itself: tests/gpu_device_test.cpp the GPU stages, tests/htj2k_openjpeg_test.cpp the CPU decode against
     # OpenJPEG.
     "Iris-HTJ2K~#include *[<\"]IrisHtj2k~src/IrisSlideSource.cpp,tests/gpu_test_device.hpp,tests/gpu_device_test.cpp,tests/htj2k_openjpeg_test.cpp"
-    # Vulkan: its headers alone, loaded at run time (VK_NO_PROTOTYPES), so no Vulkan library is linked. In the library,
-    # src/video-ext/ alone (ARCHITECTURE D49); one test unit drives Vulkan, the tests' device, through its own entry-point
-    # table.
-    "Vulkan~#include *[<\"]vulkan/~src/video-ext/IrisSlideVideoDevice.cpp,tests/gpu_test_device.cpp"
-    # RTM Build_13 (VulkanBasePinned_48.9, ARCHITECTURE D49): the open build's Vulkan base, vk-bootstrap with volk and
-    # VulkanMemoryAllocator, is reached from src/video-ext/ alone; its interface carries Iris-Slide's plain types.
+    # Vulkan: its headers alone, loaded at run time (VK_NO_PROTOTYPES), so no Vulkan library is linked. The library's
+    # Vulkan code reaches them through volk and vk-bootstrap (src/video-ext/, ARCHITECTURE D49); one test unit drives
+    # Vulkan, the tests' device, through its own entry-point table.
+    "Vulkan~#include *[<\"]vulkan/~tests/gpu_test_device.cpp"
+    # RTM Build_13 (VulkanBasePinned_48.9, ARCHITECTURE D49): the open build's Vulkan base, vk-bootstrap with volk, is
+    # reached from src/video-ext/ alone; its interface carries Iris-Slide's plain types.
     "vk-bootstrap~#include *[<\"]VkBootstrap~src/video-ext/IrisSlideVideoDevice.cpp"
-    "volk~#include *[<\"]volk\\.h~src/video-ext/IrisSlideVideoDevice.cpp"
-    "VulkanMemoryAllocator~#include *[<\"]vk_mem_alloc~src/video-ext/IrisSlideVideoDevice.cpp")
+    "volk~#include *[<\"]volk\\.h~src/video-ext/IrisSlideVideoDevice.cpp")
 
 file(GLOB_RECURSE sources RELATIVE "${SOURCE}"
      "${SOURCE}/src/*.cpp" "${SOURCE}/src/*.hpp" "${SOURCE}/src/*.h" "${SOURCE}/src/*.mm"

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Build_13 (VulkanBasePinned_48.9, ARCHITECTURE D49): whether the encoder carries src/video-ext/, the open build's
 # AV1 encode through Vulkan video on a device vk-bootstrap makes. IRIS_SLIDE_OPEN_GPU asks for it, on by default. A
 # build that names a parent build's device (IRIS_SLIDE_DEVICE_CMAKE) leaves it out and says why, so the open Vulkan base
