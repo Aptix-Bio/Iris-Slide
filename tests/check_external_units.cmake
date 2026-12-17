@@ -65,6 +65,10 @@ set(confined
     "the open build's Vulkan base~#include *[<\"]video-ext/IrisSlideVideoDevicePriv~src/video-ext/IrisSlideVideoDevice.cpp,src/video-ext/IrisSlideVideoNv12.hpp"
     # The RGB to NV12 conversion's pipeline (ZeroCopyTiles_48.13), which brings the base's objects with it: its own unit,
     # the tile encoder that records it, and the test that holds it to the CPU's 4:2:0 on a device made for compute alone.
+    # One unit cannot hold them: that test must record the conversion on a device that has no video encoder, without the
+    # encoder's session, so the conversion is a unit of its own; and its test records commands on the device's objects,
+    # which only the private header defines. The libraries' types stop at src/video-ext/: the encoder reaches the tier
+    # through IrisSlideVideoAv1Tiles.hpp, whose interface carries Iris-Slide's plain types (ARCHITECTURE D49).
     "the GPU's NV12 conversion~#include *[<\"]video-ext/IrisSlideVideoNv12~src/video-ext/IrisSlideVideoNv12.cpp,src/video-ext/IrisSlideVideoAv1Tiles.cpp,tests/video_nv12_test.cpp")
 
 file(GLOB_RECURSE sources RELATIVE "${SOURCE}"

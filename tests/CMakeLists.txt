@@ -99,10 +99,16 @@ if (IRIS_SLIDE_VIDEO_EXT)
     # RTM Encode_42 (ZeroCopyTiles_48.13): the GPU's RGB to NV12 against the CPU's, on a device made for compute alone,
     # where IRIS_SLIDE_GPU_TESTS asks for the tests that need a Vulkan driver.
     if (IRIS_SLIDE_GPU_TESTS)
-        add_test(NAME "The GPU's NV12 of a tile read in place is the CPU's 4:2:0 within one level"
-                 COMMAND IrisSlideTests "The GPU's NV12 of a tile read in place is the CPU's 4:2:0 within one level")
-        set_tests_properties("The GPU's NV12 of a tile read in place is the CPU's 4:2:0 within one level" PROPERTIES
+        add_test(NAME "The GPU's NV12 of a tile read in place is the CPU's 4:2:0"
+                 COMMAND IrisSlideTests "The GPU's NV12 of a tile read in place is the CPU's 4:2:0")
+        set_tests_properties("The GPU's NV12 of a tile read in place is the CPU's 4:2:0" PROPERTIES
             LABELS Encode_42 TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
+        # RTM Encode_40 (GpuEncodeTestsPlaced_48.12): the vulkan tier's stream, where a driver offers AV1 encode; the label
+        # gpu-encode names the case a software driver cannot run.
+        add_test(NAME "Vulkan video encodes a tile in D22's one-plane form at av1_qindex near libaom's quality and the same bytes each run"
+                 COMMAND IrisSlideTests "Vulkan video encodes a tile in D22's one-plane form at av1_qindex near libaom's quality and the same bytes each run")
+        set_tests_properties("Vulkan video encodes a tile in D22's one-plane form at av1_qindex near libaom's quality and the same bytes each run"
+            PROPERTIES LABELS "Encode_40;gpu-encode" TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
     endif()
 endif()
 # RTM Encode_09

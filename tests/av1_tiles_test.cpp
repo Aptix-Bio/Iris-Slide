@@ -13,6 +13,7 @@
 #include <random>
 #include <thread>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -30,6 +31,10 @@
 #include "dav1d_support.hpp"
 #include "encoder_test_support.hpp"
 #include "IrisSlideEncoderCipher.hpp"
+#if IRIS_SLIDE_VIDEO_EXT
+#include <future>
+#include "video-ext/IrisSlideVideoAv1Tiles.hpp"
+#endif
 
 /// EncoderTakesNetwork_32.5: an encode trains the slide's model by default; the cases here are not
 /// about it.
@@ -384,6 +389,66 @@ TEST_CASE("One focal plane is a bare AV1 stream dav1d decodes: BT.601 full range
     const auto source = IrisSlide::tile_to_i420(tile, IrisSlide::TileLayout::RGBA);
     CHECK(luma_psnr(decoded.front().luma, std::span(source).first(SIDE * SIDE)) > LUMA_PSNR_FLOOR_DB);
 }
+
+#if IRIS_SLIDE_VIDEO_EXT
+namespace {
+/// The vulkan tier's stream of @p tile, encoded at q-index @p qindex, from the arena where @p in_arena, else from its pixels.
+std::vector<std::uint8_t> video_stream (IrisSlide::VideoExt::Av1Tiles& tiles, const std::vector<std::uint8_t>& tile, std::uint32_t qindex,
+                                        bool in_arena)
+{
+    std::promise<std::pair<std::vector<std::uint8_t>, std::string>> done;
+    auto encoded = done.get_future();
+    auto on_encoded = [&done](std::vector<std::uint8_t> stream, std::string error) { done.set_value({std::move(stream), std::move(error)}); };
+    if (in_arena) {   // the arena's layout, R, G, B, as a base tile's slot holds it
+        const std::span<std::uint8_t> arena = tiles.arena();
+        for (std::size_t p = 0; p < SIDE * SIDE; ++p) std::memcpy(&arena[p * 3], &tile[p * RGBA], 3);
+        tiles.encode_arena(0, IrisSlide::VideoExt::PixelLayout::RGB, qindex, std::move(on_encoded));
+    } else {
+        tiles.encode_pixels(tile, IrisSlide::VideoExt::PixelLayout::RGBA, qindex, std::move(on_encoded));
+    }
+    auto [stream, error] = encoded.get();
+    INFO(error);
+    REQUIRE(error.empty());
+    return stream;
+}
+} // namespace
+
+// RTM Encode_40 (VideoExtAv1Tiles_48.10): run by hand where a driver offers VK_KHR_video_encode_av1 (GpuEncodeTestsPlaced_48.12).
+TEST_CASE("Vulkan video encodes a tile in D22's one-plane form at av1_qindex near libaom's quality and the same bytes each run", "[.][Encode_40]")
+{
+    // Within this of libaom's luma PSNR on the same tile (VideoExtAv1Tiles_48.10's bound on the slide's tiles).
+    constexpr double PSNR_BELOW_LIBAOM_DB = 0.35;
+    const auto tile = in_focus_tile();
+    IrisSlide::VideoExt::Av1Tiles tiles(IrisSlide::RECUT_TILE, SIDE * SIDE * IrisSlide::RGB_BYTES);
+    const std::uint32_t qindex = IrisSlide::av1_qindex(QUALITY);
+    const auto stream = video_stream(tiles, tile, qindex, false);
+    CHECK(video_stream(tiles, tile, qindex, false) == stream);   // D24, per tier: the same bytes each run
+    CHECK(video_stream(tiles, tile, qindex, true) == stream);    // read in place in the arena, the same pixels and bytes
+    REQUIRE(stream.size() > 2);
+    CHECK(stream[0] == TEMPORAL_DELIMITER_HEADER);
+    CHECK(stream[1] == EMPTY_SIZE);
+    const auto decoded = decode(stream);
+    REQUIRE(decoded.size() == 1);
+    const auto& sequence = decoded.front().sequence;
+    CHECK(sequence.profile == int(IrisSlide::AV1_PROFILE_MAIN));
+    CHECK(sequence.hbd == EIGHT_BIT);
+    CHECK(decoded.front().layout == DAV1D_PIXEL_LAYOUT_I420);
+    CHECK(sequence.mtrx == DAV1D_MC_BT601);
+    CHECK(sequence.color_range == FULL_RANGE);
+    CHECK(sequence.still_picture == 1);
+    CHECK(sequence.reduced_still_picture_header == 0);
+    CHECK(decoded.front().frame_type == DAV1D_FRAME_TYPE_KEY);
+    CHECK(std::uint32_t(decoded.front().q_index) == qindex);
+    const auto source = IrisSlide::tile_to_i420(tile, IrisSlide::TileLayout::RGBA);
+    const std::vector<std::span<const std::uint8_t>> one {tile};
+    const auto libaom = decode(IrisSlide::encode_av1_tile(one, QUALITY));
+    REQUIRE(libaom.size() == 1);
+    const double video_db = luma_psnr(decoded.front().luma, std::span(source).first(SIDE * SIDE));
+    const double libaom_db = luma_psnr(libaom.front().luma, std::span(source).first(SIDE * SIDE));
+    INFO("luma PSNR: Vulkan video " << video_db << " dB, libaom " << libaom_db << " dB; " << stream.size() << " bytes");
+    CHECK(video_db >= libaom_db - PSNR_BELOW_LIBAOM_DB);
+}
+#endif
 
 TEST_CASE("An emulated Z-stack is one AV1 stream: the first plane the key frame, then an inter frame per plane", "[Encode_13]")
 {

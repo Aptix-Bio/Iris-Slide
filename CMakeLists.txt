@@ -246,9 +246,15 @@ if (IRIS_BUILD_ENCODER)
         list(APPEND IrisSlideEncoderDependencies vk-bootstrap::vk-bootstrap volk::volk)
         # RTM Encode_42 (ZeroCopyTiles_48.13): the tile's RGB to NV12 shader, GLSL compiled to SPIR-V by vcpkg's glslang,
         # a host tool linked into nothing, and embedded in a generated header (cmake/embed_spirv.cmake).
-        find_program(IRIS_SLIDE_GLSLANG glslangValidator
-            HINTS "${VCPKG_INSTALLED_DIR}/${VCPKG_HOST_TRIPLET}/tools/glslang" REQUIRED)   # vcpkg's, ahead of a system one
-        set(IrisSlideShaderDir "${CMAKE_BINARY_DIR}/generated/video-ext")
+        # vcpkg's pinned compiler alone (PIPELINE.md rule 1), so the embedded SPIR-V comes from the pinned glslang; a build
+        # with IRIS_SYSTEM_DEPENDENCIES takes the host's.
+        if (IRIS_SYSTEM_DEPENDENCIES)
+            find_program(IRIS_SLIDE_GLSLANG glslangValidator REQUIRED)
+        else()
+            find_program(IRIS_SLIDE_GLSLANG glslangValidator
+                PATHS "${VCPKG_INSTALLED_DIR}/${VCPKG_HOST_TRIPLET}/tools/glslang" NO_DEFAULT_PATH REQUIRED)
+        endif()
+        set(IrisSlideShaderDir "${PROJECT_BINARY_DIR}/generated/video-ext")
         set(IrisSlideNv12Spirv "${IrisSlideShaderDir}/rgb_to_nv12.spv")
         set(IrisSlideNv12Header "${IrisSlideShaderDir}/IrisSlideShaderRgbToNv12.hpp")
         add_custom_command(
@@ -392,7 +398,7 @@ endfunction()
 function(iris_slide_video_ext_settings target)
     target_compile_definitions(${target} PRIVATE IRIS_SLIDE_VIDEO_EXT=$<BOOL:${IRIS_SLIDE_VIDEO_EXT}>)
     if (IRIS_SLIDE_VIDEO_EXT)
-        target_include_directories(${target} PRIVATE "${CMAKE_BINARY_DIR}/generated")
+        target_include_directories(${target} PRIVATE "${PROJECT_BINARY_DIR}/generated")
         add_dependencies(${target} IrisSlideVideoShaders)
     endif()
 endfunction()

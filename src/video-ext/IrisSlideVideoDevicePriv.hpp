@@ -28,8 +28,9 @@
 #include <utility>
 
 namespace IrisSlide::VideoExt {
-/// Throws std::runtime_error naming @p what and @p result where @p result is not VK_SUCCESS: a failure of a device that
-/// started, which the encoder reports as the tile's error and never passes to libaom.
+/// Throws std::runtime_error naming @p what and @p result where @p result is not VK_SUCCESS. While the tier starts, the
+/// AV1 tile encoder turns it into VideoUnavailable, so the encoder passes to libaom; once a tile is in flight, it is that
+/// tile's error.
 void check (VkResult result, const char* what);
 
 /// A vk-bootstrap object destroyed with its owner by vk-bootstrap's own destroy function.

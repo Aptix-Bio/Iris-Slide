@@ -112,16 +112,17 @@ Two of them need more than a line:
 
 ## Builds and their speed
 
-One encoder runs on two kinds of build. Each stage takes the fastest backend its build and machine offer, and every
+One encoder runs on three kinds of build. Each stage takes the fastest backend its build and machine offer, and every
 stage has a CPU backend, so every build encodes every slide.
 
 | Build | Where its stages run |
 |---|---|
 | **CPU only** (any build, any machine; `--tier cpu`) | AV1 through libaom, JPEG through libjpeg-turbo, decoding through dav1d, the model and the layers through Highway's SIMD kernels, and the HTJ2K frames through Iris-HTJ2K's (configured with `-DIRIS_SLIDE_USE_IRIS_HTJ2K=ON`) or OpenJPEG |
+| **GPU (open source)** (the open build, on a GPU whose driver offers Vulkan video's AV1 encode; `--tier vulkan`) | one-plane AV1 tiles through Vulkan video, each tile's 4:2:0 made on the GPU from the tile read where it lies; everything else as the CPU build |
 | **Iris-Core Engine Enhanced (proprietary)** (`--tier parent`) | Iris Slide's encoder built by Iris-Core, Aptix's private rendering engine |
 
 By default an encode takes the fastest of these its build carries that starts on the machine (`--tier first`), and its
-log names the one it took (`tier = parent` or `cpu`); where a faster one was passed over, `tier_fallback`
+log names the one it took (`tier = parent`, `vulkan` or `cpu`); where a faster one was passed over, `tier_fallback`
 says why. `--tier` asks for one.
 
 ![Seconds per GB of HTJ2K source on each build, over 15 slides](figures/encode_speed.svg)

@@ -11,11 +11,18 @@
 #define IrisSlideVideoNv12_hpp
 #include "video-ext/IrisSlideVideoAv1Tiles.hpp"
 #include "video-ext/IrisSlideVideoDevicePriv.hpp"
+#include <cstddef>
 #include <cstdint>
 
 namespace IrisSlide::VideoExt {
 /// The pixels a workgroup of the shader converts: 8 x 8 invocations, each a 4 x 2 block.
 constexpr std::uint32_t NV12_WORKGROUP_PIXELS_ACROSS = 32, NV12_WORKGROUP_PIXELS_DOWN = 16;
+/// A tile's NV12 bytes, @p length pixels a side: its Y plane at a byte a pixel, then U and V interleaved at a quarter
+/// of the pixels each.
+constexpr std::size_t nv12_bytes (std::uint32_t length) noexcept
+{
+    return std::size_t {length} * length * 3 / 2;
+}
 /// Whether the shader takes a tile @p length pixels a side: a positive multiple of its workgroup's width.
 constexpr bool is_nv12_tile_length (std::uint32_t length) noexcept
 {
@@ -31,12 +38,15 @@ public:
     /// The layout of the descriptor set each conversion in flight binds.
     VkDescriptorSetLayout set_layout () const noexcept { return _set_layout.get(); }
     /// Records into @p command the conversion of the tile @p length pixels a side (is_nv12_tile_length), in @p layout,
-    /// at word @p source_word of @p source, into @p nv12 (length² Y bytes, then length²/2 bytes of interleaved U and V);
-    /// @p set, which no submission in flight binds, is written here.
-    void record (VkCommandBuffer command, VkDescriptorSet set, VkBuffer source, std::uint32_t source_word, PixelLayout layout,
+    /// at byte @p source_offset of @p source (a multiple of 4), into @p nv12 (nv12_bytes(length)); @p set, which no
+    /// submission in flight binds, is written here. Only the tile's bytes are bound, from the device's storage-buffer
+    /// alignment below them, so a tile arena of any size binds a range the device's limits take. Throws naming an offset
+    /// that is not a whole word.
+    void record (VkCommandBuffer command, VkDescriptorSet set, VkBuffer source, VkDeviceSize source_offset, PixelLayout layout,
                  VkBuffer nv12, std::uint32_t length) const;
 private:
     const vkb::DispatchTable& _table;
+    VkDeviceSize              _offset_alignment;   // the device's minStorageBufferOffsetAlignment
     OwnedShaderModule         _shader;
     OwnedDescriptorSetLayout  _set_layout;
     OwnedPipelineLayout       _pipeline_layout;

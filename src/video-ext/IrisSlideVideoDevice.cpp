@@ -317,8 +317,12 @@ void Image::reset () noexcept
 
 Allocation::Allocation (VmaAllocator allocator, const VkMemoryRequirements& needs) : _allocator(allocator)
 {
+    // Raw memory names its type by flags: VMA takes its AUTO usages only for a buffer or an image it creates, and refuses
+    // them here with VK_ERROR_FEATURE_NOT_PRESENT (vk_mem_alloc.h 3.4.0, VmaMemoryUsage; found on the RTX 5070,
+    // 2026-12-17). The requirements' memory types bound the choice, and the GPU's own memory is preferred among them.
     VmaAllocationCreateInfo allocation {};
-    allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    allocation.usage = VMA_MEMORY_USAGE_UNKNOWN;
+    allocation.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     check(vmaAllocateMemory(_allocator, &needs, &allocation, &_allocation, &_info), "vmaAllocateMemory");
 }
 

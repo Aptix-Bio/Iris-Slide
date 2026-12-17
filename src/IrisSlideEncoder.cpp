@@ -487,10 +487,19 @@ private:
     void encode_tile (const TilePlace& tile, std::uint32_t slot, std::span<const std::uint8_t> pixels, std::uint32_t sample);
     // RTM Encode_35: a written tile's RGB24 slot handed to the device's AV1 encoder; its completion goes on here.
     void submit_device_tile (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample);
+    /// RTM Encode_35: a device's encode of @p tile delivered, on the pool: its stream, scores and pixels to encoded().
+    void on_device_encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, TileScore score, TileEncoded& delivered);
 #if IRIS_SLIDE_VIDEO_EXT
     /// RTM Encode_40: @p tile encoded by Vulkan video, from its arena @p slot where it has one, else from its RGBA
     /// @p pixels; its completion goes on in encoded(), as the device's does.
     void submit_video_tile (const TilePlace& tile, std::uint32_t slot, std::span<const std::uint8_t> pixels, std::uint32_t sample);
+    /// What the video encoder hands a tile's completion: its stream, or the error met.
+    struct VideoEncoded {
+        std::vector<std::uint8_t> stream;
+        std::string               error;
+    };
+    /// RTM Encode_40: the vulkan tier's encode of @p tile delivered, on the pool: its stream to encoded().
+    void on_video_encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, VideoEncoded& delivered);
     /// RTM Encode_40, Encode_41: the Vulkan video tier started, its tile arena @p arena_bytes; where Vulkan video does not
     /// start, passed over for the CPU with the reason kept for the log, or, asked for outright, refused naming it.
     void start_vulkan_tier (std::size_t arena_bytes);
@@ -783,6 +792,14 @@ private:
         std::atomic_flag called  = ATOMIC_FLAG_INIT;
     };
     std::shared_ptr<CompletionGuard> _completion_guard = std::make_shared<CompletionGuard>();
+    /// Calls @p work with the encoder under @p guard's lock where the encoder is still alive: the start of a completion
+    /// called from a device's or the video encoder's thread, after which the encoder may be gone.
+    template <class Work>
+    static void if_alive (CompletionGuard& guard, Work&& work)
+    {
+        const std::lock_guard lock(guard.mutex);
+        if (guard.encoder != nullptr) work(*guard.encoder);
+    }
     // Declared last, destroyed first: the pool's destructor runs its pending tasks, so nothing
     // above is destroyed while a task can still reach it.
     std::unique_ptr<Iris::Async::Pool> _pool;
@@ -856,23 +873,9 @@ _pool           (std::make_unique<Iris::Async::Pool>(desc.concurrency))
             }
         }
 #endif
-#if IRIS_SLIDE_VIDEO_EXT
-        const bool is_vulkan_wanted = _desc.tier == EncodeTier::FIRST_THAT_STARTS || _desc.tier == EncodeTier::VULKAN;
-        if (!_device_tiles && _desc.encoding == TILE_ENCODING_AV1 && _planes == 1 && is_vulkan_wanted)
-            start_vulkan_tier(slots * slot_bytes);
-#endif
         if (!_device_tiles) {   // the tiers below a parent's device: the tiles' RGB24 in host memory
-#if IRIS_SLIDE_VIDEO_EXT
-            // RTM Encode_42 (ZeroCopyTiles_48.13): on the vulkan tier the arena is the device's host memory, which the GPU
-            // reads each base tile from where the frames' decode wrote it.
-            if (_video) memory = _video->arena();
-#endif
-            if (memory.empty()) {
-                _arena_memory = std::make_unique<std::uint8_t[]>(slots * slot_bytes);
-                memory = std::span<std::uint8_t>(_arena_memory.get(), slots * slot_bytes);
-            }
-            _arena = std::make_unique<TileArena>(memory, slot_bytes);
-            // RTM Encode_11 (D26): the arena is held for the whole encode, beside every base row, so the budget keeps to it.
+            // RTM Encode_11 (D26): the arena is held for the whole encode, beside every base row, so the budget keeps to
+            // it; checked before any memory is taken for it.
             const std::uint64_t arena_bytes = std::uint64_t{slots} * slot_bytes;
             _reserved += arena_bytes;
             _least_needed += arena_bytes;
@@ -880,6 +883,18 @@ _pool           (std::make_unique<Iris::Async::Pool>(desc.concurrency))
                 throw std::runtime_error("a memory budget of " + std::to_string(_budget) + " bytes is below the " +
                                          std::to_string(_least_needed) + " bytes this slide needs at once, its tile arena's " +
                                          std::to_string(arena_bytes) + " among them");
+#if IRIS_SLIDE_VIDEO_EXT
+            // RTM Encode_42 (ZeroCopyTiles_48.13): on the vulkan tier the arena is the device's host memory, which the GPU
+            // reads each base tile from where the frames' decode wrote it.
+            const bool is_vulkan_wanted = _desc.tier == EncodeTier::FIRST_THAT_STARTS || _desc.tier == EncodeTier::VULKAN;
+            if (_desc.encoding == TILE_ENCODING_AV1 && _planes == 1 && is_vulkan_wanted) start_vulkan_tier(slots * slot_bytes);
+            if (_video) memory = _video->arena();
+#endif
+            if (memory.empty()) {
+                _arena_memory = std::make_unique<std::uint8_t[]>(slots * slot_bytes);
+                memory = std::span<std::uint8_t>(_arena_memory.get(), slots * slot_bytes);
+            }
+            _arena = std::make_unique<TileArena>(memory, slot_bytes);
         }
     }
     // 5. The order rows are written in, and a score for each finest-layer tile.
@@ -1914,44 +1929,48 @@ void Encoder_t::submit_device_tile (const TilePlace& tile, std::uint32_t slot, s
     // RTM Encode_34: read in its slot; its pixels come back only where score_wanted asks
     const TileScore score = score_wanted(tile, sample);
     _device_tiles->encode(slot, _qindex, score, [guard = _completion_guard, tile, sample, slot, score](TileEncoded encoded) {
-        const std::lock_guard lock(guard->mutex);
-        Encoder_t* encoder = guard->encoder;
-        if (!encoder) return;
-        auto delivered = std::make_shared<TileEncoded>(std::move(encoded));
-        encoder->issue([encoder, tile, slot, sample, score, delivered] {
-            Encoded result {.stream = Iris::Copy_strong_buffer_from_data(delivered->stream.data(), delivered->stream.size()),
-                            .error = std::move(delivered->error)};
-            if (score != TileScore::NONE && result.error.empty()) {
-                result.squared = delivered->squared;
-                result.tissue = Fidelity::Score {.squared_error = delivered->tissue_squared, .values = delivered->tissue_weight};
-            }
-            const std::span<const std::uint8_t> pixels = delivered->pixels.pixels;   // its source, then its reconstruction
-            constexpr std::size_t TILES_HELD = 2;
-            if (!pixels.empty()) {
-                const auto tile_bytes = std::ptrdiff_t(pixels.size() / TILES_HELD);
-                result.source.assign(pixels.begin(), pixels.begin() + tile_bytes);
-                result.decoded.assign(pixels.begin() + tile_bytes, pixels.end());
-            }
-            delivered->pixels = {};   // the device's memory let go before the tile's work
-            encoder->encoded(tile, slot, sample, std::move(result));
+        if_alive(*guard, [&encoded, tile, sample, slot, score](Encoder_t& alive) {
+            auto delivered = std::make_shared<TileEncoded>(std::move(encoded));
+            alive.issue([encoder = &alive, tile, slot, sample, score, delivered] { encoder->on_device_encoded(tile, slot, sample, score, *delivered); });
         });
     });
 }
 
+void Encoder_t::on_device_encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, TileScore score, TileEncoded& delivered)
+{
+    Encoded result {.stream = Iris::Copy_strong_buffer_from_data(delivered.stream.data(), delivered.stream.size()),
+                    .error = std::move(delivered.error)};
+    if (score != TileScore::NONE && result.error.empty()) {
+        result.squared = delivered.squared;
+        result.tissue = Fidelity::Score {.squared_error = delivered.tissue_squared, .values = delivered.tissue_weight};
+    }
+    const std::span<const std::uint8_t> pixels = delivered.pixels.pixels;   // its source, then its reconstruction
+    constexpr std::size_t TILES_HELD = 2;
+    if (!pixels.empty()) {
+        const auto tile_bytes = std::ptrdiff_t(pixels.size() / TILES_HELD);
+        result.source.assign(pixels.begin(), pixels.begin() + tile_bytes);
+        result.decoded.assign(pixels.begin() + tile_bytes, pixels.end());
+    }
+    delivered.pixels = {};   // the device's memory let go before the tile's work
+    encoded(tile, slot, sample, std::move(result));
+}
+
 #if IRIS_SLIDE_VIDEO_EXT
+void Encoder_t::on_video_encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, VideoEncoded& delivered)
+{
+    Encoded result {.error = std::move(delivered.error)};
+    if (result.error.empty()) result.stream = Iris::Copy_strong_buffer_from_data(delivered.stream.data(), delivered.stream.size());
+    encoded(tile, slot, sample, std::move(result));
+}
+
 void Encoder_t::submit_video_tile (const TilePlace& tile, std::uint32_t slot, std::span<const std::uint8_t> pixels, std::uint32_t sample)
 {
     // The completion, on the video encoder's thread, only queues the rest on the pool, under the guard's lock, as the
     // device's completions do; the tile's slot stays claimed until finish_tile, after encoded(), so the GPU reads it whole.
     auto on_encoded = [guard = _completion_guard, tile, slot, sample](std::vector<std::uint8_t> stream, std::string error) {
-        const std::lock_guard lock(guard->mutex);
-        Encoder_t* encoder = guard->encoder;
-        if (!encoder) return;
-        auto delivered = std::make_shared<std::pair<std::vector<std::uint8_t>, std::string>>(std::move(stream), std::move(error));
-        encoder->issue([encoder, tile, slot, sample, delivered] {
-            Encoded result {.error = std::move(delivered->second)};
-            if (result.error.empty()) result.stream = Iris::Copy_strong_buffer_from_data(delivered->first.data(), delivered->first.size());
-            encoder->encoded(tile, slot, sample, std::move(result));
+        if_alive(*guard, [&stream, &error, tile, slot, sample](Encoder_t& encoder) {
+            auto delivered = std::make_shared<VideoEncoded>(VideoEncoded {.stream = std::move(stream), .error = std::move(error)});
+            encoder.issue([encoder = &encoder, tile, slot, sample, delivered] { encoder->on_video_encoded(tile, slot, sample, *delivered); });
         });
     };
     if (slot != NO_SLOT)   // a base tile, or a sample, read by the GPU where it lies in the arena

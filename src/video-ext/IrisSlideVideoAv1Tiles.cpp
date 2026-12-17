@@ -62,6 +62,14 @@ constexpr ObuType obu_type_of (std::uint8_t header) noexcept
     return ObuType(header >> OBU_TYPE_SHIFT & OBU_TYPE_MASK);
 }
 
+/// What the encode feedback query writes, the flags the query pool names in their bit order, then the query's status
+/// (VK_QUERY_RESULT_WITH_STATUS_BIT_KHR): each a 32-bit value.
+struct Feedback {
+    std::int32_t offset;   // VK_VIDEO_ENCODE_FEEDBACK_BITSTREAM_BUFFER_OFFSET_BIT_KHR: where the frame begins in the stream buffer
+    std::int32_t bytes;    // VK_VIDEO_ENCODE_FEEDBACK_BITSTREAM_BYTES_WRITTEN_BIT_KHR: the frame's bytes
+    std::int32_t status;   // a VkQueryResultStatusKHR
+};
+
 /// A tile waiting for a slot: where its pixels are (an arena offset, or its own copy), how they lie, its q-index and
 /// its completion.
 struct Pending {
@@ -153,7 +161,12 @@ struct Av1Tiles::Impl {
         make_session();
         make_parameters();
         make_pools();
-        _arena = Buffer(_vk._allocator.get(), arena_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::HOST_RANDOM);
+        try {
+            _arena = Buffer(_vk._allocator.get(), arena_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::HOST_RANDOM);
+        } catch (const std::runtime_error& failure) {
+            refuse("the tile arena of " + std::to_string(arena_bytes) + " bytes is not allocated in host memory the device reads ("
+                   + failure.what() + ")");
+        }
         for (Slot& slot : _slots) make_slot(slot);
         _thread = std::thread([this] { run(); });
     }
@@ -178,8 +191,10 @@ struct Av1Tiles::Impl {
         _profile_list.pProfiles = &_profile;
         _caps.pNext = &_encode_caps;
         _encode_caps.pNext = &_av1_caps;
-        check(_vk._instance_table.getPhysicalDeviceVideoCapabilitiesKHR(_physical, &_profile, &_caps),
-              "vkGetPhysicalDeviceVideoCapabilitiesKHR");
+        const VkResult profiled = _vk._instance_table.getPhysicalDeviceVideoCapabilitiesKHR(_physical, &_profile, &_caps);
+        if (profiled != VK_SUCCESS)
+            refuse("the AV1 encoder refuses Main 8-bit 4:2:0 (vkGetPhysicalDeviceVideoCapabilitiesKHR: VkResult "
+                   + std::to_string(int(profiled)) + ")");
         if (_caps.minCodedExtent.width > _length || _caps.minCodedExtent.height > _length || _caps.maxCodedExtent.width < _length ||
             _caps.maxCodedExtent.height < _length)
             refuse("the AV1 encoder refuses " + std::to_string(_length) + "-pixel tiles");
@@ -324,7 +339,7 @@ struct Av1Tiles::Impl {
         const VmaAllocator allocator = _vk._allocator.get();
         const VkDeviceSize pixels = VkDeviceSize {_length} * _length;
         slot.upload = Buffer(allocator, pixels * std::uint8_t(PixelLayout::RGBA), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::HOST_WRITTEN);
-        slot.nv12 = Buffer(allocator, pixels * 3 / 2, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        slot.nv12 = Buffer(allocator, nv12_bytes(_length), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                            Memory::DEVICE_LOCAL);
         // The host reads each tile's stream once, so host-cached memory, which VMA gives random host access.
         slot.stream = Buffer(allocator, _stream_room, VK_BUFFER_USAGE_VIDEO_ENCODE_DST_BIT_KHR, Memory::HOST_RANDOM, &_profile_list);
@@ -414,28 +429,28 @@ struct Av1Tiles::Impl {
         return false;
     }
 
-    /// The slot's tile's pixels, made visible to the GPU: the buffer they are in and their first word there.
-    std::pair<VkBuffer, std::uint32_t> source_of (Slot& slot)
+    /// The slot's tile's pixels, made visible to the GPU: the buffer they are in and their first byte there.
+    std::pair<VkBuffer, VkDeviceSize> source_of (Slot& slot)
     {
         Pending& tile = *slot.tile;
         if (tile.pixels.empty()) {
             const VkDeviceSize bytes = VkDeviceSize {_length} * _length * std::uint8_t(tile.layout);
             _arena.flush(tile.offset, bytes);
-            return {_arena.get(), std::uint32_t(tile.offset / WORD_BYTES)};
+            return {_arena.get(), tile.offset};
         }
         std::memcpy(slot.upload.mapped(), tile.pixels.data(), tile.pixels.size());
         slot.upload.flush(0, tile.pixels.size());
         return {slot.upload.get(), 0};
     }
 
-    void record_conversion (Slot& slot, VkBuffer source, std::uint32_t source_word)
+    void record_conversion (Slot& slot, VkBuffer source, VkDeviceSize source_offset)
     {
         const vkb::DispatchTable& vk = _vk._table;
         const VkCommandBufferBeginInfo begin {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                               .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
         check(vk.resetCommandBuffer(slot.compute, 0), "vkResetCommandBuffer");
         check(vk.beginCommandBuffer(slot.compute, &begin), "vkBeginCommandBuffer");
-        _nv12.record(slot.compute, slot.set, source, source_word, slot.tile->layout, slot.nv12.get(), _length);
+        _nv12.record(slot.compute, slot.set, source, source_offset, slot.tile->layout, slot.nv12.get(), _length);
         // The shader's NV12 copied into the source picture, which the encode then reads.
         const VkBufferMemoryBarrier2 written {.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
                                               .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
@@ -498,12 +513,11 @@ struct Av1Tiles::Impl {
         coding.referenceSlotCount = 1;
         coding.pReferenceSlots = &bound;
         vk.cmdBeginVideoCodingKHR(slot.encode, &coding);
-        if (!_is_reset) {   // the session's first use: reset, then a constant q-index
+        if (!_is_reset) {   // the session's first use: reset, then a constant q-index; submit() marks it reset once submitted
             VkVideoCodingControlInfoKHR control {.sType = VK_STRUCTURE_TYPE_VIDEO_CODING_CONTROL_INFO_KHR};
             control.pNext = &rate;
             control.flags = VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR | VK_VIDEO_CODING_CONTROL_ENCODE_RATE_CONTROL_BIT_KHR;
             vk.cmdControlVideoCodingKHR(slot.encode, &control);
-            _is_reset = true;
         }
         const std::uint32_t qindex = std::clamp(slot.tile->qindex, _av1_caps.minQIndex, _av1_caps.maxQIndex);
         StdVideoAV1Quantization quantization {};
@@ -549,9 +563,10 @@ struct Av1Tiles::Impl {
 
     void submit (Slot& slot) noexcept
     {
+        bool is_converting = false;   // the compute submission is in flight, signaling the slot's semaphore
         try {
-            const auto [source, source_word] = source_of(slot);
-            record_conversion(slot, source, source_word);
+            const auto [source, source_offset] = source_of(slot);
+            record_conversion(slot, source, source_offset);
             record_encode(slot);
             const vkb::DispatchTable& vk = _vk._table;
             const VkCommandBufferSubmitInfo compute {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = slot.compute};
@@ -560,14 +575,35 @@ struct Av1Tiles::Impl {
             const VkSubmitInfo2 convert {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = 1, .pCommandBufferInfos = &compute,
                                          .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &converted};
             check(vk.queueSubmit2(_vk._compute.queue, 1, &convert, VK_NULL_HANDLE), "vkQueueSubmit2 (the tile's NV12)");
+            is_converting = true;
             const VkCommandBufferSubmitInfo encoding {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = slot.encode};
             const VkSubmitInfo2 encode {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = 1, .pWaitSemaphoreInfos = &converted,
                                         .commandBufferInfoCount = 1, .pCommandBufferInfos = &encoding};
             check(vk.queueSubmit2(_encode.queue, 1, &encode, slot.encoded.get()), "vkQueueSubmit2 (the tile's encode)");
+            _is_reset = true;
         } catch (const std::exception& error) {
+            std::string why = std::string("Vulkan video: ") + error.what();
+            if (is_converting) why += settled(slot);
             Pending tile = std::move(*slot.tile);
             slot.tile.reset();
-            tile.done({}, std::string("Vulkan video: ") + error.what());
+            tile.done({}, why);
+        }
+    }
+
+    /// After a conversion submitted with no encode to wait on it: the compute queue drained, so the tile's pixels are no
+    /// longer read and its completion may let them go, and the slot given a fresh semaphore, since the old one is left
+    /// signaled with no wait to unsignal it. Returns what failed, or nothing.
+    std::string settled (Slot& slot) noexcept
+    {
+        try {
+            check(_vk._table.queueWaitIdle(_vk._compute.queue), "vkQueueWaitIdle (the compute queue)");
+            const VkSemaphoreCreateInfo info {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+            VkSemaphore converted = VK_NULL_HANDLE;
+            check(_vk._table.createSemaphore(&info, nullptr, &converted), "vkCreateSemaphore");
+            slot.converted = OwnedSemaphore(_vk._table, converted);
+            return {};
+        } catch (const std::exception& error) {
+            return std::string("; then ") + error.what();
         }
     }
 
@@ -580,13 +616,16 @@ struct Av1Tiles::Impl {
             const VkFence fence = slot.encoded.get();
             check(vk.waitForFences(1, &fence, VK_TRUE, FENCE_TIMEOUT_NS), "vkWaitForFences (60 s)");
             check(vk.resetFences(1, &fence), "vkResetFences");
-            std::array<std::int32_t, 3> result {};   // the stream's offset, its bytes, and the query's status
-            check(vk.getQueryPoolResults(slot.query.get(), 0, 1, sizeof(result), result.data(), sizeof(result),
+            Feedback feedback {};
+            check(vk.getQueryPoolResults(slot.query.get(), 0, 1, sizeof(feedback), &feedback, sizeof(feedback),
                                          VK_QUERY_RESULT_WITH_STATUS_BIT_KHR),
                   "vkGetQueryPoolResults");
-            const auto offset = std::uint32_t(result[0]), bytes = std::uint32_t(result[1]);
-            if (result[2] != VK_QUERY_RESULT_STATUS_COMPLETE_KHR || bytes == 0)
-                throw std::runtime_error("the tile's encode ended with query status " + std::to_string(result[2]));
+            if (feedback.status != VK_QUERY_RESULT_STATUS_COMPLETE_KHR)
+                throw std::runtime_error("the tile's encode ended with query status " + std::to_string(feedback.status));
+            if (feedback.offset < 0 || feedback.bytes <= 0 || VkDeviceSize(feedback.offset) + VkDeviceSize(feedback.bytes) > _stream_room)
+                throw std::runtime_error("the encode reports " + std::to_string(feedback.bytes) + " bytes at offset " + std::to_string(feedback.offset)
+                                         + ", outside the stream's " + std::to_string(_stream_room) + " bytes of room");
+            const auto offset = std::uint32_t(feedback.offset), bytes = std::uint32_t(feedback.bytes);
             slot.stream.invalidate(offset, bytes);
             const std::uint8_t* frame = slot.stream.mapped() + offset;
             // The stream opens with a temporal delimiter and the sequence header, each added where the driver wrote none;
@@ -595,8 +634,9 @@ struct Av1Tiles::Impl {
             stream.reserve(TEMPORAL_DELIMITER.size() + _sequence_header.size() + bytes);
             const bool has_delimiter = bytes >= TEMPORAL_DELIMITER.size() && std::equal(TEMPORAL_DELIMITER.begin(), TEMPORAL_DELIMITER.end(), frame);
             if (!has_delimiter) stream.insert(stream.end(), TEMPORAL_DELIMITER.begin(), TEMPORAL_DELIMITER.end());
-            const std::uint8_t first_header = frame[has_delimiter ? TEMPORAL_DELIMITER.size() : 0];
-            if (obu_type_of(first_header) != ObuType::SEQUENCE_HEADER) stream.insert(stream.end(), _sequence_header.begin(), _sequence_header.end());
+            const std::size_t first_obu = has_delimiter ? TEMPORAL_DELIMITER.size() : 0;
+            if (first_obu >= bytes) throw std::runtime_error("the encode wrote a temporal delimiter and no frame");
+            if (obu_type_of(frame[first_obu]) != ObuType::SEQUENCE_HEADER) stream.insert(stream.end(), _sequence_header.begin(), _sequence_header.end());
             stream.insert(stream.end(), frame, frame + bytes);
             tile.done(std::move(stream), {});
         } catch (const std::exception& error) {
@@ -612,7 +652,26 @@ struct Av1Tiles::Impl {
     }
 };
 
-Av1Tiles::Av1Tiles (std::uint32_t tile_length, std::size_t arena_bytes) : _impl(std::make_unique<Impl>(tile_length, arena_bytes)) {}
+namespace {
+/// The encoder made, any failure while it starts being Vulkan video not starting on this machine (a driver whose session,
+/// memory or parameters fail), so the encoder passes to libaom naming it (OpenGpuFallback_48.11). A refusal of the
+/// caller's arguments stays std::invalid_argument.
+template <class Impl>
+std::unique_ptr<Impl> started (std::uint32_t tile_length, std::size_t arena_bytes)
+{
+    try {
+        return std::make_unique<Impl>(tile_length, arena_bytes);
+    } catch (const VideoUnavailable&) {
+        throw;
+    } catch (const std::invalid_argument&) {
+        throw;
+    } catch (const std::runtime_error& failure) {
+        refuse(failure.what());
+    }
+}
+} // namespace
+
+Av1Tiles::Av1Tiles (std::uint32_t tile_length, std::size_t arena_bytes) : _impl(started<Impl>(tile_length, arena_bytes)) {}
 Av1Tiles::~Av1Tiles () = default;
 
 std::span<std::uint8_t> Av1Tiles::arena () const noexcept
