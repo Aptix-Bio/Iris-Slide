@@ -85,8 +85,8 @@ enum class TileWriteOrder : std::uint8_t {
 enum class EncodeTier : std::uint8_t {
     FIRST_THAT_STARTS,
     PARENT,
-    VULKAN,
     CPU,
+    VULKAN,   // added 2026-12-17 after CPU, so no earlier value is renumbered
 };
 
 // RTM Api_12
