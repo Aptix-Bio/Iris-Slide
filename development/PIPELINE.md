@@ -32,7 +32,8 @@ flowchart LR
    is the test goldens' (rule 11). The library, the
    encoder, the Python modules and the JavaScript module share it; a CMake
    option selects a manifest feature (`library`, `encoder`,
-   `python`, `tests`).
+   `python`, `tests`; `open-gpu`, which `IRIS_SLIDE_OPEN_GPU` selects, on by default, for the open
+   build's Vulkan video encode in `src/video-ext/`, ARCHITECTURE D49).
 2. **vcpkg is pinned by its baseline.** `builtin-baseline` is the one vcpkg
    commit. The toolchain fetches vcpkg at it into `dependencies/vcpkg`
    (`scripts/bootstrap_vcpkg.cmake`) and refuses a vcpkg at another commit,
@@ -288,6 +289,8 @@ and from each upstream's release.
 | OpenJPEG | 2.5.4 (override, feature `encoder`, no default features) | — | vcpkg baseline; BSD-2-Clause; decodes JPEG 2000 and, since 2.5.0, HTJ2K (OpenJPEG NEWS, https://github.com/uclouvain/openjpeg/blob/v2.5.4/NEWS.md, read 2026-11-27); released September 2025 (ARCHITECTURE D17) |
 | ONNX | 1.19.0 (override, feature `encoder`; with protobuf 6.33.4#2 (override) and its abseil 20260107.1#3 from the baseline) | — | vcpkg baseline (`versions/o-/onnx.json`, `versions/p-/protobuf.json`, read 2026-12-11); Apache-2.0 (ONNX), BSD-3-Clause (protobuf), Apache-2.0 (abseil); the encoder writes the slide's model as ONNX's own `ModelProto` (OnnxThroughOnnx_45.20), in place of a protobuf writer of Iris-Slide's own; ONNX Runtime's own writer orders a model's initializers differently run to run (measured 2026-12-11), which would break byte-identical encodes (D24); a reader of slides links neither; vcpkg needs `pkg-config` to build abseil |
 | Vulkan-Headers | 1.4.363.0 (override) | vulkan-sdk-1.4.363.0 | vcpkg baseline |
+| vk-bootstrap | 1.4.363 (override, feature `open-gpu`) | — | vcpkg baseline (`ports/vk-bootstrap`: charles-lunarg/vk-bootstrap, tag v1.4.363, the archive's SHA-512 checked; read 2026-12-17); MIT (https://github.com/charles-lunarg/vk-bootstrap/blob/v1.4.363/LICENSE.txt); makes the open build's Vulkan device in `src/video-ext/` (ARCHITECTURE D49), loading no Vulkan library itself once handed volk's `vkGetInstanceProcAddr` |
+| volk | 1.4.363.0 (override, feature `open-gpu`) | — | vcpkg baseline (`ports/volk`: zeux/volk, tag vulkan-sdk-1.4.363.0, the archive's SHA-512 checked; read 2026-12-17); MIT; loads the Vulkan loader at run time for `src/video-ext/`, so no target links it |
 | VulkanMemoryAllocator | 3.4.0 (override) | v3.4.0 | vcpkg baseline |
 | GLM | 1.0.3 (override) | 1.0.3 | vcpkg baseline |
 | pybind11 | 3.1.0 (overlay: vcpkg's port without its python3 dependency) | v3.1.0 | vcpkg baseline; the archive's SHA-512 is vcpkg's |

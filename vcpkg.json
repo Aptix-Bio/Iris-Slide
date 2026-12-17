@@ -62,6 +62,13 @@
         }
       ]
     },
+    "open-gpu": {
+      "description": "The open build's AV1 encode through Vulkan video (IRIS_SLIDE_OPEN_GPU, on by default; src/video-ext/): vk-bootstrap makes its device, volk loads Vulkan at run time",
+      "dependencies": [
+        "vk-bootstrap",
+        "volk"
+      ]
+    },
     "python": {
       "description": "The Python modules (IRIS_BUILD_PYTHON=ON): pybind11, its headers and CMake files only (ports/pybind11)",
       "dependencies": [
@@ -132,6 +139,14 @@
       "name": "protobuf",
       "version": "6.33.4",
       "port-version": 2
+    },
+    {
+      "name": "vk-bootstrap",
+      "version": "1.4.363"
+    },
+    {
+      "name": "volk",
+      "version": "1.4.363.0"
     },
     {
       "name": "vulkan-headers",

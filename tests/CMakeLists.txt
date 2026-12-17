@@ -28,6 +28,10 @@ if (IRIS_BUILD_ENCODER)
                    # RTM Decode_15: Iris-HTJ2K's kernels, from its package, against OpenJPEG (AgainstOpenJpeg_46.1)
                    htj2k_openjpeg_test.cpp)
     set(test_dependencies ${IrisSlideEncoderDependencies} Iris::Htj2k)
+    # RTM Encode_41 (VulkanBasePinned_48.9): the open build's Vulkan video device, where the encoder carries it.
+    if (IRIS_SLIDE_VIDEO_EXT)
+        target_sources(IrisSlideTests PRIVATE video_device_test.cpp)
+    endif()
     # OneUnitAbi_45.33: the one test translation unit that includes ONNX Runtime's headers.
     if (IRIS_SLIDE_ONNX_RUNTIME)
         target_sources(IrisSlideTests PRIVATE onnx_test_support.cpp)
@@ -79,6 +83,15 @@ if (IRIS_BUILD_ENCODER AND IRIS_SLIDE_GPU_TESTS AND IRIS_SLIDE_USE_IRIS_HTJ2K)
              COMMAND IrisSlideGpuDeviceTests "With no Vulkan driver the device is not made and a warning says why")
     set_tests_properties("With no Vulkan driver the device is not made and a warning says why" PROPERTIES
         ENVIRONMENT "VK_DRIVER_FILES=${no_driver};VK_ICD_FILENAMES=${no_driver}" TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
+endif()
+# RTM Encode_41 (VulkanBasePinned_48.9): the video device's refusal with no driver, the case hidden from discovery and
+# run with the loader pointed at a driver manifest that does not exist, as the tests' device's case above is.
+if (IRIS_SLIDE_VIDEO_EXT)
+    set(no_video_driver "${CMAKE_CURRENT_BINARY_DIR}/no_such_driver.json")
+    add_test(NAME "With no Vulkan driver the video device is refused naming why"
+             COMMAND IrisSlideTests "With no Vulkan driver the video device is refused naming why")
+    set_tests_properties("With no Vulkan driver the video device is refused naming why" PROPERTIES
+        ENVIRONMENT "VK_DRIVER_FILES=${no_video_driver};VK_ICD_FILENAMES=${no_video_driver}" LABELS Encode_41)
 endif()
 # RTM Encode_09
 # CommandLine_24.13: the command line refuses what it cannot convert by name, before any encode:
@@ -267,6 +280,20 @@ foreach(case IN ITEMS "release|Ninja||Release" "kept|Ninja|-DCMAKE_BUILD_TYPE=De
                      -B ${CMAKE_CURRENT_BINARY_DIR}/default_build_type_${name} -DIRIS_SLIDE_SOURCE=${PROJECT_SOURCE_DIR})
     set_tests_properties(default_build_type_${name} PROPERTIES
         PASS_REGULAR_EXPRESSION "Iris-Slide's build type: '${expected}'" ENVIRONMENT "CMAKE_BUILD_TYPE=" LABELS Build_11)
+endforeach()
+# RTM Build_13 (VulkanBasePinned_48.9, ARCHITECTURE D49): the encoder carries src/video-ext/ where IRIS_SLIDE_OPEN_GPU is
+# on, and leaves it out where the option is off or a parent build's device is named, so one Vulkan base is linked.
+foreach(case IN ITEMS "on||ON" "off|-DIRIS_SLIDE_OPEN_GPU=OFF|OFF"
+                      "parent_device|-DIRIS_SLIDE_DEVICE_CMAKE=${CMAKE_CURRENT_SOURCE_DIR}/open_gpu/CMakeLists.txt|OFF")
+    string(REPLACE "|" ";" case "${case}")
+    list(GET case 0 name)
+    list(GET case 1 option)
+    list(GET case 2 expected)
+    add_test(NAME open_gpu_${name}
+             COMMAND ${CMAKE_COMMAND} --fresh ${option} -S ${CMAKE_CURRENT_SOURCE_DIR}/open_gpu
+                     -B ${CMAKE_CURRENT_BINARY_DIR}/open_gpu_${name} -DIRIS_SLIDE_SOURCE=${PROJECT_SOURCE_DIR})
+    set_tests_properties(open_gpu_${name} PROPERTIES
+        PASS_REGULAR_EXPRESSION "Iris-Slide's video extension: ${expected}" LABELS Build_13)
 endforeach()
 add_test(NAME every_test_is_capped
          COMMAND ${CMAKE_COMMAND} -DCTEST=${CMAKE_CTEST_COMMAND} -DBUILD=${PROJECT_BINARY_DIR} -DLIMIT=${IRIS_SLIDE_TEST_TIMEOUT}

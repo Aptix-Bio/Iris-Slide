@@ -1,0 +1,128 @@
+//
+//  IrisSlideVideoDevice.cpp
+//  RTM Build_13, Encode_41
+//
+//  The open build's Vulkan device (ARCHITECTURE D49). volk loads the Vulkan loader at run time and hands vk-bootstrap its
+//  vkGetInstanceProcAddr, so one loader serves both and no target links it. vk-bootstrap has no video queue type (its
+//  QueueType is present, graphics, compute or transfer), so the device's queue family is chosen here from each family's
+//  video properties and created through vk-bootstrap's custom queue setup.
+//
+#include "video-ext/IrisSlideVideoDevice.hpp"
+#include <volk.h>          // first: it defines VK_NO_PROTOTYPES before any Vulkan header
+#include <VkBootstrap.h>
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace IrisSlide::VideoExt {
+namespace {
+constexpr std::array AV1_ENCODE_EXTENSIONS {
+    VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME};
+
+[[noreturn]] void refuse (const std::string& missing)
+{
+    throw std::runtime_error("Vulkan video does not start: " + missing);
+}
+
+std::string joined (const std::vector<std::string>& reasons)
+{
+    std::string text;
+    for (const std::string& reason : reasons)
+        text += (text.empty() ? "" : "; ") + reason;
+    return text;
+}
+
+// The first queue family of @p device that encodes AV1 video, or none.
+std::optional<std::uint32_t> av1_encode_family (VkPhysicalDevice device)
+{
+    std::uint32_t count = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties2(device, &count, nullptr);
+    std::vector<VkQueueFamilyVideoPropertiesKHR> video(count, {.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR});
+    std::vector<VkQueueFamilyProperties2> families(count, {.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2});
+    for (std::uint32_t family = 0; family < count; ++family)
+        families[family].pNext = &video[family];
+    vkGetPhysicalDeviceQueueFamilyProperties2(device, &count, families.data());
+    for (std::uint32_t family = 0; family < count; ++family) {
+        const bool encodes = (families[family].queueFamilyProperties.queueFlags & VK_QUEUE_VIDEO_ENCODE_BIT_KHR) != 0;
+        const bool av1 = (video[family].videoCodecOperations & VK_VIDEO_CODEC_OPERATION_ENCODE_AV1_BIT_KHR) != 0;
+        if (encodes && av1)
+            return family;
+    }
+    return std::nullopt;
+}
+
+// vk-bootstrap's instance and device, each destroyed with its owner.
+struct OwnedInstance {
+    vkb::Instance vkb;
+    explicit OwnedInstance (const vkb::Instance& instance) : vkb(instance) {}
+    ~OwnedInstance () { vkb::destroy_instance(vkb); }
+    OwnedInstance (const OwnedInstance&) = delete;
+    OwnedInstance& operator= (const OwnedInstance&) = delete;
+};
+struct OwnedDevice {
+    vkb::Device vkb;
+    explicit OwnedDevice (const vkb::Device& device) : vkb(device) {}
+    ~OwnedDevice () { vkb::destroy_device(vkb); }
+    OwnedDevice (const OwnedDevice&) = delete;
+    OwnedDevice& operator= (const OwnedDevice&) = delete;
+};
+
+vkb::Instance make_instance ()
+{
+    const VkResult loaded = volkInitialize();
+    if (loaded != VK_SUCCESS)
+        refuse("no Vulkan loader (volkInitialize: VkResult " + std::to_string(loaded) + ")");
+    const auto instance = vkb::InstanceBuilder(vkGetInstanceProcAddr)
+        .set_app_name("Iris-Slide")
+        .set_headless()
+        .require_api_version(1, 3, 0)
+        .build();
+    if (!instance && instance.vk_result() == VK_ERROR_INCOMPATIBLE_DRIVER)
+        refuse("no Vulkan driver (" + instance.error().message() + ")");
+    if (!instance)
+        refuse("no Vulkan 1.3 instance (" + instance.error().message() + ")");
+    volkLoadInstanceOnly(instance.value().instance);
+    return instance.value();
+}
+
+vkb::Device make_device (const vkb::Instance& instance)
+{
+    const VkPhysicalDeviceVideoEncodeAV1FeaturesKHR av1 {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_ENCODE_AV1_FEATURES_KHR, .videoEncodeAV1 = VK_TRUE};
+    const auto devices = vkb::PhysicalDeviceSelector(instance)
+        .set_minimum_version(1, 3)
+        .add_required_extensions(AV1_ENCODE_EXTENSIONS.size(), AV1_ENCODE_EXTENSIONS.data())
+        .add_required_extension_features(av1)
+        .select_devices();
+    if (!devices && devices.matches_error(vkb::PhysicalDeviceError::no_physical_devices_found))
+        refuse("no Vulkan device");
+    if (!devices)
+        refuse("no Vulkan device offers VK_KHR_video_encode_av1 and its videoEncodeAV1 feature ("
+               + joined(devices.detailed_failure_reasons()) + ")");
+    for (const vkb::PhysicalDevice& candidate : devices.value()) {
+        const std::optional<std::uint32_t> family = av1_encode_family(candidate.physical_device);
+        if (!family)
+            continue;
+        const auto device = vkb::DeviceBuilder(candidate)
+            .custom_queue_setup(std::vector {vkb::CustomQueueDescription(*family, std::vector {1.0F})})
+            .build();
+        if (!device)
+            refuse("the device " + candidate.name + " was not made (" + device.error().message() + ")");
+        return device.value();
+    }
+    refuse("no Vulkan device has a queue family that encodes AV1 video");
+}
+} // namespace
+
+struct Device::Impl {
+    OwnedInstance instance;   // declared first, so it is destroyed after the device made from it
+    OwnedDevice device;
+    Impl () : instance(make_instance()), device(make_device(instance.vkb)) {}
+};
+
+Device::Device () : _impl(std::make_unique<Impl>()) {}
+Device::~Device () = default;
+} // namespace IrisSlide::VideoExt

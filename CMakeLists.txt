@@ -74,6 +74,15 @@ endif()
 if (IRIS_SLIDE_ONNX_RUNTIME)
     list(APPEND VCPKG_MANIFEST_FEATURES onnxruntime)
 endif()
+# RTM Build_13 (VulkanBasePinned_48.9, ARCHITECTURE D49): the open build's AV1 encode through Vulkan video, in
+# src/video-ext/ on a device vk-bootstrap makes (vcpkg.json's open-gpu feature), on by default; left out where a parent
+# build's device is named (cmake/OpenGpu.cmake).
+option(IRIS_SLIDE_OPEN_GPU "The open build's AV1 encode through Vulkan video (src/video-ext/, vcpkg.json's open-gpu feature)" ON)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/OpenGpu.cmake)
+iris_slide_video_ext(IRIS_SLIDE_VIDEO_EXT)
+if (IRIS_SLIDE_VIDEO_EXT)
+    list(APPEND VCPKG_MANIFEST_FEATURES open-gpu)
+endif()
 # RTM Decode_15, Decode_16: Iris-HTJ2K, from its port (ports/iris-htj2k), decodes HTJ2K source frames on the CPU,
 # OpenJPEG decoding any frame it refuses and every JPEG 2000 frame. With IRIS_SLIDE_GPU_TESTS its GPU stages are built
 # too, for the tests alone: they run on the tests' Vulkan device (tests/gpu_test_device.cpp), loaded at run time, and are
@@ -229,6 +238,13 @@ if (IRIS_BUILD_ENCODER)
     find_package(ONNX CONFIG REQUIRED)
     find_package(protobuf CONFIG REQUIRED)
     list(APPEND IrisSlideEncoderDependencies ONNX::onnx ONNX::onnx_proto protobuf::libprotobuf)
+    # RTM Build_13 (VulkanBasePinned_48.9, ARCHITECTURE D49): vk-bootstrap and volk, for src/video-ext/ alone; volk loads
+    # the Vulkan loader at run time, so no target links it.
+    if (IRIS_SLIDE_VIDEO_EXT)
+        find_package(vk-bootstrap CONFIG REQUIRED)
+        find_package(volk CONFIG REQUIRED)
+        list(APPEND IrisSlideEncoderDependencies vk-bootstrap::vk-bootstrap volk::volk)
+    endif()
 endif()
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -309,6 +325,9 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideModelGraph.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideCodebook.cpp
 )
+if (IRIS_SLIDE_VIDEO_EXT)
+    list(APPEND IrisSlideEncoderSources ${SLIDE_SOURCE_DIR}/video-ext/IrisSlideVideoDevice.cpp)
+endif()
 if (IRIS_SLIDE_ONNX_RUNTIME)
     list(APPEND IrisSlideEncoderSources ${SLIDE_SOURCE_DIR}/IrisSlideModelValidation.cpp)
     list(APPEND IrisSlideSources ${SLIDE_SOURCE_DIR}/IrisSlideOnnx.cpp)
