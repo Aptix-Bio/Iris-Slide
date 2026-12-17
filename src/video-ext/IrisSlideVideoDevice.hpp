@@ -23,7 +23,9 @@ class Device {
 public:
     /// The first device, in vk-bootstrap's order, that offers Vulkan video's AV1 encode. Throws VideoUnavailable
     /// beginning "Vulkan video does not start: " and naming what is missing (the Vulkan loader, a driver, a device with
-    /// the AV1 encode extensions and feature, or a queue family that encodes AV1), so the encoder passes to libaom.
+    /// the AV1 encode extensions and feature, or a queue family that encodes AV1), so the encoder passes to libaom. The
+    /// Vulkan loader is loaded once for the process, so a process that found none refuses every later device until it
+    /// restarts.
     Device ();
     ~Device ();
     Device (const Device&) = delete;

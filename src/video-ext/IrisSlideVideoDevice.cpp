@@ -3,8 +3,8 @@
 //  IrisSlideVideoDevice.cpp
 //  RTM Build_13, Encode_41
 //
-//  The open build's Vulkan device (ARCHITECTURE D49). volk loads the Vulkan loader once a process, at run time, and hands
-//  vk-bootstrap its vkGetInstanceProcAddr, so one loader serves both and no target links it. Instance functions are
+//  The open build's Vulkan device (ARCHITECTURE D49). volk loads the Vulkan loader at run time, held by one RAII owner
+//  for the process, and hands vk-bootstrap its vkGetInstanceProcAddr, so one loader serves both and no target links it. Instance functions are
 //  called through vk-bootstrap's table of each instance, so no device rewrites a pointer another device's thread reads.
 //  vk-bootstrap has no video queue type (its QueueType is present, graphics, compute or transfer), so the device's queue
 //  family is chosen here from each family's video properties and created through vk-bootstrap's custom queue setup.
@@ -73,11 +73,36 @@ struct Owned {
 using OwnedInstance = Owned<vkb::Instance, vkb::destroy_instance>;
 using OwnedDevice = Owned<vkb::Device, vkb::destroy_device>;
 
+// volk's Vulkan loader: loaded by volkInitialize in the constructor and freed by volkFinalize in the destructor. One lives
+// for the process, in process_loader(), since vk-bootstrap keeps the first vkGetInstanceProcAddr it is handed for the
+// process (its VulkanFunctions::init_vulkan_funcs), so a loader freed and loaded again would leave vk-bootstrap calling
+// into the freed library. It is made at the first device, after which vk-bootstrap's own static is made, so at exit
+// vk-bootstrap's is destroyed first and this one frees the loader last. A failed load stays failed for the process.
+class Loader {
+public:
+    Loader () : _status(volkInitialize()) {}
+    ~Loader ()
+    {
+        if (_status == VK_SUCCESS)
+            volkFinalize();
+    }
+    Loader (const Loader&) = delete;
+    Loader& operator= (const Loader&) = delete;
+    VkResult status () const noexcept { return _status; }
+private:
+    VkResult _status;
+};
+
+// The process's loader; a function-local static, so the first device's thread makes it and any other waits that once.
+const Loader& process_loader ()
+{
+    static const Loader loader;
+    return loader;
+}
+
 vkb::Instance make_instance ()
 {
-    // The loader is loaded once a process and kept to its end, since volk's pointers are the process's; a magic static
-    // makes the first caller load it while any other thread waits only that once.
-    static const VkResult loaded = volkInitialize();
+    const VkResult loaded = process_loader().status();
     if (loaded != VK_SUCCESS)
         refuse("no Vulkan loader (volkInitialize: VkResult " + std::to_string(loaded) + ")");
     const auto instance = vkb::InstanceBuilder(vkGetInstanceProcAddr)
