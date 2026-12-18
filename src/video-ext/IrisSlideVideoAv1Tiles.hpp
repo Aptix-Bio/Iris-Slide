@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Aptix Bio
 //
 //  IrisSlideVideoAv1Tiles.hpp
-//  RTM Encode_40, Encode_42
+//  RTM Encode_40, Encode_42, Decode_17
 //
 //  One-plane AV1 tiles through Vulkan video (VideoExtAv1Tiles_48.10, ZeroCopyTiles_48.13; ARCHITECTURE D22, D49). A
 //  tile is read where it lies: a base tile in the encoder's tile arena, which is host memory of the device's that the
@@ -11,9 +11,12 @@
 //  still-picture sequence header (still_picture 1, reduced_still_picture_header 0), 8-bit 4:2:0, BT.601 at full range,
 //  and one key frame at a constant q-index.
 //
-//  Threads: encode_arena and encode_pixels may be called from any thread, several at once; each pushes its tile on
-//  Iris::FIFO::Queue and returns. One thread of the encoder's own owns every Vulkan object, waits only on its own fences,
-//  and calls each tile's completion once, from that thread.
+//  The same device decodes HTJ2K source frames into the arena (decode_frames, OpenGpuVulkan_48.8): Iris-HTJ2K's GPU stages
+//  run on it, and the GPU copies each decoded frame's pieces into the base tiles' slots, where the encode then reads them.
+//
+//  Threads: encode_arena, encode_pixels and decode_frames may be called from any thread, several at once; each pushes its
+//  work on Iris::FIFO::Queue and returns. One thread of the encoder's own owns every Vulkan object, waits only on its own
+//  fences, and calls each completion once, from that thread.
 //
 #ifndef IrisSlideVideoAv1Tiles_hpp
 #define IrisSlideVideoAv1Tiles_hpp
@@ -30,6 +33,21 @@ using Av1TileDone = std::function<void(std::vector<std::uint8_t> stream, std::st
 /// How a tile's pixels lie, each value its bytes a pixel: R, G, B (the arena's slots) or R, G, B, A (the pyramid's tiles,
 /// the alpha ignored).
 enum class PixelLayout : std::uint8_t { RGB = 3, RGBA = 4 };
+
+/// RTM Decode_17: a rectangle of a decoded frame, @p width x @p height pixels from (@p frame_x, @p frame_y), and where it
+/// lands in the tile arena: its first pixel's byte, and the bytes from one of its rows to the next (RGB, 3 bytes a pixel).
+struct ArenaPiece {
+    std::uint32_t frame_x = 0, frame_y = 0, width = 0, height = 0;
+    std::size_t   arena_offset = 0, arena_pitch = 0;
+};
+/// An HTJ2K frame to decode into the arena: its codestream, which stays as it is until the completion, and its pieces.
+struct ArenaFrame {
+    std::span<const std::uint8_t> codestream;
+    std::vector<ArenaPiece>       pieces;
+};
+/// A batch of frames' decode: for each frame, whether its pieces hold its decode (a frame left undecoded is its caller's to
+/// decode on the CPU), or the error met, with no frame decoded.
+using FramesDone = std::function<void(std::vector<bool> decoded, std::string error)>;
 
 class Av1Tiles {
 public:
@@ -51,6 +69,13 @@ public:
     /// The tile @p pixels, in @p layout, copied and encoded at q-index @p qindex. Throws std::invalid_argument for
     /// pixels that are not a tile's.
     void encode_pixels (std::span<const std::uint8_t> pixels, PixelLayout layout, std::uint32_t qindex, Av1TileDone done);
+    /// RTM Decode_17: whether this build decodes HTJ2K frames on the device (Iris-HTJ2K's GPU stages built in).
+    bool decodes_frames () const noexcept;
+    /// @p frames, each @p columns x @p rows pixels, decoded on the device's compute queue into the arena's pieces they
+    /// name, on the encoder's thread between its tiles; @p done is called once, from that thread. Throws
+    /// std::invalid_argument for a piece not wholly in the arena or outside its frame, or where the build decodes no
+    /// frames.
+    void decode_frames (std::uint32_t columns, std::uint32_t rows, std::vector<ArenaFrame> frames, FramesDone done);
 private:
     struct Impl;
     std::unique_ptr<Impl> _impl;

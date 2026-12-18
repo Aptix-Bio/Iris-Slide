@@ -83,14 +83,15 @@ iris_slide_video_ext(IRIS_SLIDE_VIDEO_EXT)
 if (IRIS_SLIDE_VIDEO_EXT)
     list(APPEND VCPKG_MANIFEST_FEATURES open-gpu)
 endif()
-# RTM Decode_15, Decode_16: Iris-HTJ2K, from its port (ports/iris-htj2k), decodes HTJ2K source frames on the CPU,
-# OpenJPEG decoding any frame it refuses and every JPEG 2000 frame. With IRIS_SLIDE_GPU_TESTS its GPU stages are built
-# too, for the tests alone: they run on the tests' Vulkan device (tests/gpu_test_device.cpp), loaded at run time, and are
-# held to their CPU kernels. The library makes no GPU device (ARCHITECTURE D48).
+# RTM Decode_15, Decode_16, Decode_17: Iris-HTJ2K, from its port (ports/iris-htj2k), decodes HTJ2K source frames on the
+# CPU, OpenJPEG decoding any frame it refuses and every JPEG 2000 frame. Its GPU stages are built where the video extension
+# is (src/video-ext/IrisSlideVideoFrames.cpp runs them on the vulkan tier's device, OpenGpuVulkan_48.8, ARCHITECTURE D49),
+# and with IRIS_SLIDE_GPU_TESTS for the tests' Vulkan device (tests/gpu_test_device.cpp), which holds them to their CPU
+# kernels.
 option(IRIS_SLIDE_USE_IRIS_HTJ2K "Decode HTJ2K source frames with Iris-HTJ2K (vcpkg.json's iris-htj2k feature)" OFF)
 option(IRIS_SLIDE_GPU_TESTS "With IRIS_SLIDE_USE_IRIS_HTJ2K: the tests' Vulkan device, which holds Iris-HTJ2K's GPU stages to their CPU kernels" ON)
 if (IRIS_BUILD_ENCODER AND IRIS_SLIDE_USE_IRIS_HTJ2K)
-    if (IRIS_SLIDE_GPU_TESTS AND IRIS_SLIDE_BUILD_TESTS)
+    if ((IRIS_SLIDE_GPU_TESTS AND IRIS_SLIDE_BUILD_TESTS) OR IRIS_SLIDE_VIDEO_EXT)
         list(APPEND VCPKG_MANIFEST_FEATURES iris-htj2k-gpu)
     else()
         list(APPEND VCPKG_MANIFEST_FEATURES iris-htj2k)
@@ -223,9 +224,9 @@ if (IRIS_BUILD_ENCODER)
         target_link_libraries(IrisSlideHtj2k INTERFACE Iris::Htj2k)
         target_compile_definitions(IrisSlideHtj2k INTERFACE IRIS_SLIDE_IRIS_HTJ2K=1)
         list(APPEND IrisSlideEncoderDependencies IrisSlideHtj2k)
-        if (IRIS_SLIDE_GPU_TESTS AND IRIS_SLIDE_BUILD_TESTS AND NOT IrisHtj2k_GPU)
-            message(FATAL_ERROR "IRIS_SLIDE_GPU_TESTS needs Iris-HTJ2K's GPU stages, which the IrisHtj2k package found "
-                                "(${IrisHtj2k_DIR}) does not carry: its port's gpu feature builds them")
+        if (((IRIS_SLIDE_GPU_TESTS AND IRIS_SLIDE_BUILD_TESTS) OR IRIS_SLIDE_VIDEO_EXT) AND NOT IrisHtj2k_GPU)
+            message(FATAL_ERROR "IRIS_SLIDE_GPU_TESTS and the video extension need Iris-HTJ2K's GPU stages, which the IrisHtj2k "
+                                "package found (${IrisHtj2k_DIR}) does not carry: its port's gpu feature builds them")
         endif()
     endif()
     # RTM Encode_13: libaom encodes AV1 tiles and libyuv converts them to 4:2:0 (ARCHITECTURE D22).
@@ -352,6 +353,10 @@ if (IRIS_SLIDE_VIDEO_EXT)
     list(APPEND IrisSlideEncoderSources ${SLIDE_SOURCE_DIR}/video-ext/IrisSlideVideoDevice.cpp
                                         ${SLIDE_SOURCE_DIR}/video-ext/IrisSlideVideoAv1Tiles.cpp
                                         ${SLIDE_SOURCE_DIR}/video-ext/IrisSlideVideoNv12.cpp)
+    # RTM Decode_17: HTJ2K source frames decoded on the vulkan tier's device, through Iris-HTJ2K's GPU stages.
+    if (IRIS_SLIDE_USE_IRIS_HTJ2K)
+        list(APPEND IrisSlideEncoderSources ${SLIDE_SOURCE_DIR}/video-ext/IrisSlideVideoFrames.cpp)
+    endif()
 endif()
 if (IRIS_SLIDE_ONNX_RUNTIME)
     list(APPEND IrisSlideEncoderSources ${SLIDE_SOURCE_DIR}/IrisSlideModelValidation.cpp)

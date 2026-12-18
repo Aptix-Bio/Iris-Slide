@@ -49,8 +49,9 @@ set(confined
     # offers Iris-HTJ2K's GPU stages, so its interface is Iris-HTJ2K's device types (BufferDesc, Memory, PipelineDesc,
     # Dispatch): tests/gpu_test_device.hpp includes IrisHtj2kDevice.hpp for them. Each test checks one of those against the
     # library itself: tests/gpu_device_test.cpp the GPU stages, tests/htj2k_openjpeg_test.cpp the CPU decode against
-    # OpenJPEG.
-    "Iris-HTJ2K~#include *[<\"]IrisHtj2k~src/IrisSlideSource.cpp,tests/gpu_test_device.hpp,tests/gpu_device_test.cpp,tests/htj2k_openjpeg_test.cpp"
+    # OpenJPEG. RTM Decode_17: src/video-ext/IrisSlideVideoFrames.cpp runs the GPU stages on the vulkan tier's device, its
+    # interface carrying Iris-Slide's plain types (ArenaFrame, ArenaPiece).
+    "Iris-HTJ2K~#include *[<\"]IrisHtj2k~src/IrisSlideSource.cpp,src/video-ext/IrisSlideVideoFrames.cpp,tests/gpu_test_device.hpp,tests/gpu_device_test.cpp,tests/htj2k_openjpeg_test.cpp"
     # Vulkan: its headers alone, loaded at run time (VK_NO_PROTOTYPES), so no Vulkan library is linked. The library's
     # Vulkan code reaches them through volk and vk-bootstrap (src/video-ext/, ARCHITECTURE D49); one test unit drives
     # Vulkan, the tests' device, through its own entry-point table.
@@ -62,7 +63,10 @@ set(confined
     "vk-bootstrap~#include *[<\"]VkBootstrap~src/video-ext/IrisSlideVideoDevicePriv.hpp"
     "volk~#include *[<\"]volk\\.h~src/video-ext/IrisSlideVideoDevicePriv.hpp"
     "VMA~#include *[<\"]vk_mem_alloc~src/video-ext/IrisSlideVideoDevicePriv.hpp"
-    "the open build's Vulkan base~#include *[<\"]video-ext/IrisSlideVideoDevicePriv~src/video-ext/IrisSlideVideoDevice.cpp,src/video-ext/IrisSlideVideoNv12.hpp"
+    "the open build's Vulkan base~#include *[<\"]video-ext/IrisSlideVideoDevicePriv~src/video-ext/IrisSlideVideoDevice.cpp,src/video-ext/IrisSlideVideoNv12.hpp,src/video-ext/IrisSlideVideoFrames.hpp"
+    # RTM Decode_17: the frames' decode on the device, which brings the base's objects with it as the conversion's header
+    # does: its own unit, and the tile encoder whose thread runs it between its tiles.
+    "the device's frame decode~#include *[<\"]video-ext/IrisSlideVideoFrames~src/video-ext/IrisSlideVideoFrames.cpp,src/video-ext/IrisSlideVideoAv1Tiles.cpp"
     # The RGB to NV12 conversion's pipeline (ZeroCopyTiles_48.13), which brings the base's objects with it: its own unit,
     # the tile encoder that records it, and the test that holds it to the CPU's 4:2:0 on a device made for compute alone.
     # One unit cannot hold them: that test must record the conversion on a device that has no video encoder, without the

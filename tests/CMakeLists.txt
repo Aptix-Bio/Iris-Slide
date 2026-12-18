@@ -34,6 +34,10 @@ if (IRIS_BUILD_ENCODER)
     iris_slide_video_ext_settings(IrisSlideTests)
     if (IRIS_SLIDE_VIDEO_EXT)
         target_sources(IrisSlideTests PRIVATE video_device_test.cpp video_nv12_test.cpp)
+        # RTM Decode_17: HTJ2K frames decoded on the vulkan tier's device, where the build carries Iris-HTJ2K's GPU stages.
+        if (IRIS_SLIDE_USE_IRIS_HTJ2K)
+            target_sources(IrisSlideTests PRIVATE video_frames_test.cpp)
+        endif()
     endif()
     # OneUnitAbi_45.33: the one test translation unit that includes ONNX Runtime's headers.
     if (IRIS_SLIDE_ONNX_RUNTIME)
@@ -109,6 +113,16 @@ if (IRIS_SLIDE_VIDEO_EXT)
                  COMMAND IrisSlideTests "Vulkan video encodes a tile in D22's one-plane form at av1_qindex and the same bytes each run")
         set_tests_properties("Vulkan video encodes a tile in D22's one-plane form at av1_qindex and the same bytes each run"
             PROPERTIES LABELS "Encode_40;gpu-encode" TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
+        # RTM Decode_17 (OpenGpuVulkan_48.8): the golden source's HTJ2K frames on the vulkan tier's device, against the CPU's
+        # decode and through an encode, where the build carries Iris-HTJ2K's GPU stages.
+        if (IRIS_SLIDE_USE_IRIS_HTJ2K)
+            foreach(case "Every golden source frame decoded on the vulkan tier's device is the CPU's decode byte for byte"
+                         "An encode of HTJ2K frames on the vulkan tier decodes them on its device and its log names how many")
+                add_test(NAME "${case}" COMMAND IrisSlideTests "${case}")
+                set_tests_properties("${case}" PROPERTIES FIXTURES_REQUIRED decode_goldens LABELS "Decode_17;gpu-encode"
+                                     TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
+            endforeach()
+        endif()
     endif()
 endif()
 # RTM Encode_09

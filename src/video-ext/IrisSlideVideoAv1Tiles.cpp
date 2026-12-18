@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Aptix Bio
 //
 //  IrisSlideVideoAv1Tiles.cpp
-//  RTM Encode_40, Encode_42
+//  RTM Encode_40, Encode_42, Decode_17
 //
 //  One-plane AV1 tiles through VK_KHR_video_encode_av1 (IrisSlideVideoAv1Tiles.hpp). Carried over from the encoder this
 //  build removed with its device (ARCHITECTURE D48): the profile and capability checks, the session and its parameters,
@@ -15,8 +15,14 @@
 //  semaphore its encode submission waits on, so the two queues need no host wait between them. The source picture is
 //  shared by the compute and encode families (VK_SHARING_MODE_CONCURRENT) where they differ, so no ownership moves.
 //
+//  RTM Decode_17: a batch of HTJ2K frames queued beside the tiles is decoded on the same thread, on the compute queue,
+//  into the arena (IrisSlideVideoFrames.hpp), between the tiles it submits.
+//
 #include "video-ext/IrisSlideVideoAv1Tiles.hpp"
 #include "video-ext/IrisSlideVideoNv12.hpp"
+#if IRIS_SLIDE_IRIS_HTJ2K
+#include "video-ext/IrisSlideVideoFrames.hpp"
+#endif
 #include "IrisQueue.hpp"
 
 #include <algorithm>
@@ -27,6 +33,7 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace IrisSlide::VideoExt {
@@ -84,6 +91,23 @@ struct Pending {
     std::uint32_t             qindex = 0;
     Av1TileDone               done;
 };
+#if IRIS_SLIDE_IRIS_HTJ2K
+/// RTM Decode_17: frames laid out for the device on the caller's thread (FrameDecoder::prepare), waiting for the thread,
+/// and their completion.
+struct PendingFrames {
+    PreparedFrames prepared;
+    FramesDone     done;
+};
+// The longest the thread waits on a batch of frames when it has nothing else to do, so a tile queued meanwhile waits at
+// most this long for its submission.
+constexpr std::uint64_t FRAMES_WAIT_NS = 1'000'000;
+#else
+struct PendingFrames {   // never queued: decode_frames refuses where the build decodes no frames
+    FramesDone done;
+};
+#endif
+/// What the thread takes off its queue: a tile, or a batch of frames.
+using Work = std::variant<Pending, PendingFrames>;
 
 /// Marks the sequence header OBU at @p at of @p stream a still picture (still_picture 1): a tile of one focal plane is one
 /// picture, as D22 and libaom's tiles state, and a driver may write 0 whatever the session asked (NVIDIA's driver 610.88,
@@ -149,6 +173,9 @@ struct Av1Tiles::Impl {
     OwnedDescriptorPool      _descriptor_pool;
     OwnedCommandPool         _compute_pool, _encode_pool;
     Buffer                   _arena;
+#if IRIS_SLIDE_IRIS_HTJ2K
+    std::unique_ptr<FrameDecoder> _frames;   // RTM Decode_17: made at the first batch of frames, on the thread
+#endif
 
     /// One tile in flight: its pixels' upload buffer, its NV12, its source picture and reconstruction slot, its stream
     /// and query, its two command buffers, the semaphore between them and the fence after them. Each owner is destroyed
@@ -167,7 +194,7 @@ struct Av1Tiles::Impl {
     };
     std::array<Slot, IN_FLIGHT> _slots;
 
-    Iris::FIFO::Queue<Pending> _pending_tiles;
+    Iris::FIFO::Queue<Work>    _pending_tiles;
     std::atomic<std::uint64_t> _pending {0};
     std::atomic<bool>          _stopping {false};
     std::thread                _thread;   // declared last: started once everything above is made, joined first
@@ -184,7 +211,9 @@ struct Av1Tiles::Impl {
         make_parameters();
         make_pools();
         try {
-            _arena = Buffer(_vk._allocator.get(), arena_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::HOST_RANDOM);
+            // Read by the NV12 shader; written by the GPU's copies of decoded frames' pieces (RTM Decode_17).
+            _arena = Buffer(_vk._allocator.get(), arena_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                            Memory::HOST_RANDOM);
         } catch (const std::runtime_error& failure) {
             refuse("the tile arena of " + std::to_string(arena_bytes) + " bytes is not allocated in host memory the device reads ("
                    + failure.what() + ")");
@@ -412,16 +441,21 @@ struct Av1Tiles::Impl {
 
     void run () noexcept
     {
-        Iris::FIFO::Queue<Pending>::Consumer consumer(_pending_tiles);
+        Iris::FIFO::Queue<Work>::Consumer consumer(_pending_tiles);
         std::size_t next = 0, in_flight = 0;
         for (;;) {
             Slot& slot = _slots[next];
             if (slot.tile) { finish(slot); --in_flight; }
+            pump_frames();   // RTM Decode_17: batches of frames done delivered, queued ones submitted, with no wait
             const std::uint64_t seen = _pending.load();
             std::atomic_thread_fence(std::memory_order_seq_cst);   // IrisQueue.hpp: a consumer about to sleep
-            std::optional<Pending> tile = consumer.pop();
-            if (tile) {
-                slot.tile = std::move(*tile);
+            std::optional<Work> work = consumer.pop();
+            if (work && std::holds_alternative<PendingFrames>(*work)) {   // RTM Decode_17: decoded between the tiles
+                enqueue_frames(std::get<PendingFrames>(*work));
+                continue;
+            }
+            if (work) {
+                slot.tile = std::move(std::get<Pending>(*work));
                 submit(slot);
                 if (slot.tile) ++in_flight;   // a failed submit delivered its tile's error and cleared the slot
                 next = (next + 1) % IN_FLIGHT;
@@ -431,11 +465,55 @@ struct Av1Tiles::Impl {
                 if (finish_oldest(next)) --in_flight;
                 continue;
             }
+            if (is_decoding_frames()) {   // nothing new and no tile in flight: wait a moment on the frames' oldest batch
+                wait_frames();
+                continue;
+            }
             if (_stopping.load()) break;
             _pending.wait(seen);
         }
-        for (std::optional<Pending> tile = consumer.pop(); tile; tile = consumer.pop())
-            tile->done({}, "the Vulkan video AV1 encoder was released before this tile was encoded");
+        constexpr const char* RELEASED = "the Vulkan video AV1 encoder was released before this work was done";
+        for (std::optional<Work> work = consumer.pop(); work; work = consumer.pop()) {
+            if (std::holds_alternative<PendingFrames>(*work)) std::get<PendingFrames>(*work).done({}, RELEASED);
+            else std::get<Pending>(*work).done({}, RELEASED);
+        }
+    }
+
+    // RTM Decode_17: the frames' batches, on this thread alone: queued to the decoder (made at the first), its finished
+    // batches delivered and its queued ones submitted between the tiles, and a short wait on them when nothing else waits.
+    void enqueue_frames (PendingFrames& frames) noexcept
+    {
+#if IRIS_SLIDE_IRIS_HTJ2K
+        try {
+            if (!_frames) _frames = std::make_unique<FrameDecoder>(_vk);
+            _frames->enqueue(std::move(frames.prepared), std::move(frames.done));
+            _frames->pump(_arena);
+        } catch (const std::exception& error) {
+            if (frames.done) frames.done({}, std::string("Vulkan: ") + error.what());
+        }
+#else
+        frames.done({}, "this build decodes no frames on the device");
+#endif
+    }
+    void pump_frames () noexcept
+    {
+#if IRIS_SLIDE_IRIS_HTJ2K
+        if (_frames) _frames->pump(_arena);
+#endif
+    }
+    bool is_decoding_frames () const noexcept
+    {
+#if IRIS_SLIDE_IRIS_HTJ2K
+        return _frames && _frames->is_busy();
+#else
+        return false;
+#endif
+    }
+    void wait_frames () noexcept
+    {
+#if IRIS_SLIDE_IRIS_HTJ2K
+        _frames->wait(_arena, FRAMES_WAIT_NS);
+#endif
     }
 
     /// Delivers the slot in flight submitted longest ago: the first holding a tile after `next`, the slot the next tile
@@ -667,7 +745,7 @@ struct Av1Tiles::Impl {
         }
     }
 
-    void push (Pending&& tile)
+    void push (Work&& tile)
     {
         _pending_tiles.push(std::move(tile));
         _pending.fetch_add(1);   // after the push: the encoder's fence-then-pop sees it, or sees this count change
@@ -718,5 +796,47 @@ void Av1Tiles::encode_pixels (std::span<const std::uint8_t> pixels, PixelLayout 
         throw std::invalid_argument("Vulkan video: a tile takes " + std::to_string(bytes) + " bytes, not " + std::to_string(pixels.size()));
     _impl->push(Pending {.pixels = std::vector<std::uint8_t>(pixels.begin(), pixels.begin() + std::ptrdiff_t(bytes)), .layout = layout,
                          .qindex = qindex, .done = std::move(done)});
+}
+
+bool Av1Tiles::decodes_frames () const noexcept
+{
+#if IRIS_SLIDE_IRIS_HTJ2K
+    return true;
+#else
+    return false;
+#endif
+}
+
+void Av1Tiles::decode_frames (std::uint32_t columns, std::uint32_t rows, std::vector<ArenaFrame> frames, FramesDone done)
+{
+    if (!decodes_frames()) throw std::invalid_argument("Vulkan: this build decodes no frames on the device (Iris-HTJ2K's GPU stages)");
+    // Each piece within its frame and wholly in the arena, its rows apart by at least its width.
+    const std::size_t arena_bytes = _impl->_arena.bytes();
+    for (const ArenaFrame& frame : frames)
+        for (const ArenaPiece& piece : frame.pieces) {
+            const std::size_t row_bytes = std::size_t {piece.width} * std::uint8_t(PixelLayout::RGB);
+            // Short-circuited in this order, so the last test divides by a pitch of at least one row and subtracts nothing past 0.
+            const bool is_placed = piece.width != 0 && piece.height != 0 && piece.frame_x <= columns && columns - piece.frame_x >= piece.width
+                                && piece.frame_y <= rows && rows - piece.frame_y >= piece.height && piece.arena_pitch >= row_bytes
+                                && piece.arena_offset <= arena_bytes && arena_bytes - piece.arena_offset >= row_bytes
+                                && (arena_bytes - piece.arena_offset - row_bytes) / piece.arena_pitch >= piece.height - 1;
+            if (!is_placed)
+                throw std::invalid_argument("Vulkan: a piece of " + std::to_string(piece.width) + " x " + std::to_string(piece.height) + " at ("
+                                            + std::to_string(piece.frame_x) + ", " + std::to_string(piece.frame_y) + ") into arena byte "
+                                            + std::to_string(piece.arena_offset) + " is not within its " + std::to_string(columns) + " x "
+                                            + std::to_string(rows) + " frame and the arena of " + std::to_string(arena_bytes) + " bytes");
+        }
+#if IRIS_SLIDE_IRIS_HTJ2K
+    // Laid out here, on the caller's thread, so the device's thread only records and submits; a layout that fails leaves
+    // every frame to the CPU, naming why.
+    PreparedFrames prepared;
+    try {
+        prepared = FrameDecoder::prepare(columns, rows, frames);
+    } catch (const std::runtime_error& failure) {
+        done({}, std::string("Vulkan: ") + failure.what());
+        return;
+    }
+    _impl->push(PendingFrames {.prepared = std::move(prepared), .done = std::move(done)});
+#endif
 }
 } // namespace IrisSlide::VideoExt

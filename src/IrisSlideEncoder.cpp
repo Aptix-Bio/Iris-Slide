@@ -452,13 +452,25 @@ private:
     struct FramesOnDevice;
     void write_frame_row (std::uint32_t frame_row) noexcept;
     /// Adds to @p batch each frame of its row in columns [@p first, @p end) that the source holds as a codestream; a frame it
-    /// holds in another codec is issued to write_frame_pixels. @p joined is scratch for a codestream stored in parts.
+    /// holds in another codec is decoded on the CPU, issued to write_frame_pixels for a parent's device and to frame_task
+    /// otherwise. @p joined is scratch for a codestream stored in parts.
     void collect_frames (FramesOnDevice& batch, std::uint32_t first, std::uint32_t end, std::vector<std::uint8_t>& joined);
     void write_frame_pixels (std::uint32_t frame_column, std::uint32_t frame_row) noexcept;
     /// A batch handed to the device's tiles; under the completion guard's lock, its frames written, or the batch failed.
     void write_frames (const std::shared_ptr<FramesOnDevice>& batch);
     /// Under the completion guard's lock: a batch of a frame row's frames, from `first`, written, or the batch failed.
     void on_frames_written (const std::shared_ptr<FramesOnDevice>& batch, Result result, FramesWritten written) noexcept;
+#if IRIS_SLIDE_VIDEO_EXT
+    /// RTM Decode_17: a frame row's HTJ2K frames decoded on the vulkan tier's device into their tiles' arena slots, one
+    /// batch a row; on_video_frames, on a worker, counts each frame the device decoded and decodes the rest on the CPU.
+    void decode_frame_row_on_video (std::uint32_t frame_row) noexcept;
+    /// A batch's outcome, handed from the tier's thread to a worker.
+    struct VideoFramesDecoded {
+        std::vector<bool> decoded;
+        std::string       error;
+    };
+    void on_video_frames (const FramesOnDevice& batch, const std::vector<bool>& decoded, const std::string& error) noexcept;
+#endif
     /// RTM Encode_34: a tile above the base reduced on the device from its window's slots; on_reduced goes on
     /// with it once it is made, as make_tile goes on with a tile reduced on the CPU.
     void reduce_on_device (const TilePlace& tile);
@@ -689,6 +701,11 @@ private:
     std::optional<DeviceTiles>   _device_tiles;
     EncodeTier                   _tier = EncodeTier::CPU;     // RTM Encode_35: the tier taken, for the log
     std::string                  _tier_fallback;              // why a faster tier was passed over, for the log
+    // RTM Decode_17: the source frames the vulkan tier's device decoded, and why a batch of them fell to the CPU, the
+    // first such reason, kept once, for the log.
+    std::atomic<std::uint64_t>   _frames_on_device {0};
+    std::atomic_flag             _frame_fallback_kept = ATOMIC_FLAG_INIT;
+    std::string                  _frame_decode_fallback;
     // What ran the reference model, and why the device did not where it fell back: the log's, set by its trainer.
     std::shared_ptr<ModelRan>    _model_ran = std::make_shared<ModelRan>();
     // RTM Encode_39: the device's codebook pick, where the reference trainer's device model offers one; the encoder's alone.
@@ -1867,6 +1884,12 @@ void Encoder_t::start_base_row (std::uint32_t base_row)
             issue([this, frame_row] { write_frame_row(frame_row); });
             continue;
         }
+#if IRIS_SLIDE_VIDEO_EXT
+        if (_video && _video->decodes_frames()) {   // RTM Decode_17: the row decoded on the vulkan tier's device
+            issue([this, frame_row] { decode_frame_row_on_video(frame_row); });
+            continue;
+        }
+#endif
         for (std::uint32_t frame_column = 0; frame_column < _frames->frames_across; ++frame_column)
             issue([this, frame_column, frame_row] { frame_task(frame_column, frame_row); });
     }
@@ -2169,8 +2192,9 @@ void Encoder_t::collect_frames (FramesOnDevice& batch, std::uint32_t first, std:
         if (pieces.empty()) continue;
         const std::uint32_t frame_row = batch.frame_row;
         const std::span<const std::uint8_t> codestream = _source->frame_codestream(column, frame_row, 0, joined);
-        if (codestream.empty()) {
-            issue([this, column, frame_row] { write_frame_pixels(column, frame_row); });
+        if (codestream.empty()) {   // a frame of another codec, decoded on the CPU
+            if (_device_tiles) issue([this, column, frame_row] { write_frame_pixels(column, frame_row); });
+            else issue([this, column, frame_row] { frame_task(column, frame_row); });
             continue;
         }
         batch.columns.push_back(column);
@@ -2233,6 +2257,61 @@ void Encoder_t::on_frames_written (const std::shared_ptr<FramesOnDevice>& batch,
         else issue([this, column, row] { write_frame_pixels(column, row); });
     }
 }
+
+#if IRIS_SLIDE_VIDEO_EXT
+void Encoder_t::decode_frame_row_on_video (std::uint32_t frame_row) noexcept
+{
+    // The row's codestreams copied out of the source, so no source memory is read after the worker lets go of it, and each
+    // frame's pieces named by their arena bytes; the worker returns once the batch is queued on the tier's thread.
+    if (_phase.load() != Phase::ACTIVE) return;
+    auto batch = std::make_shared<FramesOnDevice>();
+    batch->frame_row = frame_row;
+    try {
+        std::vector<std::uint8_t> joined;
+        collect_frames(*batch, 0, _frames->frames_across, joined);
+        if (batch->columns.empty()) return;
+        const std::uint32_t across = _layers[0].tiles_across;
+        std::vector<VideoExt::ArenaFrame> frames(batch->columns.size());
+        for (std::size_t at = 0; at < frames.size(); ++at) {
+            frames[at].codestream = batch->owned[at];
+            for (const FramePiece& piece : batch->pieces[at]) {
+                const std::uint32_t slot = _layers[0].rows[piece.tile / across].rgb_slots[piece.tile % across];
+                frames[at].pieces.push_back({.frame_x = piece.frame_x, .frame_y = piece.frame_y, .width = piece.width, .height = piece.height,
+                                             .arena_offset = _arena->offset(slot) + (std::size_t {piece.tile_y} * RECUT_TILE + piece.tile_x) * RGB_BYTES,
+                                             .arena_pitch = std::size_t {RECUT_TILE} * RGB_BYTES});
+            }
+        }
+        // The completion, on the tier's thread, only queues the rest on the pool, under the guard's lock, as a tile's does.
+        _video->decode_frames(_frames->frame_columns, _frames->frame_rows, std::move(frames),
+                              [guard = _completion_guard, batch](std::vector<bool> decoded, std::string error) {
+            if_alive(*guard, [&decoded, &error, &batch](Encoder_t& encoder) {
+                // The outcome handed over whole, as a tile's stream is (VideoEncoded), so the task carries one pointer.
+                auto outcome = std::make_shared<VideoFramesDecoded>(VideoFramesDecoded {.decoded = std::move(decoded), .error = std::move(error)});
+                encoder.issue([encoder = &encoder, batch, outcome] { encoder->on_video_frames(*batch, outcome->decoded, outcome->error); });
+            });
+        });
+    } catch (const std::exception& error) {
+        fail(std::string("frame row ") + std::to_string(frame_row) + " was not handed to the vulkan tier's device: " + error.what());
+    }
+}
+
+void Encoder_t::on_video_frames (const FramesOnDevice& batch, const std::vector<bool>& decoded, const std::string& error) noexcept
+{
+    // A frame the device decoded is counted; one it left, or every frame of a batch it failed, is decoded on the CPU, whose
+    // frame_task writes each of its pieces whole over whatever the device's copy left there, then counts it.
+    if (!error.empty() && !_frame_fallback_kept.test_and_set()) _frame_decode_fallback = error;
+    for (std::size_t at = 0; at < batch.columns.size(); ++at) {
+        const std::uint32_t column = batch.columns[at], row = batch.frame_row;
+        const bool is_decoded = error.empty() && at < decoded.size() && decoded[at];
+        if (!is_decoded) {
+            issue([this, column, row] { frame_task(column, row); });
+            continue;
+        }
+        _frames_on_device.fetch_add(1);
+        issue([this, column, row] { count_frame(column, row); });
+    }
+}
+#endif
 
 void Encoder_t::base_tile_task (std::uint32_t row, std::uint32_t column) noexcept
 {
@@ -2595,6 +2674,12 @@ void Encoder_t::write_log () const
         {"finest_tiles", std::to_string(_finest_scores.size())},
     };
     if (!_tier_fallback.empty()) lines.emplace_back("tier_fallback", _tier_fallback);   // only where a faster tier was passed over
+#if IRIS_SLIDE_VIDEO_EXT
+    if (_video && _frames && _video->decodes_frames()) {   // RTM Decode_17: the source frames the vulkan tier's device decoded
+        lines.emplace_back("frames_on_device", std::to_string(_frames_on_device.load()));
+        if (!_frame_decode_fallback.empty()) lines.emplace_back("frame_decode_fallback", _frame_decode_fallback);
+    }
+#endif
     if (!_model_ran->fallback.empty()) lines.emplace_back("model_fallback", _model_ran->fallback);   // only where the device was not used
     if (!_model.onnx.empty()) {
         lines.emplace_back("training_seconds", decimals(_training_seconds, SECONDS_DIGITS));
