@@ -65,20 +65,23 @@ struct Converter {
     const char*                   name;
     std::size_t                   pixel_bytes;
 };
-Converter converter_of (TileLayout layout)
+Converter converter_of (Iris::Format format)
 {
-    switch (layout) {
-        case TileLayout::RGBA: return {&libyuv::ABGRToJ420, "ABGRToJ420", RGBA_BYTES};
-        case TileLayout::RGB:  return {&libyuv::RAWToJ420, "RAWToJ420", RGB_BYTES};
+    switch (format) {
+        case Iris::FORMAT_R8G8B8A8: return {&libyuv::ABGRToJ420, "ABGRToJ420", RGBA_BYTES};
+        case Iris::FORMAT_R8G8B8:   return {&libyuv::RAWToJ420, "RAWToJ420", RGB_BYTES};
+        case Iris::FORMAT_UNDEFINED:
+        case Iris::FORMAT_B8G8R8:
+        case Iris::FORMAT_B8G8R8A8: break;
     }
-    throw std::invalid_argument("tile layout " + std::to_string(int(layout)) + " is not RGBA or RGB");
+    throw std::invalid_argument("an AV1 tile's format " + std::to_string(int(format)) + " is not FORMAT_R8G8B8A8 or FORMAT_R8G8B8");
 }
 } // namespace
 
 // RTM Encode_13, Encode_35
-std::vector<std::uint8_t> tile_to_i420 (std::span<const std::uint8_t> pixels, TileLayout layout)
+std::vector<std::uint8_t> tile_to_i420 (std::span<const std::uint8_t> pixels, Iris::Format format)
 {
-    const Converter converter = converter_of(layout);
+    const Converter converter = converter_of(format);
     const std::size_t tile_bytes = TILE_PIXELS * converter.pixel_bytes;
     if (pixels.size() != tile_bytes)
         throw std::invalid_argument("an AV1 tile takes " + std::to_string(tile_bytes) + " bytes for libyuv's " + converter.name +
@@ -102,7 +105,7 @@ Av1Settings av1_settings (std::size_t planes, Effort effort) noexcept
 
 // RTM Encode_13
 std::vector<std::uint8_t> encode_av1_tile (std::span<const std::span<const std::uint8_t>> planes, std::uint32_t quality,
-                                           Effort effort)
+                                           Effort effort, Iris::Format format)
 {
     if (planes.empty()) throw std::invalid_argument("an AV1 tile needs at least one focal plane");
     if (quality < std::uint32_t{QUALITY_MIN} || quality > std::uint32_t{QUALITY_MAX})
@@ -113,18 +116,12 @@ std::vector<std::uint8_t> encode_av1_tile (std::span<const std::span<const std::
                                     "-" + std::to_string(int(EFFORT_MAX)));
     std::vector<std::vector<std::uint8_t>> i420;
     i420.reserve(planes.size());
-    for (const auto plane : planes) i420.push_back(tile_to_i420(plane, TileLayout::RGBA));
-    return encode_av1_tile_i420(i420, quality, effort);
-}
-
-std::vector<std::uint8_t> encode_av1_tile_i420 (std::span<const std::vector<std::uint8_t>> i420, std::uint32_t quality, Effort effort)
-{
-    if (i420.empty()) throw std::invalid_argument("an AV1 tile needs at least one focal plane");
-    const std::size_t planes = i420.size();
+    for (const auto plane : planes) i420.push_back(tile_to_i420(plane, format));
+    const std::size_t count = i420.size();
     aom_codec_iface_t* av1 = aom_codec_av1_cx();
     aom_codec_enc_cfg_t config {};
     EncoderContext context;
-    const Av1Settings settings = av1_settings(planes, effort);
+    const Av1Settings settings = av1_settings(count, effort);
     const unsigned usage = settings.usage == Av1Usage::ALL_INTRA ? AOM_USAGE_ALL_INTRA : AOM_USAGE_GOOD_QUALITY;
     check(context.codec, aom_codec_enc_config_default(av1, &config, usage), "aom_codec_enc_config_default");
     config.g_w = RECUT_TILE;
@@ -134,7 +131,7 @@ std::vector<std::uint8_t> encode_av1_tile_i420 (std::span<const std::vector<std:
     config.g_input_bit_depth = AV1_BIT_DEPTH;
     config.g_threads = 1;                    // one thread per tile: the same bytes at any concurrency (D24)
     config.g_lag_in_frames = 0;              // no look-ahead: each plane is emitted as it is given
-    config.g_limit = static_cast<unsigned int>(planes);   // one plane makes a still picture's header
+    config.g_limit = static_cast<unsigned int>(count);   // one plane makes a still picture's header
     config.full_still_picture_hdr = 1;       // that header in full, which every decoder reads (D22)
     config.kf_max_dist = settings.key_frame_distance;   // a stack: one key frame, the first plane; one plane: all-intra's 0
     config.g_timebase = {1, TIMEBASE_DENOMINATOR};
@@ -168,7 +165,7 @@ std::vector<std::uint8_t> encode_av1_tile_i420 (std::span<const std::vector<std:
     }
     check(context.codec, aom_codec_encode(&context.codec, nullptr, 0, FRAME_DURATION, 0), "aom_codec_encode (flush)");
     drain(context.codec, stream);
-    if (stream.empty()) throw std::runtime_error("libaom: the encode of " + std::to_string(planes) + " AV1 plane(s) wrote no bytes");
+    if (stream.empty()) throw std::runtime_error("libaom: the encode of " + std::to_string(count) + " AV1 plane(s) wrote no bytes");
     return stream;
 }
 } // namespace IrisSlide

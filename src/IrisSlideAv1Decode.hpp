@@ -34,6 +34,13 @@ constexpr std::uint16_t shown_plane (std::uint16_t planes) noexcept { return pla
 void decode_av1_tile (std::span<const std::uint8_t> stream, std::uint16_t plane, std::uint32_t length, Iris::Format format,
                       std::span<std::uint8_t> pixels);
 
+/// RTM Encode_45: a tile's NV12 (its luma plane, then blue and red difference interleaved, 8-bit 4:2:0 and BT.601 at full
+/// range, as the vulkan tier reconstructs it) written to @p pixels as length x length pixels of @p format, by the same
+/// conversion as decode_av1_tile's, so the pixels equal its decode of the stream whose reconstruction it is. Throws
+/// std::runtime_error naming an odd length, NV12 of another size, a format that is not an 8-bit RGB or RGBA layout, or
+/// @p pixels too small.
+void nv12_to_pixels (std::span<const std::uint8_t> nv12, std::uint32_t length, Iris::Format format, std::span<std::uint8_t> pixels);
+
 /// One pixel's R, G and B from 8-bit Y, Cb and Cr by ITU-T T.871 (BT.601 at full range), the exact
 /// formula rounded half up and clamped, the same on every build and CPU.
 constexpr std::array<std::uint8_t, RGB_BYTES> rgb_of_ycbcr (std::uint8_t y, std::uint8_t cb, std::uint8_t cr) noexcept;

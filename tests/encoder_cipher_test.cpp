@@ -35,6 +35,9 @@
 #include "IrisSlideGeometry.hpp"
 #include "IrisSlideTiles.hpp"
 #include "IrisSlideEncoderFit.hpp"
+#if IRIS_SLIDE_ONNX_RUNTIME
+#include "IrisSlideOnnx.hpp"
+#endif
 #include "IrisSlideCell.hpp"
 #include "IFE_Bytes.hpp"
 #include "IFE_Parser.hpp"
@@ -746,6 +749,24 @@ TEST_CASE("An encode asked for the fp16 reference model writes its unquantized g
     CHECK(unquantized == std::vector<std::string> {"Conv", "Relu", "Conv"});   // fp16 asked for: Convs
 }
 
+#if IRIS_SLIDE_ONNX_RUNTIME
+// RTM Encode_44 (D49 amended 2026-12-18): the slide's model runs on the device ONNX Runtime's preference takes, a GPU
+// plugin's found beside ONNX Runtime's own library where one lies there, its CPU otherwise, and the log names that provider.
+TEST_CASE("The encoder's model runs on the provider ONNX Runtime prefers and its log names it", "[Encode_44][trains_reference_model]")
+{
+    ScratchFolder folder;
+    const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, {.samples = 8});
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    INFO(progress.error);
+    REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
+    const std::string preferred = IrisSlide::preferred_onnx_provider().name;
+    INFO("ONNX Runtime prefers " << preferred);
+    CHECK_FALSE(preferred.empty());
+    for (const auto& entry : std::filesystem::directory_iterator(folder.path))
+        if (entry.path().extension() == ".log") CHECK(value_of(read_log(entry.path()), "inference_provider") == preferred);
+}
+#endif
+
 TEST_CASE("A Z-stack's log scores its in-focus plane, the one Iris-Slide shows", "[Encode_25]")
 {
     // Decided 2026-12-03: a Z-stack is scored on the plane a viewer opens on (shown_plane, the middle),
@@ -1196,9 +1217,11 @@ TEST_CASE("With validation, the reference model runs in ONNX Runtime as its own 
 
 TEST_CASE("Validation runs the encoder's own inference, ONNX Runtime's run of the slide's graph, for the fp16 and the uint8 model", "[Encode_24][Encode_29]")
 {
-    // OrtInference_45.14: the reference model's inference (model_of) is ONNX Runtime's CPU run of the very graph
-    // validation loads, so validation finds no difference, for either precision; how ONNX Runtime's run agrees
-    // with the model's own arithmetic is model_test.cpp's (the exact integer run, the fp16 run's bar).
+    // OrtInference_45.14: the reference model's inference (model_of) is ONNX Runtime's run of the very graph
+    // validation loads on its CPU, so where ONNX Runtime prefers its CPU validation finds no difference, for either
+    // precision. Where it prefers a GPU plugin (RTM Encode_44), the GPU's arithmetic differs from the CPU's in the last
+    // bits, and validation holds it to the bar it holds every model to (ONNX_RUNTIME_AGREEMENT); how ONNX Runtime's
+    // run agrees with the model's own arithmetic is model_test.cpp's (the exact integer run, the fp16 run's bar).
     namespace N = IrisSlide::Model;
     const ValidationTiles tiles = validation_tiles();
     const auto& decoded = tiles.decoded;
@@ -1207,6 +1230,8 @@ TEST_CASE("Validation runs the encoder's own inference, ONNX Runtime's run of th
     const N::TrainResult result = N::train({.train = train, .tile_length = TILE, .recipe = {.steps = 100, .tiles = 1}, .threads = 4});
     const std::vector<std::span<const std::uint8_t>> calibration {decoded[0]};
     const std::vector<IrisSlide::ModelSample> samples {{.decoded = decoded[1], .source = original[1]}, {.decoded = decoded[0], .source = original[0]}};
+    const bool is_cpu = IrisSlide::preferred_onnx_provider().name == IrisSlide::CPU_PROVIDER;
+    INFO("ONNX Runtime prefers " << IrisSlide::preferred_onnx_provider().name);
     for (const bool quantized : {false, true}) {
         INFO((quantized ? "uint8" : "fp16") << " model");
         const IrisSlide::TrainedModel model = quantized ? IrisSlide::model_of(N::quantize(N::fold(result.weights), calibration, TILE), TILE)
@@ -1226,7 +1251,8 @@ TEST_CASE("Validation runs the encoder's own inference, ONNX Runtime's run of th
         }
         const IrisSlide::ModelValidation found = IrisSlide::validate_model(model, samples, inferred, TILE);
         CHECK(found.samples == 2);
-        CHECK(found.largest_difference == 0.F);
+        if (is_cpu) CHECK(found.largest_difference == 0.F);
+        else CHECK(found.largest_difference <= IrisSlide::ONNX_RUNTIME_AGREEMENT);
     }
 }
 

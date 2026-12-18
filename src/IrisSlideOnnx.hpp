@@ -19,14 +19,30 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <string>
+#include <string_view>
 
 namespace IrisSlide {
-/// Where a session runs: on the device ONNX Runtime prefers, a GPU where it has one (a read), or on
-/// its CPU provider alone, the reference the encoder's validation holds a model to.
+/// Where a session runs: on the device ONNX Runtime prefers, a GPU where a plugin beside its library offers one, else its
+/// CPU at one thread a run (preferred_onnx_provider); or on its CPU provider alone, the reference the encoder's validation
+/// holds a model to.
 enum class OnnxDevice : std::uint8_t {
     CHOSEN_BY_RUNTIME,
     CPU,
 };
+
+// RTM Encode_44 (D49 amended 2026-12-18)
+/// ONNX Runtime's name for its CPU provider, where a session runs when no GPU plugin was taken.
+constexpr std::string_view CPU_PROVIDER = "CPUExecutionProvider";
+/// The provider a CHOSEN_BY_RUNTIME session runs on, and why a GPU was passed over where one was not taken.
+struct OnnxProvider {
+    std::string name;          ///< ONNX Runtime's name for the provider: a GPU plugin's, or CPU_PROVIDER
+    std::string passed_over;   ///< empty where a GPU was taken; else why none was
+};
+/// The provider ONNX Runtime prefers: the first GPU device offered by the execution-provider plugins found beside ONNX
+/// Runtime's own library (each `onnxruntime_providers_*` library there but `_shared`, registered once by its full path,
+/// as ONNX Runtime loads its own providers), else its CPU.
+OnnxProvider preferred_onnx_provider ();
 
 /// A model's ONNX loaded in ONNX Runtime and checked against MODEL_CONTRACT_RGB_CORRECTIONS for tiles
 /// of one length. read_tile runs it from whichever thread reads, with no lock, each call with its own
@@ -49,6 +65,8 @@ public:
     /// value / 255, Model::to_contract), into @p corrections, the same shape, as a device's inference runs them
     /// (TensorInference); throws std::runtime_error naming spans of other sizes or a run that failed.
     void run_tensor (std::uint32_t tiles, std::span<const std::uint16_t> input, std::span<std::uint16_t> corrections) const;
+    /// RTM Encode_44: the provider the session runs on (OnnxProvider::name).
+    const std::string& provider () const noexcept;
 
 private:
     struct Session;

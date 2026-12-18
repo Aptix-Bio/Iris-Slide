@@ -94,17 +94,27 @@ void check_frame (const Dav1dPicture& picture, std::uint32_t length)
                                  ") at full range (" + std::to_string(FULL_RANGE) + ") is read");
 }
 
-void convert (const Dav1dPicture& picture, std::uint32_t length, const Layout& layout, std::uint8_t* out) noexcept
+/// A 4:2:0 picture's planes: its luma rows, and its blue and red difference rows, each chroma sample @p chroma_pitch bytes
+/// from the next along a row (1 in dav1d's planar I420, 2 in NV12's interleaved chroma).
+struct Planes {
+    const std::uint8_t* luma;
+    std::ptrdiff_t      luma_stride;
+    const std::uint8_t* blue;
+    const std::uint8_t* red;
+    std::ptrdiff_t      chroma_stride;
+    std::ptrdiff_t      chroma_pitch;
+};
+
+void convert (const Planes& planes, std::uint32_t length, const Layout& layout, std::uint8_t* out) noexcept
 {
-    // Pre: check_frame passed @p picture; @p out holds length x length pixels of @p layout.
-    const auto* luma = static_cast<const std::uint8_t*>(picture.data[0]);
-    const auto* blue = static_cast<const std::uint8_t*>(picture.data[1]);
-    const auto* red  = static_cast<const std::uint8_t*>(picture.data[2]);
+    // Pre: the planes hold a length x length 4:2:0 picture; @p out holds length x length pixels of @p layout.
+    const std::uint8_t* blue = planes.blue;
+    const std::uint8_t* red  = planes.red;
     for (std::size_t y = 0; y < length; ++y) {
-        const std::uint8_t* row = luma + std::ptrdiff_t(y) * picture.stride[0];
-        const std::ptrdiff_t chroma = std::ptrdiff_t(y / CHROMA_STEP) * picture.stride[1];
+        const std::uint8_t* row = planes.luma + std::ptrdiff_t(y) * planes.luma_stride;
+        const std::ptrdiff_t chroma = std::ptrdiff_t(y / CHROMA_STEP) * planes.chroma_stride;
         for (std::size_t x = 0; x < length; ++x, out += layout.channels) {
-            const std::ptrdiff_t at = chroma + std::ptrdiff_t(x / CHROMA_STEP);
+            const std::ptrdiff_t at = chroma + std::ptrdiff_t(x / CHROMA_STEP) * planes.chroma_pitch;
             const std::array<std::uint8_t, RGB_BYTES> rgb = rgb_of_ycbcr(row[x], blue[at], red[at]);
             if (layout.channels == RGBA_BYTES) out[RGB_BYTES] = ALPHA_OPAQUE;
             out[layout.red]   = rgb[0];
@@ -153,8 +163,30 @@ void decode_av1_tile (std::span<const std::uint8_t> stream, std::uint16_t plane,
         if (got != 0)
             throw std::runtime_error("AV1 tile: dav1d failed at frame " + std::to_string(frames) + " (" + std::to_string(got) + ")");
         check_frame(decoded.picture, length);
-        if (frames == plane) return convert(decoded.picture, length, layout, pixels.data());
+        if (frames == plane) {
+            const Dav1dPicture& got_plane = decoded.picture;
+            const Planes planes {.luma = static_cast<const std::uint8_t*>(got_plane.data[0]), .luma_stride = got_plane.stride[0],
+                                 .blue = static_cast<const std::uint8_t*>(got_plane.data[1]), .red = static_cast<const std::uint8_t*>(got_plane.data[2]),
+                                 .chroma_stride = got_plane.stride[1], .chroma_pitch = 1};
+            return convert(planes, length, layout, pixels.data());
+        }
         ++frames;
     }
+}
+
+// RTM Encode_45
+void nv12_to_pixels (std::span<const std::uint8_t> nv12, std::uint32_t length, Iris::Format format, std::span<std::uint8_t> pixels)
+{
+    const Layout layout = layout_of(format);
+    const std::size_t luma = std::size_t{length} * length, needed = luma * layout.channels;
+    if (length == 0 || length % CHROMA_STEP != 0 || nv12.size() != luma + luma / 2)
+        throw std::runtime_error("NV12 tile: " + std::to_string(nv12.size()) + " bytes, where a tile of " + std::to_string(length) +
+                                 " pixels a side, an even length, takes " + std::to_string(luma + luma / 2));
+    if (pixels.size() < needed)
+        throw std::runtime_error("NV12 tile: " + std::to_string(pixels.size()) + " bytes were given for the " + std::to_string(needed) + " it converts to");
+    const std::uint8_t* chroma = nv12.data() + luma;
+    const Planes planes {.luma = nv12.data(), .luma_stride = std::ptrdiff_t(length), .blue = chroma, .red = chroma + 1,
+                         .chroma_stride = std::ptrdiff_t(length), .chroma_pitch = std::ptrdiff_t(CHROMA_STEP)};
+    convert(planes, length, layout, pixels.data());
 }
 } // namespace IrisSlide

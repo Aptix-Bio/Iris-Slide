@@ -15,6 +15,8 @@
 #include <cstdint>
 
 namespace IrisSlide::VideoExt {
+/// The shader reads its source a 32-bit word at a time, so a tile starts at a whole word.
+constexpr std::uint32_t WORD_BYTES = 4;
 /// The pixels a workgroup of the shader converts: 8 x 8 invocations, each a 4 x 2 block.
 constexpr std::uint32_t NV12_WORKGROUP_PIXELS_ACROSS = 32, NV12_WORKGROUP_PIXELS_DOWN = 16;
 /// A tile's NV12 bytes, @p length pixels a side: its Y plane at a byte a pixel, then U and V interleaved at a quarter
@@ -22,11 +24,6 @@ constexpr std::uint32_t NV12_WORKGROUP_PIXELS_ACROSS = 32, NV12_WORKGROUP_PIXELS
 constexpr std::size_t nv12_bytes (std::uint32_t length) noexcept
 {
     return std::size_t {length} * length * 3 / 2;
-}
-/// Whether the shader takes a tile @p length pixels a side: a positive multiple of its workgroup's width.
-constexpr bool is_nv12_tile_length (std::uint32_t length) noexcept
-{
-    return length > 0 && length % NV12_WORKGROUP_PIXELS_ACROSS == 0;
 }
 
 class Nv12Pass {
@@ -36,21 +33,18 @@ public:
     /// The conversion's pipeline on @p device, which outlives it. Throws naming the failure.
     explicit Nv12Pass (const Device::Impl& device);
     /// The layout of the descriptor set each conversion in flight binds.
-    VkDescriptorSetLayout set_layout () const noexcept { return _set_layout.get(); }
-    /// Records into @p command the conversion of the tile @p length pixels a side (is_nv12_tile_length), in @p layout,
+    VkDescriptorSetLayout set_layout () const noexcept { return _compute.set_layout.get(); }
+    /// Records into @p command the conversion of the tile @p length pixels a side (a whole number of workgroups), in @p format,
     /// at byte @p source_offset of @p source (a multiple of 4), into @p nv12 (nv12_bytes(length)); @p set, which no
     /// submission in flight binds, is written here. Only the tile's bytes are bound, from the device's storage-buffer
     /// alignment below them, so a tile arena of any size binds a range the device's limits take. Throws naming an offset
     /// that is not a whole word.
-    void record (VkCommandBuffer command, VkDescriptorSet set, VkBuffer source, VkDeviceSize source_offset, PixelLayout layout,
+    void record (VkCommandBuffer command, VkDescriptorSet set, VkBuffer source, VkDeviceSize source_offset, Iris::Format format,
                  VkBuffer nv12, std::uint32_t length) const;
 private:
     const vkb::DispatchTable& _table;
     VkDeviceSize              _offset_alignment;   // the device's minStorageBufferOffsetAlignment
-    OwnedShaderModule         _shader;
-    OwnedDescriptorSetLayout  _set_layout;
-    OwnedPipelineLayout       _pipeline_layout;
-    OwnedPipeline             _pipeline;
+    ComputePipeline           _compute;
 };
 } // namespace IrisSlide::VideoExt
 #endif /* IrisSlideVideoNv12_hpp */

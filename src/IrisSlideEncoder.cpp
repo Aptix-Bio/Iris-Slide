@@ -338,6 +338,9 @@ struct Row {
     std::vector<std::atomic<std::uint32_t>> holders;
     std::vector<std::atomic<std::uint32_t>> frames_left;   // RTM Encode_13: a base tile's frames not yet written, + 1 for its row's start
     std::vector<std::uint32_t>              rgb_slots;     // RTM Encode_35: each base tile's RGB24 slot, NO_SLOT once let go
+#if IRIS_SLIDE_VIDEO_EXT
+    std::vector<std::atomic<bool>>          cpu_pixels;    // RTM Encode_42: a base tile some pixel of which the CPU wrote (beyond the slide, or a frame decoded on the CPU)
+#endif
     std::vector<TileSlot>                   device_slots;  // RTM Encode_34: each tile's slot on the device, NO_TILE_SLOT once let go
     std::atomic<std::uint32_t>              tiles_to_make {0};   // the row's tiles not yet made; the last one made marks the row DONE
     std::atomic<Stage>                      stage {Stage::WAITING};
@@ -467,9 +470,9 @@ private:
     /// A batch's outcome, handed from the tier's thread to a worker.
     struct VideoFramesDecoded {
         std::vector<bool> decoded;
-        std::string       error;
+        Iris::Result      result;
     };
-    void on_video_frames (const FramesOnDevice& batch, const std::vector<bool>& decoded, const std::string& error) noexcept;
+    void on_video_frames (const FramesOnDevice& batch, const std::vector<bool>& decoded, const Iris::Result& result) noexcept;
 #endif
     /// RTM Encode_34: a tile above the base reduced on the device from its window's slots; on_reduced goes on
     /// with it once it is made, as make_tile goes on with a tile reduced on the CPU.
@@ -505,13 +508,6 @@ private:
     /// RTM Encode_40: @p tile encoded by Vulkan video, from its arena @p slot where it has one, else from its RGBA
     /// @p pixels; its completion goes on in encoded(), as the device's does.
     void submit_video_tile (const TilePlace& tile, std::uint32_t slot, std::span<const std::uint8_t> pixels, std::uint32_t sample);
-    /// What the video encoder hands a tile's completion: its stream, or the error met.
-    struct VideoEncoded {
-        std::vector<std::uint8_t> stream;
-        std::string               error;
-    };
-    /// RTM Encode_40: the vulkan tier's encode of @p tile delivered, on the pool: its stream to encoded().
-    void on_video_encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, VideoEncoded& delivered);
     /// RTM Encode_40, Encode_41: the Vulkan video tier started, its tile arena @p arena_bytes; where Vulkan video does not
     /// start, passed over for the CPU with the reason kept for the log, or, asked for outright, refused naming it.
     void start_vulkan_tier (std::size_t arena_bytes);
@@ -524,7 +520,7 @@ private:
     /// Steps 4 to 6 of make_tile once @p tile is encoded: its stream written, a base tile scored, its pixels let go and the
     /// tiles above ticked, each it completes made on this worker.
     void finish_tile (const TilePlace& tile, std::uint32_t slot, Encoded&& result) noexcept;
-#if IRIS_SLIDE_DEVICE_HOOKS
+#if IRIS_CORE_DEVICE_ACTIVE
     /// RTM Encode_34: takes the parent build's device tiles for this encode; throws the reason where it cannot.
     void start_parent_tier ();
 #endif
@@ -701,11 +697,14 @@ private:
     std::optional<DeviceTiles>   _device_tiles;
     EncodeTier                   _tier = EncodeTier::CPU;     // RTM Encode_35: the tier taken, for the log
     std::string                  _tier_fallback;              // why a faster tier was passed over, for the log
+#if IRIS_SLIDE_VIDEO_EXT
     // RTM Decode_17: the source frames the vulkan tier's device decoded, and why a batch of them fell to the CPU, the
     // first such reason, kept once, for the log.
     std::atomic<std::uint64_t>   _frames_on_device {0};
+    std::atomic<std::uint64_t>   _tiles_read_on_device {0};   // RTM Encode_42: base tiles the NV12 pass read from the arena's device copy
     std::atomic_flag             _frame_fallback_kept = ATOMIC_FLAG_INIT;
     std::string                  _frame_decode_fallback;
+#endif
     // What ran the reference model, and why the device did not where it fell back: the log's, set by its trainer.
     std::shared_ptr<ModelRan>    _model_ran = std::make_shared<ModelRan>();
     // RTM Encode_39: the device's codebook pick, where the reference trainer's device model offers one; the encoder's alone.
@@ -738,13 +737,13 @@ private:
     // The cipher (EncoderTakesNetwork_32.5): the candidates scored, the samples kept, the model as its
     // trainer handed it back, the codebook fitted to it and each finest-layer tile's coded indices.
     struct Candidate { std::uint32_t column = 0, row = 0; double score = 0.0; };   // a finest-layer tile and its tissue_score
-    std::vector<Candidate>       _candidates;
-    std::atomic<std::uint32_t>   _cipher_tasks_left {0};   // the candidates to score, then the samples to prepare; the last of each goes on
-    std::vector<std::uint32_t>   _chosen_candidates;   // indices into _candidates, best first
-    std::vector<Encoded>         _sample_encoded;   // one a chosen tile, encoded as every tile is
+    std::vector<Candidate>                 _candidates;
+    std::atomic<std::uint32_t>             _cipher_tasks_left {0};   // the candidates to score, then the samples to prepare; the last of each goes on
+    std::vector<std::uint32_t>             _chosen_candidates;   // indices into _candidates, best first
+    std::vector<Encoded>                   _sample_encoded;   // one a chosen tile, encoded as every tile is
     std::vector<std::vector<std::uint8_t>> _sample_source;   // RGB8, one a chosen tile
-    std::vector<ModelSample>   _train_samples;
-    TrainedModel                 _model;
+    std::vector<ModelSample>               _train_samples;
+    TrainedModel                           _model;
     // RTM Encode_29: a batch handed to the model's inference (_model.correct): its tiles, whose spans the
     // inference reads and writes until it completes; the claim on the inference it holds, returned once
     // both the call has returned and its completion has been called (`claim_shares`), so a completion called
@@ -876,7 +875,7 @@ _pool           (std::make_unique<Iris::Async::Pool>(desc.concurrency))
         // (check_tier refused one this encode cannot take). A tier that cannot start is passed over, the reason kept for
         // the log (tier_fallback); the vulkan tier asked for outright and not started refuses the encode, naming why.
         _qindex = av1_qindex(std::uint32_t(_desc.quality));
-#if IRIS_SLIDE_DEVICE_HOOKS
+#if IRIS_CORE_DEVICE_ACTIVE
         // RTM Encode_34: a parent's tier holds the tiles through the device hooks, where a base row and what it keeps
         // beside it fit in the hooks' slots at once (the working set below is counted in tiles' pixels, as the slots are).
         const bool is_av1_tile = _desc.encoding == TILE_ENCODING_AV1 && _planes == 1;
@@ -931,7 +930,7 @@ _pool           (std::make_unique<Iris::Async::Pool>(desc.concurrency))
 void Encoder_t::start_vulkan_tier (std::size_t arena_bytes)
 {
     try {
-        _video = std::make_unique<VideoExt::Av1Tiles>(RECUT_TILE, arena_bytes);
+        _video = std::make_unique<VideoExt::Av1Tiles>(arena_bytes);
         _tier = EncodeTier::VULKAN;
     } catch (const VideoExt::VideoUnavailable& refusal) {   // RTM Encode_41 (OpenGpuFallback_48.11)
         if (_desc.tier == EncodeTier::VULKAN) throw std::runtime_error(std::string("the vulkan tier did not start: ") + refusal.what());
@@ -940,7 +939,7 @@ void Encoder_t::start_vulkan_tier (std::size_t arena_bytes)
 }
 #endif
 
-#if IRIS_SLIDE_DEVICE_HOOKS
+#if IRIS_CORE_DEVICE_ACTIVE
 void Encoder_t::start_parent_tier ()
 {
     _device_tiles = device_hooks::device_tiles(RECUT_TILE);
@@ -1926,8 +1925,8 @@ void Encoder_t::encode_tile (const TilePlace& tile, std::uint32_t slot, std::spa
     {
         if (tile.depth == 0 && slot != NO_SLOT && _desc.encoding == TILE_ENCODING_AV1 && _planes == 1) {
             // RTM Encode_35: a one-plane base tile encoded from its RGB24 slot.
-            const std::vector<std::vector<std::uint8_t>> i420 {tile_to_i420(_arena->at(slot).first(std::size_t{RECUT_TILE} * RECUT_TILE * RGB_BYTES), TileLayout::RGB)};
-            const std::vector<std::uint8_t> bytes = encode_av1_tile_i420(i420, _desc.quality, _desc.effort);
+            const std::span<const std::uint8_t> rgb = _arena->at(slot).first(std::size_t{RECUT_TILE} * RECUT_TILE * RGB_BYTES);
+            const std::vector<std::uint8_t> bytes = encode_av1_tile(std::span(&rgb, 1), _desc.quality, _desc.effort, Iris::FORMAT_R8G8B8);
             result.stream = Iris::Copy_strong_buffer_from_data(bytes.data(), bytes.size());
         } else {
             result.stream = compress_tile(_context, _desc.encoding, pixels, _planes, _desc.quality, *_desc.subsampling, _desc.effort);
@@ -1979,27 +1978,47 @@ void Encoder_t::on_device_encoded (const TilePlace& tile, std::uint32_t slot, st
 }
 
 #if IRIS_SLIDE_VIDEO_EXT
-void Encoder_t::on_video_encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, VideoEncoded& delivered)
-{
-    Encoded result {.error = std::move(delivered.error)};
-    if (result.error.empty()) result.stream = Iris::Copy_strong_buffer_from_data(delivered.stream.data(), delivered.stream.size());
-    encoded(tile, slot, sample, std::move(result));
-}
-
 void Encoder_t::submit_video_tile (const TilePlace& tile, std::uint32_t slot, std::span<const std::uint8_t> pixels, std::uint32_t sample)
 {
     // The completion, on the video encoder's thread, only queues the rest on the pool, under the guard's lock, as the
     // device's completions do; the tile's slot stays claimed until finish_tile, after encoded(), so the GPU reads it whole.
-    auto on_encoded = [guard = _completion_guard, tile, slot, sample](std::vector<std::uint8_t> stream, std::string error) {
-        if_alive(*guard, [&stream, &error, tile, slot, sample](Encoder_t& encoder) {
-            auto delivered = std::make_shared<VideoEncoded>(VideoEncoded {.stream = std::move(stream), .error = std::move(error)});
-            encoder.issue([encoder = &encoder, tile, slot, sample, delivered] { encoder->on_video_encoded(tile, slot, sample, *delivered); });
+    // The stream the tier wrote is the tile's, handed on with no copy. RTM Encode_45: a finest tile's or a sample's
+    // reconstruction, the picture its encode reconstructed, which equals a viewer's decode of its stream, is turned into its
+    // decoded RGB by the worker, in place of decoding the stream again (score_finest_tile, finish_sample).
+    const bool is_scored = tile.depth == 0 || sample != NO_SAMPLE;
+    auto on_encoded = [guard = _completion_guard, tile, slot, sample, is_scored](Iris::Buffer stream, Iris::Buffer reconstruction, Iris::Result result) {
+        if_alive(*guard, [&stream, &reconstruction, &result, tile, slot, sample, is_scored](Encoder_t& encoder) {
+            auto delivered = std::make_shared<Encoded>();
+            if (result.failed()) delivered->error = std::move(result.message);
+            else delivered->stream = std::move(stream);
+            Iris::Buffer picture = is_scored && result.succeeded() ? std::move(reconstruction) : nullptr;
+            encoder.issue([encoder = &encoder, tile, slot, sample, delivered, picture] {
+                try {
+                    if (picture) {
+                        delivered->decoded.resize(std::size_t{RECUT_TILE} * RECUT_TILE * RGB_BYTES);
+                        nv12_to_pixels({static_cast<const std::uint8_t*>(picture->data()), picture->size()}, RECUT_TILE, Iris::FORMAT_R8G8B8,
+                                       delivered->decoded);
+                    }
+                } catch (const std::exception& refused) {
+                    delivered->decoded.clear();
+                    delivered->error = std::string("the tile's reconstruction did not convert: ") + refused.what();
+                }
+                encoder->encoded(tile, slot, sample, std::move(*delivered));
+            });
         });
     };
-    if (slot != NO_SLOT)   // a base tile, or a sample, read by the GPU where it lies in the arena
-        _video->encode_arena(_arena->offset(slot), VideoExt::PixelLayout::RGB, _qindex, std::move(on_encoded));
-    else
-        _video->encode_pixels(pixels, VideoExt::PixelLayout::RGBA, _qindex, std::move(on_encoded));
+    if (slot != NO_SLOT) {   // a base tile, or a sample, read by the GPU where it lies in the arena
+        // RTM Encode_42 (D49 amended 2026-12-18): a base tile every frame of which the device decoded is read from the
+        // arena's device copy, so its pixels do not cross PCIe again; a sample, or a tile some pixel of which the CPU wrote,
+        // from the host's.
+        const bool is_on_device = tile.depth == 0 && sample == NO_SAMPLE && _frames && _video->decodes_frames() &&
+                                  !_layers[0].rows[tile.row].cpu_pixels[tile.column].load();
+        if (is_on_device) _tiles_read_on_device.fetch_add(1);
+        _video->encode_arena(_arena->offset(slot), Iris::FORMAT_R8G8B8, _qindex,
+                             is_on_device ? VideoExt::TileResidence::DEVICE : VideoExt::TileResidence::HOST, std::move(on_encoded));
+    } else {
+        _video->encode_pixels(pixels, Iris::FORMAT_R8G8B8A8, _qindex, std::move(on_encoded));
+    }
 }
 #endif
 
@@ -2084,6 +2103,9 @@ void Encoder_t::prepare_base_row (std::uint32_t base_row)
     const std::uint64_t top = std::uint64_t{base_row} * RECUT_TILE, bottom = std::min<std::uint64_t>(top + RECUT_TILE, size.height);
     const std::uint64_t frames_down = (bottom - 1) / _frames->frame_rows - top / _frames->frame_rows + 1;
     row.rgb_slots.assign(_layers[0].tiles_across, NO_SLOT);
+#if IRIS_SLIDE_VIDEO_EXT
+    row.cpu_pixels = std::vector<std::atomic<bool>>(_layers[0].tiles_across);
+#endif
     for (std::uint32_t column = 0; column < _layers[0].tiles_across; ++column) {
         if (_arena) {   // DeviceTiles_47.8: the device whitens a tile's slot as its first frame's piece claims it
             row.rgb_slots[column] = _arena->claim();
@@ -2092,6 +2114,10 @@ void Encoder_t::prepare_base_row (std::uint32_t base_row)
         const std::uint64_t left = std::uint64_t{column} * RECUT_TILE, right = std::min<std::uint64_t>(left + RECUT_TILE, size.width);
         const std::uint64_t frames_across = (right - 1) / _frames->frame_columns - left / _frames->frame_columns + 1;
         row.frames_left[column].store(static_cast<std::uint32_t>(frames_across * frames_down + 1));
+#if IRIS_SLIDE_VIDEO_EXT
+        // RTM Encode_42: a tile past the slide's edge holds white the CPU wrote, which no frame's decode covers
+        row.cpu_pixels[column].store(right - left < RECUT_TILE || bottom - top < RECUT_TILE);
+#endif
     }
 }
 
@@ -2159,6 +2185,10 @@ void Encoder_t::frame_task (std::uint32_t frame_column, std::uint32_t frame_row)
         fail(std::string("frame (") + std::to_string(frame_column) + ", " + std::to_string(frame_row) + ") did not decode: " + error.what());
         return;
     }
+#if IRIS_SLIDE_VIDEO_EXT
+    // RTM Encode_42: these tiles' pixels are in the arena's host copy alone; count_frame's decrement publishes the mark.
+    for (const FramePiece& piece : pieces) _layers[0].rows[piece.tile / across].cpu_pixels[piece.tile % across].store(true);
+#endif
     count_frame(frame_column, frame_row);
 }
 
@@ -2283,11 +2313,11 @@ void Encoder_t::decode_frame_row_on_video (std::uint32_t frame_row) noexcept
         }
         // The completion, on the tier's thread, only queues the rest on the pool, under the guard's lock, as a tile's does.
         _video->decode_frames(_frames->frame_columns, _frames->frame_rows, std::move(frames),
-                              [guard = _completion_guard, batch](std::vector<bool> decoded, std::string error) {
-            if_alive(*guard, [&decoded, &error, &batch](Encoder_t& encoder) {
-                // The outcome handed over whole, as a tile's stream is (VideoEncoded), so the task carries one pointer.
-                auto outcome = std::make_shared<VideoFramesDecoded>(VideoFramesDecoded {.decoded = std::move(decoded), .error = std::move(error)});
-                encoder.issue([encoder = &encoder, batch, outcome] { encoder->on_video_frames(*batch, outcome->decoded, outcome->error); });
+                              [guard = _completion_guard, batch](std::vector<bool> decoded, Iris::Result result) {
+            if_alive(*guard, [&decoded, &result, &batch](Encoder_t& encoder) {
+                // The outcome handed over whole, as a tile's encode is, so the task carries one pointer.
+                auto outcome = std::make_shared<VideoFramesDecoded>(VideoFramesDecoded {.decoded = std::move(decoded), .result = std::move(result)});
+                encoder.issue([encoder = &encoder, batch, outcome] { encoder->on_video_frames(*batch, outcome->decoded, outcome->result); });
             });
         });
     } catch (const std::exception& error) {
@@ -2295,14 +2325,14 @@ void Encoder_t::decode_frame_row_on_video (std::uint32_t frame_row) noexcept
     }
 }
 
-void Encoder_t::on_video_frames (const FramesOnDevice& batch, const std::vector<bool>& decoded, const std::string& error) noexcept
+void Encoder_t::on_video_frames (const FramesOnDevice& batch, const std::vector<bool>& decoded, const Iris::Result& result) noexcept
 {
     // A frame the device decoded is counted; one it left, or every frame of a batch it failed, is decoded on the CPU, whose
     // frame_task writes each of its pieces whole over whatever the device's copy left there, then counts it.
-    if (!error.empty() && !_frame_fallback_kept.test_and_set()) _frame_decode_fallback = error;
+    if (result.failed() && !_frame_fallback_kept.test_and_set()) _frame_decode_fallback = result.message;
     for (std::size_t at = 0; at < batch.columns.size(); ++at) {
         const std::uint32_t column = batch.columns[at], row = batch.frame_row;
-        const bool is_decoded = error.empty() && at < decoded.size() && decoded[at];
+        const bool is_decoded = result.succeeded() && at < decoded.size() && decoded[at];
         if (!is_decoded) {
             issue([this, column, row] { frame_task(column, row); });
             continue;
@@ -2677,6 +2707,7 @@ void Encoder_t::write_log () const
 #if IRIS_SLIDE_VIDEO_EXT
     if (_video && _frames && _video->decodes_frames()) {   // RTM Decode_17: the source frames the vulkan tier's device decoded
         lines.emplace_back("frames_on_device", std::to_string(_frames_on_device.load()));
+        lines.emplace_back("tiles_read_on_device", std::to_string(_tiles_read_on_device.load()));
         if (!_frame_decode_fallback.empty()) lines.emplace_back("frame_decode_fallback", _frame_decode_fallback);
     }
 #endif
@@ -2684,6 +2715,7 @@ void Encoder_t::write_log () const
     if (!_model.onnx.empty()) {
         lines.emplace_back("training_seconds", decimals(_training_seconds, SECONDS_DIGITS));
         lines.emplace_back("inference", inference_name());
+        if (!_model_ran->inference_provider.empty()) lines.emplace_back("inference_provider", _model_ran->inference_provider);   // RTM Encode_44
         // The reference model's precision (D41); a caller's model brings its own, which the log does not know.
         if (_cipher.model == EncoderModel::MODEL_REFERENCE)
             lines.emplace_back("model_precision", std::string(precision_name(*_cipher.precision)));
@@ -2803,7 +2835,7 @@ void check_tier (const EncoderDesc& desc)
 {
     if (desc.tier == EncodeTier::FIRST_THAT_STARTS || desc.tier == EncodeTier::CPU) return;
     const std::string asked = std::string("the ") + tier_name(desc.tier) + " tier";
-#if !IRIS_SLIDE_DEVICE_HOOKS
+#if !IRIS_CORE_DEVICE_ACTIVE
     if (desc.tier == EncodeTier::PARENT) throw std::runtime_error(asked + " is refused: this build carries no parent build's device");
 #endif
 #if !IRIS_SLIDE_VIDEO_EXT

@@ -13,6 +13,8 @@
 //
 #include "video-ext/IrisSlideVideoFrames.hpp"
 #include <IrisHtj2kDevice.hpp>
+#include "IrisSlideGeometry.hpp"   // RGB_BYTES
+#include "IrisSlidePriv.hpp"   // codec_failure
 
 #include <algorithm>
 #include <array>
@@ -29,12 +31,9 @@ namespace IrisSlide::VideoExt {
 namespace {
 namespace Htj2k = Iris::Htj2k;
 
-// A batch not decoded in a minute is a hung device: its frames fail by name in place of hanging the encode.
-constexpr std::uint64_t FENCE_TIMEOUT_NS = 60'000'000'000ULL;
 // The planes one batch holds on the device: its frames' three int32_t planes, with the wavelet's scratch as large again,
 // so about twice this in device-local memory (to measure against the batch's speed, OpenGpuSpeed_48.7).
 constexpr std::uint64_t PLANE_BYTES_MAX = std::uint64_t {128} << 20;
-constexpr std::size_t RGB_BYTES = 3;
 // The dispatches one batch records, each taking one descriptor set: the HT cleanup, two lifting passes a wavelet level,
 // and the inverse color transform.
 constexpr std::uint32_t DISPATCHES_MAX = 1 + Htj2k::LIFTING_PASSES * Iris::SIMD::WAVELET_LEVELS_MAX + 1;
@@ -56,15 +55,6 @@ void must (const Iris::Result& result, const char* what)
     if (result.failed()) throw std::runtime_error(std::string(what) + ": " + result.message);
 }
 
-/// Every write of @p src_stage's @p src_access made visible to @p dst_stage's @p dst_access.
-void barrier (const vkb::DispatchTable& vk, VkCommandBuffer command, VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
-              VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access)
-{
-    const VkMemoryBarrier2 memory {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = src_stage, .srcAccessMask = src_access,
-                                   .dstStageMask = dst_stage, .dstAccessMask = dst_access};
-    const VkDependencyInfo dependency {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &memory};
-    vk.cmdPipelineBarrier2(command, &dependency);
-}
 // What a stage's next command reads: the next stage's buffers, or the copies out of them.
 constexpr VkPipelineStageFlags2 NEXT_STAGES = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT;
 constexpr VkAccessFlags2 NEXT_ACCESS = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
@@ -83,11 +73,8 @@ public:
     private:
         VideoExt::Buffer _buffer;
     };
-    struct Pipeline {   // destroyed in reverse: the pipeline, then its layout, then its set's layout
-        OwnedDescriptorSetLayout set_layout;
-        OwnedPipelineLayout      layout;
-        OwnedPipeline            pipeline;
-        std::uint32_t            buffers = 0, push_constant_bytes = 0;
+    struct Pipeline : ComputePipeline {
+        std::uint32_t buffers = 0, push_constant_bytes = 0;
     };
 
     Htj2kDevice (const Device::Impl& vk, VkCommandBuffer command, VkDescriptorPool sets) noexcept : _vk(vk), _command(command), _sets(sets) {}
@@ -100,7 +87,10 @@ public:
                            " bytes of push constants, past " + std::to_string(Htj2k::BUFFERS_MAX) + " and " +
                            std::to_string(Htj2k::PUSH_CONSTANT_BYTES_MAX) + " whole words");
         try {
-            made.emplace(make_pipeline(desc));
+            const std::string entry(desc.entry);
+            made.emplace(Pipeline {make_compute_pipeline(_vk._table, desc.spirv, entry.c_str(), Htj2k::FIRST_BUFFER_BINDING, desc.buffers,
+                                                         desc.push_constant_bytes),
+                                   desc.buffers, desc.push_constant_bytes});
             return Iris::Result::success();
         } catch (const std::exception& error) {
             return device_failure(error);
@@ -163,42 +153,6 @@ public:
     void release_staged () noexcept { _staged.clear(); }
 
 private:
-    Pipeline make_pipeline (const Htj2k::PipelineDesc& desc) const
-    {
-        const vkb::DispatchTable& vk = _vk._table;
-        std::vector<VkDescriptorSetLayoutBinding> bindings(desc.buffers);
-        for (std::uint32_t at = 0; at < desc.buffers; ++at)
-            bindings[at] = {.binding = Htj2k::FIRST_BUFFER_BINDING + at, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                            .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
-        const VkDescriptorSetLayoutCreateInfo set {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = desc.buffers,
-                                                   .pBindings = bindings.data()};
-        VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
-        check(vk.createDescriptorSetLayout(&set, nullptr, &set_layout), "vkCreateDescriptorSetLayout");
-        Pipeline made {.set_layout = OwnedDescriptorSetLayout(vk, set_layout), .buffers = desc.buffers,
-                       .push_constant_bytes = desc.push_constant_bytes};
-        const VkPushConstantRange push {.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .offset = 0, .size = desc.push_constant_bytes};
-        const VkPipelineLayoutCreateInfo layout {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
-                                                 .pSetLayouts = &set_layout, .pushConstantRangeCount = desc.push_constant_bytes == 0 ? 0u : 1u,
-                                                 .pPushConstantRanges = &push};
-        VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
-        check(vk.createPipelineLayout(&layout, nullptr, &pipeline_layout), "vkCreatePipelineLayout");
-        made.layout = OwnedPipelineLayout(vk, pipeline_layout);
-        const VkShaderModuleCreateInfo module {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = desc.spirv.size_bytes(),
-                                               .pCode = desc.spirv.data()};
-        VkShaderModule shader = VK_NULL_HANDLE;
-        check(vk.createShaderModule(&module, nullptr, &shader), "vkCreateShaderModule");
-        const OwnedShaderModule owned_shader(vk, shader);   // the pipeline keeps what it needs of it
-        const std::string entry(desc.entry);
-        VkComputePipelineCreateInfo pipeline {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        pipeline.stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-                          .module = shader, .pName = entry.c_str()};
-        pipeline.layout = pipeline_layout;
-        VkPipeline compute = VK_NULL_HANDLE;
-        check(vk.createComputePipelines(VK_NULL_HANDLE, 1, &pipeline, nullptr, &compute), "vkCreateComputePipelines");
-        made.pipeline = OwnedPipeline(vk, compute);
-        return made;
-    }
-
     /// The dispatch, its buffers bound whole from FIRST_BUFFER_BINDING in a set of the decoder's pool, then a barrier, so
     /// whatever is recorded after it sees what it wrote.
     void record (const Htj2k::Dispatch<Htj2kDevice>& dispatch) const
@@ -287,8 +241,8 @@ void deliver (FrameList& list, std::span<const std::size_t> frames, const std::v
     for (std::size_t k = 0; k < frames.size() && k < decoded.size(); ++k) list.decoded[frames[k]] = decoded[k];
     if (!error.empty() && list.error.empty()) list.error = error;
     if (--list.batches_left != 0) return;
-    if (list.error.empty()) list.done(std::move(list.decoded), {});
-    else list.done({}, list.error);
+    if (list.error.empty()) list.done(std::move(list.decoded), Iris::Result::success());
+    else list.done({}, codec_failure(SlideError::ENCODER_FAILED, list.error));
 }
 } // namespace
 
@@ -318,7 +272,7 @@ struct FrameDecoder::Impl {
     {
         for (Slot& slot : _slots) make_slot(slot);
         Slot& first = _slots.front();
-        begin(first);
+        begin_one_time(_vk._table, first.command);
         must(Htj2k::make_frame_stages(*first.device, _stages), "Iris-HTJ2K's stages");
         submit(first);
         const VkFence fence = first.done.get();
@@ -331,31 +285,18 @@ struct FrameDecoder::Impl {
         const vkb::DispatchTable& vk = _vk._table;
         const VkCommandPoolCreateInfo pool {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
                                             .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = _vk._compute.family};
-        VkCommandPool command_pool = VK_NULL_HANDLE;
-        check(vk.createCommandPool(&pool, nullptr, &command_pool), "vkCreateCommandPool");
-        slot.pool = OwnedCommandPool(vk, command_pool);
-        const VkCommandBufferAllocateInfo command {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = command_pool,
+        slot.pool = OwnedCommandPool::made(vk, &vkb::DispatchTable::createCommandPool, pool, "vkCreateCommandPool");
+        const VkCommandBufferAllocateInfo command {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = slot.pool.get(),
                                                    .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
         check(vk.allocateCommandBuffers(&command, &slot.command), "vkAllocateCommandBuffers");
-        const VkFenceCreateInfo fence {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        VkFence done = VK_NULL_HANDLE;
-        check(vk.createFence(&fence, nullptr, &done), "vkCreateFence");
-        slot.done = OwnedFence(vk, done);
+        slot.done = OwnedFence::made(vk, &vkb::DispatchTable::createFence, VkFenceCreateInfo {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}, "vkCreateFence");
         const VkDescriptorPoolSize size {.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = DISPATCHES_MAX * Htj2k::BUFFERS_MAX};
         const VkDescriptorPoolCreateInfo sets {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = DISPATCHES_MAX,
                                                .poolSizeCount = 1, .pPoolSizes = &size};
-        VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
-        check(vk.createDescriptorPool(&sets, nullptr, &descriptor_pool), "vkCreateDescriptorPool");
-        slot.sets = OwnedDescriptorPool(vk, descriptor_pool);
-        slot.device = std::make_unique<Htj2kDevice>(_vk, slot.command, descriptor_pool);
+        slot.sets = OwnedDescriptorPool::made(vk, &vkb::DispatchTable::createDescriptorPool, sets, "vkCreateDescriptorPool");
+        slot.device = std::make_unique<Htj2kDevice>(_vk, slot.command, slot.sets.get());
     }
 
-    void begin (Slot& slot) const
-    {
-        const VkCommandBufferBeginInfo info {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-        check(_vk._table.resetCommandBuffer(slot.command, 0), "vkResetCommandBuffer");
-        check(_vk._table.beginCommandBuffer(slot.command, &info), "vkBeginCommandBuffer");
-    }
     void submit (Slot& slot)
     {
         const vkb::DispatchTable& vk = _vk._table;
@@ -377,15 +318,15 @@ struct FrameDecoder::Impl {
 
     /// @p batch recorded into the free @p slot and submitted: its codestreams and code blocks uploaded, its three stages,
     /// the statuses copied back and its pieces copied into @p arena, whose bytes the CPU wrote before (the tiles whitened)
-    /// are flushed first.
-    void start (Slot& slot, std::shared_ptr<PreparedBatch> batch, const Buffer& arena)
+    /// are flushed first, and into @p resident, the arena's device-local copy the NV12 pass reads (RTM Encode_42).
+    void start (Slot& slot, std::shared_ptr<PreparedBatch> batch, const Buffer& arena, const Buffer& resident)
     {
         must(Htj2k::grow_frame_run(*slot.device, slot.run, batch->layout), "the batch's buffers");
         Htj2k::FrameBufferSizes sizes;
         must(Htj2k::frame_buffer_sizes(batch->layout, sizes), "the batch's sizes");
         if (slot.statuses.bytes() < sizes.status)
             slot.statuses = VideoExt::Buffer(_vk._allocator.get(), sizes.status, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::HOST_RANDOM);
-        begin(slot);
+        begin_one_time(_vk._table, slot.command);
         Htj2kDevice& device = *slot.device;
         must(device.write_buffer(*slot.run.codestream, 0, batch->codestreams), "the codestreams' upload");
         must(device.write_buffer(*slot.run.blocks, 0, std::as_bytes(std::span(batch->layout.blocks))), "the code blocks' upload");
@@ -394,8 +335,11 @@ struct FrameDecoder::Impl {
         const VkBufferCopy statuses {.srcOffset = 0, .dstOffset = 0, .size = sizes.status};
         vk.cmdCopyBuffer(slot.command, slot.run.status->get(), slot.statuses.get(), 1, &statuses);
         flush_pieces(arena, batch->pieces);
-        if (!batch->pieces.empty())
-            vk.cmdCopyBuffer(slot.command, slot.run.rgb->get(), arena.get(), static_cast<std::uint32_t>(batch->pieces.size()), batch->pieces.data());
+        if (!batch->pieces.empty()) {
+            const auto rows = static_cast<std::uint32_t>(batch->pieces.size());
+            vk.cmdCopyBuffer(slot.command, slot.run.rgb->get(), arena.get(), rows, batch->pieces.data());
+            vk.cmdCopyBuffer(slot.command, slot.run.rgb->get(), resident.get(), rows, batch->pieces.data());
+        }
         barrier(vk, slot.command, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
         submit(slot);
         slot.batch = std::move(batch);
@@ -453,7 +397,7 @@ struct FrameDecoder::Impl {
         }
     }
 
-    void pump (const Buffer& arena) noexcept
+    void pump (const Buffer& arena, const Buffer& resident) noexcept
     {
         for (Slot& slot : _slots) {
             if (!slot.batch) continue;
@@ -471,7 +415,7 @@ struct FrameDecoder::Impl {
             std::shared_ptr<PreparedBatch> batch = std::move(_queued.front());
             _queued.pop_front();
             try {
-                start(slot, batch, arena);
+                start(slot, batch, arena, resident);
             } catch (const std::exception& failure) {
                 fail(slot, batch, failure);
             }
@@ -519,7 +463,7 @@ PreparedFrames FrameDecoder::prepare (std::uint32_t columns, std::uint32_t rows,
 void FrameDecoder::enqueue (PreparedFrames frames, FramesDone done)
 {
     if (frames.batches.empty()) {   // no frame the stages take: every one the CPU's
-        done(std::vector<bool>(frames.frames, false), {});
+        done(std::vector<bool>(frames.frames, false), Iris::Result::success());
         return;
     }
     auto list = std::make_shared<FrameList>(FrameList {.decoded = std::vector<bool>(frames.frames, false),
@@ -530,9 +474,9 @@ void FrameDecoder::enqueue (PreparedFrames frames, FramesDone done)
     }
 }
 
-void FrameDecoder::pump (const Buffer& arena) noexcept
+void FrameDecoder::pump (const Buffer& arena, const Buffer& resident) noexcept
 {
-    _impl->pump(arena);
+    _impl->pump(arena, resident);
 }
 
 bool FrameDecoder::is_busy () const noexcept
@@ -541,7 +485,7 @@ bool FrameDecoder::is_busy () const noexcept
     return std::ranges::any_of(_impl->_slots, [](const Impl::Slot& slot) { return slot.batch != nullptr; });
 }
 
-void FrameDecoder::wait (const Buffer& arena, std::uint64_t nanoseconds) noexcept
+void FrameDecoder::wait (const Buffer& arena, const Buffer& resident, std::uint64_t nanoseconds) noexcept
 {
     Impl::Slot* oldest = nullptr;
     for (Impl::Slot& slot : _impl->_slots)
@@ -553,6 +497,6 @@ void FrameDecoder::wait (const Buffer& arena, std::uint64_t nanoseconds) noexcep
         if (waited == VK_TIMEOUT && in_flight > std::chrono::nanoseconds(FENCE_TIMEOUT_NS))
             _impl->lose(*oldest, "a batch of frames not decoded in a minute: the device is hung");
     }
-    _impl->pump(arena);
+    _impl->pump(arena, resident);
 }
 } // namespace IrisSlide::VideoExt

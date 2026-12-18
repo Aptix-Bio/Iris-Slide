@@ -2,7 +2,7 @@
 //
 // RTM Encode_29
 // DeviceHooks_45.4, DeviceInference_45.27, DeviceTrainer_45.28 (ARCHITECTURE D42, amended 2026-12-11): the encoder as a
-// parent build that defines the device hooks compiles them (IRIS_SLIDE_DEVICE_HOOKS=1, tests/CMakeLists.txt). They are
+// parent build that defines the device hooks compiles them (IRIS_CORE_DEVICE_ACTIVE=1, tests/CMakeLists.txt). They are
 // defined here as a played device: its trainer checks the plan it is handed and completes from a thread of its own with
 // the plan's starting weights, every output bias moved; the model it makes runs the contract's tensors in the device's
 // batch and completes each batch from a thread of its own, as a GPU's would, with no correction at all. The tests check
@@ -239,8 +239,8 @@ void played_encode(IrisSlide::TileSlot slot, std::uint32_t /*qindex*/, IrisSlide
             ++tiles.encodes;
         }
         IrisSlide::TileEncoded encoded;
-        const std::vector<std::vector<std::uint8_t>> i420 {IrisSlide::tile_to_i420(rgba, IrisSlide::TileLayout::RGBA)};
-        encoded.stream = IrisSlide::encode_av1_tile_i420(i420, PLAYED_QUALITY, IrisSlide::EFFORT_DEFAULT);
+        const std::span<const std::uint8_t> plane = rgba;
+        encoded.stream = IrisSlide::encode_av1_tile(std::span(&plane, 1), PLAYED_QUALITY);
         if (score != IrisSlide::TileScore::NONE) score_played_tile(rgba, score, encoded);
         on_encoded(std::move(encoded));
     });

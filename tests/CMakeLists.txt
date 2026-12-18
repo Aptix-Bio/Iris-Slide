@@ -65,7 +65,7 @@ catch_discover_tests(IrisSlideTests TEST_SPEC "~[trains_reference_model]" PROPER
 if (IRIS_BUILD_ENCODER)
     add_executable(IrisSlideDeviceHookTests $<TARGET_OBJECTS:IrisSlideLib> ${IrisSlideEncoderSources} device_hooks_test.cpp)
     iris_slide_compile_settings(IrisSlideDeviceHookTests)
-    target_compile_definitions(IrisSlideDeviceHookTests PRIVATE IRIS_SLIDE_DEVICE_HOOKS=1)
+    target_compile_definitions(IrisSlideDeviceHookTests PRIVATE IRIS_CORE_DEVICE_ACTIVE=1)
     iris_slide_video_ext_settings(IrisSlideDeviceHookTests)
     target_link_libraries(IrisSlideDeviceHookTests
         PRIVATE Iris::IrisHeaders IrisFileExtensionStatic
@@ -113,6 +113,11 @@ if (IRIS_SLIDE_VIDEO_EXT)
                  COMMAND IrisSlideTests "Vulkan video encodes a tile in D22's one-plane form at av1_qindex and the same bytes each run")
         set_tests_properties("Vulkan video encodes a tile in D22's one-plane form at av1_qindex and the same bytes each run"
             PROPERTIES LABELS "Encode_40;gpu-encode" TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
+        # RTM Encode_45: the tier's reconstruction of a tile, against dav1d's decode of its stream.
+        add_test(NAME "The vulkan tier's reconstruction of a tile is dav1d's decode of its stream"
+                 COMMAND IrisSlideTests "The vulkan tier's reconstruction of a tile is dav1d's decode of its stream")
+        set_tests_properties("The vulkan tier's reconstruction of a tile is dav1d's decode of its stream"
+            PROPERTIES LABELS "Encode_45;gpu-encode" TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
         # RTM Decode_17 (OpenGpuVulkan_48.8): the golden source's HTJ2K frames on the vulkan tier's device, against the CPU's
         # decode and through an encode, where the build carries Iris-HTJ2K's GPU stages.
         if (IRIS_SLIDE_USE_IRIS_HTJ2K)
@@ -122,6 +127,11 @@ if (IRIS_SLIDE_VIDEO_EXT)
                 set_tests_properties("${case}" PROPERTIES FIXTURES_REQUIRED decode_goldens LABELS "Decode_17;gpu-encode"
                                      TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
             endforeach()
+            # RTM Encode_42 (D49 amended 2026-12-18): a tile the device decoded is read from the arena's device copy.
+            set(case "A tile the device decoded is encoded from the arena's device copy alone")
+            add_test(NAME "${case}" COMMAND IrisSlideTests "${case}")
+            set_tests_properties("${case}" PROPERTIES FIXTURES_REQUIRED decode_goldens LABELS "Encode_42;gpu-encode"
+                                 TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
         endif()
     endif()
 endif()

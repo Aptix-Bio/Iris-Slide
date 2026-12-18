@@ -9,7 +9,7 @@
  * RTM Encode_29
  *
  * ARCHITECTURE D42, amended 2026-12-11: a build of Iris-Slide whose parent names its device library
- * (IRIS_SLIDE_DEVICE_CMAKE, which sets IRIS_SLIDE_DEVICE_HOOKS) runs the slide's model on the parent build's own GPU
+ * (IRIS_SLIDE_DEVICE_CMAKE, which sets IRIS_CORE_DEVICE_ACTIVE) runs the slide's model on the parent build's own GPU
  * device, through the hooks a parent build defines here, in place of ONNX Runtime; the open build compiles no call to
  * them and makes no GPU device (D48).
  *
@@ -145,7 +145,7 @@ struct DeviceTiles {
 /// Whether this build runs the slide's model through the device hook.
 constexpr bool is_device_hooks_built () noexcept
 {
-#if IRIS_SLIDE_DEVICE_HOOKS
+#if IRIS_CORE_DEVICE_ACTIVE
     return true;
 #else
     return false;
@@ -153,7 +153,7 @@ constexpr bool is_device_hooks_built () noexcept
 }
 } // namespace IrisSlide
 
-#if IRIS_SLIDE_DEVICE_HOOKS
+#if IRIS_CORE_DEVICE_ACTIVE
 namespace IrisSlide::device_hooks {
 /// A model on the parent build's device: its run and the tiles a call it runs fastest at, 1 to INFERENCE_BATCH_MAX.
 struct DeviceModel {

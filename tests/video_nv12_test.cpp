@@ -29,8 +29,6 @@ using namespace IrisSlide::VideoExt;
 constexpr std::uint32_t LENGTH = IrisSlide::RECUT_TILE;
 constexpr std::size_t PIXELS = std::size_t {LENGTH} * LENGTH;
 constexpr std::uint32_t SOURCE_WORD = 17;   // the tile's first word in its buffer: not at the start, as an arena slot's
-constexpr std::uint32_t WORD_BYTES = 4;
-constexpr std::uint64_t FENCE_TIMEOUT_NS = 10'000'000'000ULL;
 
 /// A tile of smooth gradients under noise, so every 2 x 2 block's average and every coefficient is exercised.
 std::vector<std::uint8_t> tile_pixels (std::uint8_t bytes_per_pixel)
@@ -48,10 +46,9 @@ std::vector<std::uint8_t> tile_pixels (std::uint8_t bytes_per_pixel)
 }
 
 /// The CPU tier's NV12: tile_to_i420's planes, U and V interleaved.
-std::vector<std::uint8_t> cpu_nv12 (const std::vector<std::uint8_t>& pixels, PixelLayout layout)
+std::vector<std::uint8_t> cpu_nv12 (const std::vector<std::uint8_t>& pixels, Iris::Format format)
 {
-    const std::vector<std::uint8_t> i420 =
-        IrisSlide::tile_to_i420(pixels, layout == PixelLayout::RGB ? IrisSlide::TileLayout::RGB : IrisSlide::TileLayout::RGBA);
+    const std::vector<std::uint8_t> i420 = IrisSlide::tile_to_i420(pixels, format);
     std::vector<std::uint8_t> nv12(i420.begin(), i420.begin() + std::ptrdiff_t(PIXELS));
     const std::size_t chroma = PIXELS / 4;
     for (std::size_t i = 0; i < chroma; ++i) {
@@ -62,7 +59,7 @@ std::vector<std::uint8_t> cpu_nv12 (const std::vector<std::uint8_t>& pixels, Pix
 }
 
 /// The GPU's NV12 of @p pixels on @p device, the tile read at SOURCE_WORD of its buffer.
-std::vector<std::uint8_t> gpu_nv12 (const Device& device, const std::vector<std::uint8_t>& pixels, PixelLayout layout)
+std::vector<std::uint8_t> gpu_nv12 (const Device& device, const std::vector<std::uint8_t>& pixels, Iris::Format format)
 {
     const Device::Impl& vk = device.impl();
     const vkb::DispatchTable& table = vk._table;
@@ -93,7 +90,7 @@ std::vector<std::uint8_t> gpu_nv12 (const Device& device, const std::vector<std:
     const VkCommandBufferBeginInfo begin {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                           .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     check(table.beginCommandBuffer(command, &begin), "vkBeginCommandBuffer");
-    pass.record(command, set, source.get(), SOURCE_WORD * WORD_BYTES, layout, nv12.get(), LENGTH);
+    pass.record(command, set, source.get(), SOURCE_WORD * WORD_BYTES, format, nv12.get(), LENGTH);
     // The shader's writes made visible to the host's read after the fence.
     const VkMemoryBarrier2 to_host {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                                     .srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
@@ -117,10 +114,10 @@ std::vector<std::uint8_t> gpu_nv12 (const Device& device, const std::vector<std:
 TEST_CASE("The GPU's NV12 of a tile read in place is the CPU's 4:2:0", "[.][Encode_42]")
 {
     const Device device(DeviceUse::COMPUTE);
-    for (const PixelLayout layout : {PixelLayout::RGB, PixelLayout::RGBA}) {
-        INFO("bytes a pixel " << int(layout));
-        const std::vector<std::uint8_t> pixels = tile_pixels(std::uint8_t(layout));
-        const std::vector<std::uint8_t> gpu = gpu_nv12(device, pixels, layout), cpu = cpu_nv12(pixels, layout);
+    for (const Iris::Format format : {Iris::FORMAT_R8G8B8, Iris::FORMAT_R8G8B8A8}) {
+        INFO("format " << int(format));
+        const std::vector<std::uint8_t> pixels = tile_pixels(std::uint8_t(IrisSlide::bytes_per_pixel(format)));
+        const std::vector<std::uint8_t> gpu = gpu_nv12(device, pixels, format), cpu = cpu_nv12(pixels, format);
         REQUIRE(gpu.size() == cpu.size());
         const auto equal = std::size_t(std::ranges::count_if(std::views::iota(std::size_t {0}, gpu.size()),
                                                              [&gpu, &cpu](std::size_t i) { return gpu[i] == cpu[i]; }));

@@ -29,6 +29,13 @@
 #include <string_view>
 #include <vector>
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 #include <onnxruntime_cxx_api.h>
 #include <onnxruntime_session_options_config_keys.h>
 
@@ -117,10 +124,81 @@ Ort::TypeInfo tensor_type (ONNXTensorElementDataType type, std::initializer_list
     return Ort::TypeInfo::CreateTensorInfo(info.GetConst());
 }
 
+// RTM Encode_44: the folder of ONNX Runtime's own library, where its execution-provider plugins lie, as its providers did
+// before they became plugins (each loaded from that folder by its full path); empty where the library is not found.
+std::filesystem::path runtime_folder ()
+{
+#if defined(_WIN32)
+    const HMODULE runtime = GetModuleHandleW(L"onnxruntime.dll");
+    if (runtime == nullptr) return {};
+    std::wstring path(MAX_PATH, L'\0');
+    DWORD written = 0;
+    while ((written = GetModuleFileNameW(runtime, path.data(), DWORD(path.size()))) == path.size()) path.resize(path.size() * 2);
+    if (written == 0) return {};
+    path.resize(written);
+    return std::filesystem::path(path).parent_path();
+#else
+    Dl_info found {};
+    if (dladdr(reinterpret_cast<const void*>(&OrtGetApiBase), &found) == 0 || found.dli_fname == nullptr) return {};
+    return std::filesystem::path(found.dli_fname).parent_path();
+#endif
+}
+
+// A plugin library's name: ONNX Runtime's provider prefix and the platform's library suffix; `_shared` is ONNX Runtime's
+// own bridge for its in-tree providers, which no plugin is.
+#if defined(_WIN32)
+constexpr std::string_view PLUGIN_PREFIX = "onnxruntime_providers_", PLUGIN_SUFFIX = ".dll";
+#elif defined(__APPLE__)
+constexpr std::string_view PLUGIN_PREFIX = "libonnxruntime_providers_", PLUGIN_SUFFIX = ".dylib";
+#else
+constexpr std::string_view PLUGIN_PREFIX = "libonnxruntime_providers_", PLUGIN_SUFFIX = ".so";
+#endif
+constexpr std::string_view NOT_A_PLUGIN = "shared";
+
+/// The environment and the provider its sessions prefer, made once: every plugin beside ONNX Runtime's library registered
+/// by its full path, then the first GPU device one offers taken, else the CPU with the reason.
+struct Runtime {
+    Ort::Env                            env {ORT_LOGGING_LEVEL_WARNING, "iris-slide"};
+    std::optional<Ort::ConstEpDevice>   gpu;
+    OnnxProvider                        provider;
+
+    Runtime ()
+    {
+        std::vector<std::string> refused;
+        const std::filesystem::path folder = runtime_folder();
+        std::error_code listed;
+        for (const auto& entry : std::filesystem::directory_iterator(folder, listed)) {
+            const std::string file = entry.path().filename().string();
+            const bool is_plugin = file.starts_with(PLUGIN_PREFIX) && file.ends_with(PLUGIN_SUFFIX) &&
+                                   file.substr(PLUGIN_PREFIX.size(), file.size() - PLUGIN_PREFIX.size() - PLUGIN_SUFFIX.size()) != NOT_A_PLUGIN;
+            if (!is_plugin) continue;
+            try {
+                env.RegisterExecutionProviderLibrary(entry.path().stem().string().c_str(), entry.path().native());
+            } catch (const Ort::Exception& error) {
+                refused.push_back(file + ": " + error.what());
+            }
+        }
+        for (const Ort::ConstEpDevice& device : env.GetEpDevices())
+            if (device.Device().Type() == OrtHardwareDeviceType_GPU) {
+                gpu = device;
+                provider.name = device.EpName();
+                return;
+            }
+        provider.name = CPU_PROVIDER;
+        provider.passed_over = refused.empty() ? "no ONNX Runtime plugin beside " + folder.string() + " offers a GPU" : "";
+        for (const std::string& refusal : refused) provider.passed_over += (provider.passed_over.empty() ? "" : "; ") + refusal;
+    }
+};
+
+Runtime& runtime ()
+{
+    static Runtime made;
+    return made;
+}
+
 Ort::Env& environment ()
 {
-    static Ort::Env made(ORT_LOGGING_LEVEL_WARNING, "iris-slide");
-    return made;
+    return runtime().env;
 }
 
 void Builder::input (std::string_view name, ONNXTensorElementDataType type, std::initializer_list<Axis> axes)
@@ -213,6 +291,7 @@ struct OnnxModel::Session {
     std::int64_t                 cells;
     std::optional<Ort::Session>  session;
     std::string                  input, output;
+    std::string                  provider;   // RTM Encode_44: the provider it runs on
 };
 
 OnnxModel::OnnxModel (std::span<const std::uint8_t> onnx, std::uint32_t tile_length, OnnxDevice device)
@@ -222,10 +301,18 @@ OnnxModel::OnnxModel (std::span<const std::uint8_t> onnx, std::uint32_t tile_len
     if (tile_length == 0 || tile_length % CELL_SIDE != 0) refuse("a tile length of " + std::to_string(tile_length) + ", which 4 x 4 cells do not divide");
     try {
         Ort::SessionOptions options;
-        // ONNX Runtime picks the device, preferring a GPU where this build of it has a provider for
-        // one, its CPU otherwise; validation holds a model to its CPU provider, the reference.
-        if (device == OnnxDevice::CHOSEN_BY_RUNTIME) options.SetEpSelectionPolicy(OrtExecutionProviderDevicePolicy_PREFER_GPU);
+        // RTM Encode_44: a GPU plugin's device where one lies beside ONNX Runtime, its CPU otherwise, at one thread a run,
+        // since the encoder's workers and read_tile's readers run their runs side by side; validation holds a model to the
+        // CPU provider, the reference.
+        OrtGraph::Runtime& made = OrtGraph::runtime();
+        const bool is_gpu = device == OnnxDevice::CHOSEN_BY_RUNTIME && made.gpu.has_value();
+        if (is_gpu) options.AppendExecutionProvider_V2(made.env, {*made.gpu}, Ort::KeyValuePairs {});
         else options.SetIntraOpNumThreads(1);
+        _session->provider = is_gpu ? made.provider.name : std::string(CPU_PROVIDER);
+        // The tile's edge in cells pinned on the axes the contract names, so a provider that compiles the graph (TensorRT
+        // RTX) builds it for this tile's shape alone, the batch left free; a model naming other axes is unchanged.
+        for (const std::string_view axis : {Model::CELLS_DOWN_AXIS, Model::CELLS_ACROSS_AXIS})
+            options.AddFreeDimensionOverrideByName(std::string(axis).c_str(), _session->cells);
         // A slide's model is untrusted input. Its weights are stored inside it under the contract, so
         // external data is resolved in a folder Iris-Slide never creates: a model naming a file there
         // fails to load, and is refused, instead of reading a file of the reader's machine. ONNX
@@ -249,6 +336,16 @@ OnnxModel::OnnxModel (std::span<const std::uint8_t> onnx, std::uint32_t tile_len
 }
 
 OnnxModel::~OnnxModel () = default;
+
+const std::string& OnnxModel::provider () const noexcept
+{
+    return _session->provider;
+}
+
+OnnxProvider preferred_onnx_provider ()
+{
+    return OrtGraph::runtime().provider;
+}
 
 // RTM Encode_29: a batch of whole tiles in one run, [N, 48, cells, cells], as the contract names N.
 void OnnxModel::run (std::span<const std::uint8_t> decoded, std::span<float> corrections) const

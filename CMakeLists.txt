@@ -44,13 +44,13 @@ endfunction()
 # RTM Build_12, Encode_29 (DeviceHooks_45.4, ARCHITECTURE D42 amended 2026-12-11): one setting names a parent build's
 # device, IRIS_SLIDE_DEVICE_CMAKE, a CMake file of the parent's that defines the library of the device hooks
 # (src/IrisSlideDeviceHooks.hpp) and names it in IRIS_SLIDE_DEVICE_HOOKS_LIBRARY; it is included once the encoder's
-# targets are made, and the encoder then trains, infers and holds its tiles through those hooks (IRIS_SLIDE_DEVICE_HOOKS,
+# targets are made, and the encoder then trains, infers and holds its tiles through those hooks (IRIS_CORE_DEVICE_ACTIVE,
 # derived from it). The parent brings its library's own dependencies. Without one, the encoder's model infers through
 # ONNX Runtime and its tiles are made on the CPU.
 set(IRIS_SLIDE_DEVICE_CMAKE "" CACHE FILEPATH "A parent build's CMake file defining the library of its device hooks")
-set(IRIS_SLIDE_DEVICE_HOOKS OFF)
+set(IRIS_CORE_DEVICE_ACTIVE OFF)
 if (IRIS_SLIDE_DEVICE_CMAKE AND IRIS_BUILD_ENCODER)
-    set(IRIS_SLIDE_DEVICE_HOOKS ON)
+    set(IRIS_CORE_DEVICE_ACTIVE ON)
 endif()
 
 # VcpkgCaching_2 (RTM Build_01, Build_05): every dependency, first-party and third-party, comes
@@ -393,9 +393,9 @@ function(iris_slide_compile_settings target)
     endif()
 endfunction()
 # RTM Encode_29: the settings a target compiling the encoder's sources takes beside those: whether it calls
-# the device hooks (IRIS_SLIDE_DEVICE_HOOKS, set where IRIS_SLIDE_DEVICE_CMAKE names the parent's file, which defines them).
+# the device hooks (IRIS_CORE_DEVICE_ACTIVE, set where IRIS_SLIDE_DEVICE_CMAKE names the parent's file, which defines them).
 function(iris_slide_encoder_settings target)
-    target_compile_definitions(${target} PRIVATE IRIS_SLIDE_DEVICE_HOOKS=$<BOOL:${IRIS_SLIDE_DEVICE_HOOKS}>)
+    target_compile_definitions(${target} PRIVATE IRIS_CORE_DEVICE_ACTIVE=$<BOOL:${IRIS_CORE_DEVICE_ACTIVE}>)
     iris_slide_video_ext_settings(${target})
 endfunction()
 # RTM Build_13 (ARCHITECTURE D49): whether a target compiling the encoder's sources carries the open build's Vulkan video
@@ -480,7 +480,7 @@ if (IRIS_BUILD_ENCODER AND (IRIS_BUILD_SHARED OR IRIS_BUILD_STATIC))
         PRIVATE Iris::IrisHeaders IrisFileExtensionStatic
         PRIVATE ${IrisSlideEncoderDependencies}
     )
-    if (IRIS_SLIDE_DEVICE_HOOKS)
+    if (IRIS_CORE_DEVICE_ACTIVE)
         include(${IRIS_SLIDE_DEVICE_CMAKE})   # the parent's device library, named in IRIS_SLIDE_DEVICE_HOOKS_LIBRARY
         if (NOT IRIS_SLIDE_DEVICE_HOOKS_LIBRARY)
             message(FATAL_ERROR "IRIS_SLIDE_DEVICE_CMAKE (${IRIS_SLIDE_DEVICE_CMAKE}) set no IRIS_SLIDE_DEVICE_HOOKS_LIBRARY: the encoder needs the parent's library that defines the hooks")

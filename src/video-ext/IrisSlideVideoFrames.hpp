@@ -7,8 +7,9 @@
 //  GPU stages (its HT cleanup, inverse 5/3 wavelet and inverse color shaders and their recording), and this unit brings
 //  the device they record on, through an adapter of Iris-HTJ2K's ComputeDevice concept over the device src/video-ext/
 //  makes. A batch's codestreams go up once; its frames are decoded into device-local memory, and each frame's pieces are
-//  copied by the GPU straight into the tile arena's slots, the host memory the tier's encode and the CPU's pyramid read,
-//  so the decoded pixels come down once and the CPU copies none of them.
+//  copied by the GPU straight into the tile arena's slots twice: into the host memory the model and the CPU's pyramid
+//  read, so the decoded pixels come down once and the CPU copies none of them, and into the arena's device-local copy,
+//  which the tier's NV12 pass reads, so they do not cross PCIe again for the encode (RTM Encode_42).
 //
 //  The work is split so the device's thread only records and submits: prepare lays a list of frames out into batches
 //  (Iris-HTJ2K's take_frames, the codestreams joined, the copies into the arena), on whichever thread calls it; the
@@ -51,13 +52,14 @@ public:
     /// On the device's thread: @p frames queued; @p done is called once, from pump or wait, with each frame's outcome.
     void enqueue (PreparedFrames frames, FramesDone done);
     /// Delivers each batch whose submission has completed, calling a list's completion once its last batch is in, and
-    /// submits queued batches into the free slots, every piece copied into @p arena; never waits on the GPU.
-    void pump (const Buffer& arena) noexcept;
+    /// submits queued batches into the free slots, every piece copied into @p arena and into @p resident, the arena's
+    /// device-local copy; never waits on the GPU.
+    void pump (const Buffer& arena, const Buffer& resident) noexcept;
     /// Whether a batch is queued or in flight.
     bool is_busy () const noexcept;
     /// Waits at most @p nanoseconds for the batch in flight longest, then pumps; a batch in flight past a minute fails its
     /// list, the device being hung.
-    void wait (const Buffer& arena, std::uint64_t nanoseconds) noexcept;
+    void wait (const Buffer& arena, const Buffer& resident, std::uint64_t nanoseconds) noexcept;
 private:
     struct Impl;
     std::unique_ptr<Impl> _impl;

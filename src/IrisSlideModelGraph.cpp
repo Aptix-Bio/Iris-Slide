@@ -144,7 +144,7 @@ inline std::vector<std::uint8_t> serialized (onnx::GraphProto graph)
 /// batch and any tile length; the channels fixed.
 void contract_tensor (onnx::ValueInfoProto& value, std::string_view name)
 {
-    ProtoGraph::tensor(value, name, onnx::TensorProto::FLOAT16, {{.name = "N"}, {.size = OUTPUTS}, {.name = "H"}, {.name = "W"}});
+    ProtoGraph::tensor(value, name, onnx::TensorProto::FLOAT16, {{.name = BATCH_AXIS}, {.size = OUTPUTS}, {.name = CELLS_DOWN_AXIS}, {.name = CELLS_ACROSS_AXIS}});
 }
 
 /// @p values as binary16, little-endian, as IFE stores it, for a binary16 initializer.

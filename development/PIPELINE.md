@@ -62,7 +62,7 @@ flowchart LR
    Iris-Slide, has its own copies used in place of these ports, pinned by the parent;
    `parent_build_names_its_target` checks the refusal when a target is missing.
    A second exception, D42's amendment of 2026-12-11: a parent build that defines the encoder's device hooks
-   (`IRIS_SLIDE_DEVICE_HOOKS`) names its device library by `IRIS_SLIDE_DEVICE_CMAKE`, a CMake file of its own that sets
+   (`IRIS_CORE_DEVICE_ACTIVE`) names its device library by `IRIS_SLIDE_DEVICE_CMAKE`, a CMake file of its own that sets
    `IRIS_SLIDE_DEVICE_HOOKS_LIBRARY`, and the encoder links that library. It is the parent's code, built and pinned by
    the parent, so it is outside `vcpkg.json`; the open build sets neither and links no such library, and a file that
    sets no library is refused by name at configure.

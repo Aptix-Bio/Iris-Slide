@@ -24,6 +24,7 @@
 #include <concepts>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -32,6 +33,13 @@ namespace IrisSlide::VideoExt {
 /// AV1 tile encoder turns it into VideoUnavailable, so the encoder passes to libaom; once a tile is in flight, it is that
 /// tile's error.
 void check (VkResult result, const char* what);
+/// Throws VideoUnavailable naming @p missing, prefixed by what does not start for @p use (Vulkan video, or compute).
+[[noreturn]] void refuse (DeviceUse use, const std::string& missing);
+/// A submission not done in a minute is a hung device: its work fails by name in place of hanging the encode.
+constexpr std::uint64_t FENCE_TIMEOUT_NS = 60'000'000'000ULL;
+/// Every write of @p src_stage's @p src_access made visible to @p dst_stage's @p dst_access, recorded into @p command.
+void barrier (const vkb::DispatchTable& table, VkCommandBuffer command, VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
+              VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access);
 
 /// A vk-bootstrap object destroyed with its owner by vk-bootstrap's own destroy function.
 template <std::copy_constructible Object, void (*DESTROY)(const Object&)>
@@ -65,6 +73,16 @@ public:
     Owned (const Owned&) = delete;
     Owned& operator= (const Owned&) = delete;
     Handle get () const noexcept { return _handle; }
+    /// The object @p create makes on @p table's device from @p info, owned. Throws naming @p what where it fails.
+    template <class Info>
+    static Owned made (const vkb::DispatchTable& table,
+                       VkResult (vkb::DispatchTable::*create)(const Info*, const VkAllocationCallbacks*, Handle*) const noexcept,
+                       const Info& info, const char* what)
+    {
+        Handle handle = VK_NULL_HANDLE;
+        check((table.*create)(&info, nullptr, &handle), what);
+        return {table, handle};
+    }
 private:
     void reset () noexcept
     {
@@ -86,6 +104,20 @@ using OwnedPipeline = Owned<VkPipeline, &vkb::DispatchTable::destroyPipeline>;
 using OwnedVideoSession = Owned<VkVideoSessionKHR, &vkb::DispatchTable::destroyVideoSessionKHR>;
 using OwnedVideoSessionParameters = Owned<VkVideoSessionParametersKHR, &vkb::DispatchTable::destroyVideoSessionParametersKHR>;
 
+/// @p command, of a pool made to reset its buffers, reset and begun for one submission. Throws naming the call that failed.
+void begin_one_time (const vkb::DispatchTable& table, VkCommandBuffer command);
+
+/// A compute pipeline and the layouts it is made with, destroyed in reverse: the pipeline, its layout, its set's layout.
+struct ComputePipeline {
+    OwnedDescriptorSetLayout set_layout;
+    OwnedPipelineLayout      layout;
+    OwnedPipeline            pipeline;
+};
+/// @p spirv's @p entry as a compute pipeline on @p table's device, binding @p buffers storage buffers from @p first_binding
+/// and taking @p push_bytes of push constants (none where 0). Throws naming the call that failed.
+ComputePipeline make_compute_pipeline (const vkb::DispatchTable& table, std::span<const std::uint32_t> spirv, const char* entry,
+                                       std::uint32_t first_binding, std::uint32_t buffers, std::uint32_t push_bytes);
+
 /// The device's VMA allocator: made with the device and destroyed before it.
 class Allocator {
 public:
@@ -103,19 +135,52 @@ private:
 /// (host-cached where the device has it). Host memory is mapped for the buffer's life.
 enum class Memory : std::uint8_t { DEVICE_LOCAL, HOST_WRITTEN, HOST_RANDOM };
 
+/// A VMA allocation and the object made with it, a buffer, an image or the allocation's own memory, freed together by
+/// @p FREE; move-only. Buffer, Image and Allocation are its three uses.
+template <class Handle, void (*FREE)(VmaAllocator, Handle, VmaAllocation)>
+class VmaOwned {
+public:
+    VmaOwned () noexcept = default;
+    ~VmaOwned () { reset(); }
+    VmaOwned (VmaOwned&& other) noexcept
+        : _allocator(other._allocator), _handle(std::exchange(other._handle, Handle {})),
+          _allocation(std::exchange(other._allocation, VK_NULL_HANDLE))
+    {
+    }
+    VmaOwned& operator= (VmaOwned&& other) noexcept
+    {
+        if (this != &other) {
+            reset();
+            _allocator = other._allocator;
+            _handle = std::exchange(other._handle, Handle {});
+            _allocation = std::exchange(other._allocation, VK_NULL_HANDLE);
+        }
+        return *this;
+    }
+    VmaOwned (const VmaOwned&) = delete;
+    VmaOwned& operator= (const VmaOwned&) = delete;
+    Handle get () const noexcept { return _handle; }
+protected:
+    explicit VmaOwned (VmaAllocator allocator) noexcept : _allocator(allocator) {}
+    VmaAllocator  _allocator = VK_NULL_HANDLE;
+    Handle        _handle {};
+    VmaAllocation _allocation = VK_NULL_HANDLE;
+private:
+    void reset () noexcept
+    {
+        if (_allocation != VK_NULL_HANDLE) FREE(_allocator, std::exchange(_handle, Handle {}), std::exchange(_allocation, VK_NULL_HANDLE));
+    }
+};
+/// An allocation's own memory freed; its VkDeviceMemory is VMA's to release.
+inline void free_memory (VmaAllocator allocator, VkDeviceMemory, VmaAllocation allocation) { vmaFreeMemory(allocator, allocation); }
+
 /// A buffer and its VMA allocation, mapped for its life where its memory is the host's; move-only.
-class Buffer {
+class Buffer : public VmaOwned<VkBuffer, &vmaDestroyBuffer> {
 public:
     Buffer () noexcept = default;
     /// A buffer of @p bytes for @p usage in @p memory; @p next is chained into its VkBufferCreateInfo (a video profile
     /// list, which a video buffer needs). Throws naming the failure.
     Buffer (VmaAllocator allocator, VkDeviceSize bytes, VkBufferUsageFlags usage, Memory memory, const void* next = nullptr);
-    ~Buffer ();
-    Buffer (Buffer&& other) noexcept;
-    Buffer& operator= (Buffer&& other) noexcept;
-    Buffer (const Buffer&) = delete;
-    Buffer& operator= (const Buffer&) = delete;
-    VkBuffer get () const noexcept { return _buffer; }
     VkDeviceSize bytes () const noexcept { return _bytes; }
     /// The mapping of a host buffer; null for the GPU's own memory.
     std::uint8_t* mapped () const noexcept { return _mapped; }
@@ -124,50 +189,26 @@ public:
     /// The GPU's writes to [@p offset, @p offset + @p bytes) made visible to the CPU; nothing where the memory is coherent.
     void invalidate (VkDeviceSize offset, VkDeviceSize bytes) const;
 private:
-    void reset () noexcept;
-    VmaAllocator  _allocator = VK_NULL_HANDLE;
-    VkBuffer      _buffer = VK_NULL_HANDLE;
-    VmaAllocation _allocation = VK_NULL_HANDLE;
     VkDeviceSize  _bytes = 0;
     std::uint8_t* _mapped = nullptr;
 };
 
 /// An image and its VMA allocation in the GPU's own memory; move-only.
-class Image {
+class Image : public VmaOwned<VkImage, &vmaDestroyImage> {
 public:
     Image () noexcept = default;
     /// An image as @p info describes, in the GPU's own memory. Throws naming the failure.
     Image (VmaAllocator allocator, const VkImageCreateInfo& info);
-    ~Image ();
-    Image (Image&& other) noexcept;
-    Image& operator= (Image&& other) noexcept;
-    Image (const Image&) = delete;
-    Image& operator= (const Image&) = delete;
-    VkImage get () const noexcept { return _image; }
-private:
-    void reset () noexcept;
-    VmaAllocator  _allocator = VK_NULL_HANDLE;
-    VkImage       _image = VK_NULL_HANDLE;
-    VmaAllocation _allocation = VK_NULL_HANDLE;
 };
 
-/// Memory VMA allocated for @p needs (a video session's), freed with its owner; move-only.
-class Allocation {
+/// Memory VMA allocated for @p needs (a video session's), freed with its owner; get() is its VkDeviceMemory; move-only.
+class Allocation : public VmaOwned<VkDeviceMemory, &free_memory> {
 public:
     Allocation () noexcept = default;
     Allocation (VmaAllocator allocator, const VkMemoryRequirements& needs);
-    ~Allocation ();
-    Allocation (Allocation&& other) noexcept;
-    Allocation& operator= (Allocation&& other) noexcept;
-    Allocation (const Allocation&) = delete;
-    Allocation& operator= (const Allocation&) = delete;
-    VkDeviceMemory memory () const noexcept { return _info.deviceMemory; }
-    VkDeviceSize offset () const noexcept { return _info.offset; }
+    VkDeviceSize offset () const noexcept { return _offset; }
 private:
-    void reset () noexcept;
-    VmaAllocator      _allocator = VK_NULL_HANDLE;
-    VmaAllocation     _allocation = VK_NULL_HANDLE;
-    VmaAllocationInfo _info {};
+    VkDeviceSize _offset = 0;
 };
 
 /// A queue of the device and the family it is in.

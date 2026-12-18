@@ -98,7 +98,7 @@ TrainedModel onnx_model_of (std::span<const std::uint8_t> onnx, std::uint32_t ti
 {
     TrainedModel model;
     model.onnx.assign(onnx.begin(), onnx.end());
-#if IRIS_SLIDE_DEVICE_HOOKS
+#if IRIS_CORE_DEVICE_ACTIVE
     // The device's run where it makes the model; ONNX Runtime's where it refuses it or fails (no tier refuses to
     // encode), the reason kept for the log.
     try {
@@ -120,7 +120,15 @@ TrainedModel onnx_model_of (std::span<const std::uint8_t> onnx, std::uint32_t ti
     }
 #endif
 #if IRIS_SLIDE_ONNX_RUNTIME
-    const auto session = std::make_shared<const OnnxModel>(std::span(model.onnx), tile_length, OnnxDevice::CPU);
+    // RTM Encode_44 (D49 amended 2026-12-18): on the GPU of a plugin beside ONNX Runtime where one lies there, its CPU
+    // otherwise; the log names the provider, and why a GPU was passed over.
+    const auto session = std::make_shared<const OnnxModel>(std::span(model.onnx), tile_length, OnnxDevice::CHOSEN_BY_RUNTIME);
+    if (ran) {
+        ran->inference_provider = session->provider();
+        const OnnxProvider preferred = preferred_onnx_provider();
+        if (!preferred.passed_over.empty())
+            ran->fallback += std::string(ran->fallback.empty() ? "" : "; ") + "inference on a GPU: " + preferred.passed_over;
+    }
     model.batch_tiles = ONNX_BATCH_TILES;   // RTM Encode_29 (OrtBatched_45.18): [N, 48, cells, cells] a run
     model.correct = tensor_inference(
         [session](const TensorBatch& batch, const InferenceDone& on_inferred) {
@@ -364,7 +372,7 @@ void train_on_cpu (const ModelTrainingInfo& info, ModelPrecision precision, cons
     trained(Result::success(), std::move(model));
 }
 
-#if IRIS_SLIDE_DEVICE_HOOKS
+#if IRIS_CORE_DEVICE_ACTIVE
 /// What the device trainer's completion reads, kept until it is called: the samples, the plan and the training tiles.
 struct DeviceTraining {
     ModelTrainingInfo                info;
@@ -401,7 +409,7 @@ void finish_device_training (const DeviceTraining& kept, ModelPrecision precisio
 
 ReferenceTrainer reference_trainer (ModelPrecision precision, std::shared_ptr<ModelRan> ran)
 {
-#if IRIS_SLIDE_DEVICE_HOOKS
+#if IRIS_CORE_DEVICE_ACTIVE
     // RTM Encode_29 (DeviceTrainer_45.28): the parent build's device trains to the CPU trainer's own schedule, on the
     // samples' RGB8 as they are (no float tensors: TissueWeighted_47.7), DEVICE_TILES_PER_STEP tiles a step; the weights it
     // hands back end as the CPU's do. Where the device
