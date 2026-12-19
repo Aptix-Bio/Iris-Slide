@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <concepts>
 #include <cstring>
 #include <optional>
 #include <stdexcept>
@@ -745,6 +746,7 @@ std::size_t tile_bytes (Iris::Format format)
 /// memory or parameters fail), so the encoder passes to libaom naming it (OpenGpuFallback_48.11). A refusal of the
 /// caller's arguments stays std::invalid_argument.
 template <class Impl>
+    requires std::constructible_from<Impl, std::size_t>
 std::unique_ptr<Impl> started (std::size_t arena_bytes)
 {
     try {

@@ -508,6 +508,9 @@ private:
     /// RTM Encode_40: @p tile encoded by Vulkan video, from its arena @p slot where it has one, else from its RGBA
     /// @p pixels; its completion goes on in encoded(), as the device's does.
     void submit_video_tile (const TilePlace& tile, std::uint32_t slot, std::span<const std::uint8_t> pixels, std::uint32_t sample);
+    /// RTM Encode_45: a vulkan tier's encode of @p tile delivered, on the pool: its reconstruction @p picture, where the tile
+    /// is scored, turned into its decoded RGB, then the tile's work goes on in encoded().
+    void on_video_encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, Encoded& delivered, const Iris::Buffer& picture);
     /// RTM Encode_40, Encode_41: the Vulkan video tier started, its tile arena @p arena_bytes; where Vulkan video does not
     /// start, passed over for the CPU with the reason kept for the log, or, asked for outright, refused naming it.
     void start_vulkan_tier (std::size_t arena_bytes);
@@ -811,6 +814,7 @@ private:
     /// Calls @p work with the encoder under @p guard's lock where the encoder is still alive: the start of a completion
     /// called from a device's or the video encoder's thread, after which the encoder may be gone.
     template <class Work>
+        requires std::invocable<Work&, Encoder_t&>
     static void if_alive (CompletionGuard& guard, Work&& work)
     {
         const std::lock_guard lock(guard.mutex);
@@ -1993,17 +1997,7 @@ void Encoder_t::submit_video_tile (const TilePlace& tile, std::uint32_t slot, st
             else delivered->stream = std::move(stream);
             Iris::Buffer picture = is_scored && result.succeeded() ? std::move(reconstruction) : nullptr;
             encoder.issue([encoder = &encoder, tile, slot, sample, delivered, picture] {
-                try {
-                    if (picture) {
-                        delivered->decoded.resize(std::size_t{RECUT_TILE} * RECUT_TILE * RGB_BYTES);
-                        nv12_to_pixels({static_cast<const std::uint8_t*>(picture->data()), picture->size()}, RECUT_TILE, Iris::FORMAT_R8G8B8,
-                                       delivered->decoded);
-                    }
-                } catch (const std::exception& refused) {
-                    delivered->decoded.clear();
-                    delivered->error = std::string("the tile's reconstruction did not convert: ") + refused.what();
-                }
-                encoder->encoded(tile, slot, sample, std::move(*delivered));
+                encoder->on_video_encoded(tile, slot, sample, *delivered, picture);
             });
         });
     };
@@ -2019,6 +2013,23 @@ void Encoder_t::submit_video_tile (const TilePlace& tile, std::uint32_t slot, st
     } else {
         _video->encode_pixels(pixels, Iris::FORMAT_R8G8B8A8, _qindex, std::move(on_encoded));
     }
+}
+#endif
+
+#if IRIS_SLIDE_VIDEO_EXT
+void Encoder_t::on_video_encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, Encoded& delivered, const Iris::Buffer& picture)
+{
+    try {
+        if (picture) {
+            delivered.decoded.resize(std::size_t{RECUT_TILE} * RECUT_TILE * RGB_BYTES);
+            nv12_to_pixels({static_cast<const std::uint8_t*>(picture->data()), picture->size()}, RECUT_TILE, Iris::FORMAT_R8G8B8,
+                           delivered.decoded);
+        }
+    } catch (const std::exception& refused) {
+        delivered.decoded.clear();
+        delivered.error = std::string("the tile's reconstruction did not convert: ") + refused.what();
+    }
+    encoded(tile, slot, sample, std::move(delivered));
 }
 #endif
 

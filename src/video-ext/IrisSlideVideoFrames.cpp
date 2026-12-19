@@ -109,7 +109,8 @@ void deliver (FrameList& list, std::span<const std::size_t> frames, const std::v
 {
     for (std::size_t k = 0; k < frames.size() && k < decoded.size(); ++k) list.decoded[frames[k]] = decoded[k];
     if (!error.empty() && list.error.empty()) list.error = error;
-    if (--list.batches_left != 0) return;
+    --list.batches_left;
+    if (list.batches_left != 0) return;
     if (list.error.empty()) list.done(std::move(list.decoded), Iris::Result::success());
     else list.done({}, codec_failure(SlideError::ENCODER_FAILED, list.error));
 }

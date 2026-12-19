@@ -38,6 +38,7 @@ constexpr std::string_view CPU_PROVIDER = "CPUExecutionProvider";
 struct OnnxProvider {
     std::string name;          ///< ONNX Runtime's name for the provider: a GPU plugin's, or CPU_PROVIDER
     std::string passed_over;   ///< empty where a GPU was taken; else why none was
+    std::string refused;       ///< each plugin ONNX Runtime did not register, with its error, a GPU taken or not; empty where none
 };
 /// The provider ONNX Runtime prefers: the first GPU device offered by the execution-provider plugins found beside ONNX
 /// Runtime's own library (each `onnxruntime_providers_*` library there but `_shared`, registered once by its full path,

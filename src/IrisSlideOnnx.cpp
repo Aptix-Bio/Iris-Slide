@@ -132,8 +132,11 @@ std::filesystem::path runtime_folder ()
     const HMODULE runtime = GetModuleHandleW(L"onnxruntime.dll");
     if (runtime == nullptr) return {};
     std::wstring path(MAX_PATH, L'\0');
-    DWORD written = 0;
-    while ((written = GetModuleFileNameW(runtime, path.data(), DWORD(path.size()))) == path.size()) path.resize(path.size() * 2);
+    DWORD written = GetModuleFileNameW(runtime, path.data(), DWORD(path.size()));
+    while (written == path.size()) {   // the path filled the buffer: it may be cut short, so it is read again into twice the room
+        path.resize(path.size() * 2);
+        written = GetModuleFileNameW(runtime, path.data(), DWORD(path.size()));
+    }
     if (written == 0) return {};
     path.resize(written);
     return std::filesystem::path(path).parent_path();
@@ -178,6 +181,7 @@ struct Runtime {
                 refused.push_back(file + ": " + error.what());
             }
         }
+        for (const std::string& refusal : refused) provider.refused += (provider.refused.empty() ? "" : "; ") + refusal;
         for (const Ort::ConstEpDevice& device : env.GetEpDevices())
             if (device.Device().Type() == OrtHardwareDeviceType_GPU) {
                 gpu = device;
@@ -185,8 +189,7 @@ struct Runtime {
                 return;
             }
         provider.name = CPU_PROVIDER;
-        provider.passed_over = refused.empty() ? "no ONNX Runtime plugin beside " + folder.string() + " offers a GPU" : "";
-        for (const std::string& refusal : refused) provider.passed_over += (provider.passed_over.empty() ? "" : "; ") + refusal;
+        provider.passed_over = refused.empty() ? "no ONNX Runtime plugin beside " + folder.string() + " offers a GPU" : provider.refused;
     }
 };
 

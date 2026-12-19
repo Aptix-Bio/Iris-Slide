@@ -128,6 +128,8 @@ TrainedModel onnx_model_of (std::span<const std::uint8_t> onnx, std::uint32_t ti
         const OnnxProvider preferred = preferred_onnx_provider();
         if (!preferred.passed_over.empty())
             ran->fallback += std::string(ran->fallback.empty() ? "" : "; ") + "inference on a GPU: " + preferred.passed_over;
+        else if (!preferred.refused.empty())   // a GPU taken, beside a plugin ONNX Runtime did not register
+            ran->fallback += std::string(ran->fallback.empty() ? "" : "; ") + "plugins not registered: " + preferred.refused;
     }
     model.batch_tiles = ONNX_BATCH_TILES;   // RTM Encode_29 (OrtBatched_45.18): [N, 48, cells, cells] a run
     model.correct = tensor_inference(
