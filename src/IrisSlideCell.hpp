@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideCell.hpp
  * @brief The cell a slide's model and its cipher work in: its edge, its pixels and values, and the
@@ -20,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
 
 #include "IrisSlideFidelity.hpp"   // Fidelity::PEAK, an 8-bit value's range
 #include "IrisSlideTiles.hpp"      // Cipher::CELL_SIDE, the public cell edge
@@ -29,6 +32,9 @@
 namespace IrisSlide::Model {
 
 constexpr std::uint32_t CELL_SIDE   = Cipher::CELL_SIDE;       ///< a cell's edge in pixels, the public one
+/// The contract tensor's named axes, [N, 48, H, W]: the batch and the tile's edge in cells, named so one model serves any
+/// batch and any tile length; a session pins H and W to its tile's cells (RTM Encode_44).
+constexpr std::string_view BATCH_AXIS = "N", CELLS_DOWN_AXIS = "H", CELLS_ACROSS_AXIS = "W";
 constexpr std::uint32_t CELL_PIXELS = CELL_SIDE * CELL_SIDE;   ///< 16 pixels a cell
 constexpr std::uint32_t CHANNELS    = RGB_BYTES;               ///< red, green and blue a pixel
 constexpr std::uint32_t OUTPUTS     = CELL_PIXELS * CHANNELS;  ///< 48 corrections a cell

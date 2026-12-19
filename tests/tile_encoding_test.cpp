@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Decode_09, Decode_13
 // Decided 2026-11-25: tile encoding 3 is TILE_ENCODING_AV1, a bare AV1 sequence in the Low Overhead
 // Bitstream Format, and the AVIF tile encoding is removed. The codec context decodes it

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # StubsCurrent_15.7 (RTM Bindings_02): the committed stubs under python/Iris/ are what the
 # python_stubs target generates from the installed modules today, byte for byte, so a binding
 # changed without its stubs, or a stub edited by hand, fails as the python_stubs_current test.

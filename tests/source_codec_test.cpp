@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Dicom_04
 // Jpeg2000SyntaxesMapped_22.2. Decided 2026-11-27 (ARCHITECTURE D17): each DICOM transfer syntax
 // whose frames the encoder decodes maps to a source codec, a scoped enumeration of the encoder's

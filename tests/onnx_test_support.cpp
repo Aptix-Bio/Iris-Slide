@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // What the tests read of ONNX models through ONNX Runtime (onnx_test_support.hpp): the one test translation unit that
 // includes ONNX Runtime's headers (OneUnitAbi_45.33).
 #include "onnx_test_support.hpp"

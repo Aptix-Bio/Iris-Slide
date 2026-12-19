@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Encode_19, Encode_20
 // NetworkDeterministic_32.2 and NetworkBlob_32.3: the slide's model trained by the encoder, in C++, to
 // the research's recipe; its weights the same bits for any thread count and on every platform; folded

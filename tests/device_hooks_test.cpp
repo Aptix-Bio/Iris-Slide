@@ -1,6 +1,8 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Encode_29
 // DeviceHooks_45.4, DeviceInference_45.27, DeviceTrainer_45.28 (ARCHITECTURE D42, amended 2026-12-11): the encoder as a
-// parent build that defines the device hooks compiles them (IRIS_SLIDE_DEVICE_HOOKS=1, tests/CMakeLists.txt). They are
+// parent build that defines the device hooks compiles them (IRIS_CORE_DEVICE_ACTIVE=1, tests/CMakeLists.txt). They are
 // defined here as a played device: its trainer checks the plan it is handed and completes from a thread of its own with
 // the plan's starting weights, every output bias moved; the model it makes runs the contract's tensors in the device's
 // batch and completes each batch from a thread of its own, as a GPU's would, with no correction at all. The tests check
@@ -25,6 +27,9 @@
 #include "IrisSlideDeviceHooks.hpp"
 #include "IrisSlideEncoderFit.hpp"   // DEVICE_TILES_PER_STEP
 #include "IrisSlideCell.hpp"
+#if IRIS_SLIDE_VIDEO_EXT
+#include "video-ext/IrisSlideVideoDevice.hpp"
+#endif
 #include "IrisBuffer.hpp"
 #include "IrisSlideAv1Decode.hpp"
 #include "IrisSlideAv1Tiles.hpp"
@@ -234,8 +239,8 @@ void played_encode(IrisSlide::TileSlot slot, std::uint32_t /*qindex*/, IrisSlide
             ++tiles.encodes;
         }
         IrisSlide::TileEncoded encoded;
-        const std::vector<std::vector<std::uint8_t>> i420 {IrisSlide::tile_to_i420(rgba, IrisSlide::TileLayout::RGBA)};
-        encoded.stream = IrisSlide::encode_av1_tile_i420(i420, PLAYED_QUALITY, IrisSlide::EFFORT_DEFAULT);
+        const std::span<const std::uint8_t> plane = rgba;
+        encoded.stream = IrisSlide::encode_av1_tile(std::span(&plane, 1), PLAYED_QUALITY);
         if (score != IrisSlide::TileScore::NONE) score_played_tile(rgba, score, encoded);
         on_encoded(std::move(encoded));
     });
@@ -529,8 +534,21 @@ TEST_CASE("Where the parent's device does not start, the encode takes the next t
         INFO(progress.error);
         REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
         const encoder_test::LogLines lines = encoder_test::read_log(folder.path / "tissue.av1.log");
-        CHECK(encoder_test::value_of(lines, "tier") == "cpu");
-        CHECK(encoder_test::value_of(lines, "tier_fallback") == "parent: the played device holds no tiles");
+        // At first, the next tier is Vulkan video where this build carries it and it starts (ARCHITECTURE D49), else the
+        // CPU's, the log naming each tier passed over in order; the parent's tier asked for falls to the CPU's alone.
+        std::string next = "cpu", passed_over = "parent: the played device holds no tiles";
+#if IRIS_SLIDE_VIDEO_EXT
+        if (tier == IrisSlide::EncodeTier::FIRST_THAT_STARTS) {
+            try {
+                const IrisSlide::VideoExt::Device device;
+                next = "vulkan";
+            } catch (const IrisSlide::VideoExt::VideoUnavailable& refusal) {
+                passed_over += std::string("; vulkan: ") + refusal.what();
+            }
+        }
+#endif
+        CHECK(encoder_test::value_of(lines, "tier") == next);
+        CHECK(encoder_test::value_of(lines, "tier_fallback") == passed_over);
     }
 }
 

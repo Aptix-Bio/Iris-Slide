@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Phantom_02
 // ByteOrderIndex_20.2 (ARCHITECTURE D13): a phantom fetches a leaf of tiles whose bytes lie next to
 // each other in one range request, so the index must give each tile's neighbors in the file and

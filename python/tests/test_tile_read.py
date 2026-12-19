@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Api_04, Api_07, Api_08, Bindings_01
 """Iris.Slide's tile reads (TileRead_12.6, decided 2026-11-28) and get_tile (GetTileBindings_34.2,
 decided 2026-11-29), against the installed module.

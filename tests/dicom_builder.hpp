@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // Synthetic DICOM files for tests, built in memory (PS3.10 7.1, PS3.5 7.1.2, 7.5, A.4), so the
 // DICOM source is tested in CI with no slide hosted anywhere. A whole-slide instance is the
 // smallest the behavior needs: a few frames of a few pixels' pattern.

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Decode_15
 // AgainstOpenJpeg_46.1. Decided 2026-12-11: Iris-Slide decodes HTJ2K on the CPU through vectorized
 // Iris::SIMD kernels, which keep every decode on Highway's targets, and checks them against OpenJPEG, a second implementation

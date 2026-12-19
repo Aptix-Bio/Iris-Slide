@@ -80,7 +80,7 @@ IrisSlide::EncoderProgress progress;   // poll encoder_progress until progress.s
 | `subsampling` | `--subsampling` | `422` (JPEG), `420` (AV1) | chroma subsampling, `444`, `422` or `420`; AV1 tiles are `420` alone |
 | `effort` | `--effort` | 0 | AV1 on the CPU: 0, the fastest, to 6, the slowest and usually the smallest |
 | `layer_step` | `--layer-step` | 2 | the scale between written layers, a power of two from 2 |
-| `tier` | `--tier` | `first` | where one-plane AV1 tiles are made: `first` (the fastest the build carries that starts), `parent` or `cpu` ([below](#builds-and-their-speed)) |
+| `tier` | `--tier` | `first` | where one-plane AV1 tiles are made: `first` (the fastest the build carries that starts), `parent`, `vulkan` or `cpu` ([below](#builds-and-their-speed)) |
 | `write_order` | `--write-order` | `row` | `row`: the same bytes every run; `completion`: each tile as it is made |
 | `memory_budget` | `--memory-budget` | half of physical memory | the most held at once (bytes in Python, GiB on the command line); less under memory pressure |
 | `concurrency` | `-c, --concurrency` | every core | worker threads |
@@ -99,8 +99,11 @@ The model and codebook options (`model` to `ssim`) are described in full in [sli
 Two of them need more than a line:
 
 - **`--tier`**: where one-plane AV1 tiles are made: `first`, the fastest the build carries that starts (the default), or
-  `parent` or `cpu` ([below](#builds-and-their-speed)); one the build does not carry, or one that does not
+  `parent`, `vulkan` or `cpu` ([below](#builds-and-their-speed)); one the build does not carry, or one that does not
   apply to the encode (a device's tier for JPEG tiles, a Z-stack or a source not stored as frames), is refused by name.
+  `vulkan` is the open build's AV1 encode through Vulkan video, on a GPU whose driver offers it; where it does not start
+  on the machine, `first` passes over it and the log's `tier_fallback` names why, and `vulkan` asked for outright fails
+  naming the same reason.
   `EncoderDesc::tier` in C++, `tier=` in Python
 - **`--write-order`**: the tiles' order in the file: `row` (the default), each layer's rows in order, so the same source and
   options give the same bytes every run and a row of tiles is one range of the file; or `completion`, each tile as it is
@@ -109,24 +112,26 @@ Two of them need more than a line:
 
 ## Builds and their speed
 
-One encoder runs on two kinds of build. Each stage takes the fastest backend its build and machine offer, and every
+One encoder runs on three kinds of build. Each stage takes the fastest backend its build and machine offer, and every
 stage has a CPU backend, so every build encodes every slide.
 
 | Build | Where its stages run |
 |---|---|
 | **CPU only** (any build, any machine; `--tier cpu`) | AV1 through libaom, JPEG through libjpeg-turbo, decoding through dav1d, the model and the layers through Highway's SIMD kernels, and the HTJ2K frames through Iris-HTJ2K's (configured with `-DIRIS_SLIDE_USE_IRIS_HTJ2K=ON`) or OpenJPEG |
+| **GPU (open source)** (the open build, on a GPU whose driver offers Vulkan video's AV1 encode; `--tier vulkan`) | one-plane AV1 tiles through Vulkan video, each tile's 4:2:0 made on the GPU from the tile read where it lies, and each tile's reconstruction the encode's own; the HTJ2K frames decoded on the same GPU through Iris-HTJ2K's GPU stages (configured with `-DIRIS_SLIDE_USE_IRIS_HTJ2K=ON`); the model run by ONNX Runtime on a GPU where an execution provider's plugin lies beside ONNX Runtime's library, else on its CPU; the model's training, its codebook and the layers above the finest as the CPU build |
 | **Iris-Core Engine Enhanced (proprietary)** (`--tier parent`) | Iris Slide's encoder built by Iris-Core, Aptix's private rendering engine |
 
 By default an encode takes the fastest of these its build carries that starts on the machine (`--tier first`), and its
-log names the one it took (`tier = parent` or `cpu`); where a faster one was passed over, `tier_fallback`
+log names the one it took (`tier = parent`, `vulkan` or `cpu`); where a faster one was passed over, `tier_fallback`
 says why. `--tier` asks for one.
 
 ![Seconds per GB of HTJ2K source on each build, over 15 slides](figures/encode_speed.svg)
 
 Each bar is a build's total time over 15 H&E slides of the RMS-Mutation-Prediction collection (32.1 GB of lossless HTJ2K
-source), each encoded once on each build with the encoder's defaults, one encode at a time; its error bar runs from the
-fastest slide to the slowest. Measured 2026-12-14 on Windows 11 with an AMD Ryzen 7 5800X (8 cores, 16 threads) and an
-NVIDIA GeForce RTX 5070. [figures/encode_speed.py](figures/encode_speed.py) draws it from each slide's time and size in
+source), each encoded once on each build at one commit with the encoder's defaults, one encode at a time; its error bar
+runs from the fastest slide to the slowest. Measured 2026-12-18 on Windows 11 with an AMD Ryzen 7 5800X (8 cores, 16
+threads) and an NVIDIA GeForce RTX 5070; the GPU (open source) build ran its model through NVIDIA's TensorRT-RTX
+execution provider for ONNX Runtime, and the CPU build without it. [figures/encode_speed.py](figures/encode_speed.py) draws it from each slide's time and size in
 [figures/encode_speed.json](figures/encode_speed.json).
 
 The CPU path's tiles are byte for byte the same in every build. A Mac has no AV1 hardware encoder,

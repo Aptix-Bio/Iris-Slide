@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_05
 """tools/decode_goldens/pick_window.py: the ranking of 9 x 9-frame windows by tissue.
 

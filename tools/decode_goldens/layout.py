@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_05
 """The decode goldens' set: its two sources, the single plane's exact pixels, six encodes and the two
 cipher goldens, read from the CMake files that pin them.

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # VcpkgCaching_2 (OneReusableBuild_2.5; RTM Build_06): what a CI job's caches read and write, in two
 # calls around the sign-in (.github/actions/caches).
 #

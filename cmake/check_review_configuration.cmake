@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Review_01, Review_02
 # ReviewBot_17.8, DevelopmentSplit_21 (development/PIPELINE.md, rule 10): the review bot's workflow
 # keeps the safety properties that make `pull_request_target` safe in a public repository, runs the

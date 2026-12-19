@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideCodebook.cpp
  * @brief The slide's VQ codebook, fitted by the encoder (CodebookFit_32.9, IndicesInline_32.10).

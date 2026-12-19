@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideRemote.hpp
  * @brief A slide in an object store or on a network share, read as a local one is (ARCHITECTURE D13).

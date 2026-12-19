@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 //
 //  IrisSlideOpenJpeg.cpp
 //  Iris

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Encode_12, Testing_05
 # DecodeGoldens_30, Av1CrossArchitecture_27.6: the command-line encoder (EXE) encodes the decode
 # goldens' two sources (GOLDENS, the fetch test's folder) into OUT as the goldens were made, on every

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Encode_13, Testing_05
 // What the tests that read AV1 tiles back share (Av1TileEncode_27, DecodeGoldens_30): dav1d's
 // handles owned, and every plane of a tile's stream decoded with its headers and its 4:2:0 planes.

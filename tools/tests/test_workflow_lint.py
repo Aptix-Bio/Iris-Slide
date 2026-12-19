@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 """tools/workflow_lint.py: each rule fails on the case it names and passes the corrected line.
 
 VcpkgCaching_2 (WorkflowLint_2.4; RTM Build_02). Run: python3 -m unittest discover -s tools/tests

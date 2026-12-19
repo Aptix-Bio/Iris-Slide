@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Encode_11
 // D26 (decided 2026-11-27): an encode's budget is its ceiling, and under the operating system's
 // memory pressure it admits new rows against a lower limit, down to the least the slide needs.

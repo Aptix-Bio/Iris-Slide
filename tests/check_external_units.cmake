@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Build_10 (OneUnitAbi_45.33): each external library Iris-Slide links is reached from as few translation units as
 # can reach it, one where one will do, so its headers, its ABI and the build settings they depend on meet Iris-Slide's
 # code in one place (decided 2026-12-12 by the maintainer: a minimal external and ABI surface). Protobuf's generated
@@ -43,15 +45,38 @@ set(confined
     "libjpeg-turbo~#include *[<\"](turbojpeg|jpeglib|jerror|jconfig|jmorecfg)~src/IrisSlideJpegFrames.cpp,tests/jpeg_frames_test.cpp"
     "libavif~#include *[<\"]avif/~src/IrisSlideContext.cpp"
     "libpng~#include *[<\"]png\\.h~src/IrisSlideContext.cpp"
-    # Iris-HTJ2K: src/IrisSlideSource.cpp decodes HTJ2K source frames on the CPU through IrisHtj2k.hpp. The tests' device
-    # offers Iris-HTJ2K's GPU stages, so its interface is Iris-HTJ2K's device types (BufferDesc, Memory, PipelineDesc,
-    # Dispatch): tests/gpu_test_device.hpp includes IrisHtj2kDevice.hpp for them. Each test checks one of those against the
-    # library itself: tests/gpu_device_test.cpp the GPU stages, tests/htj2k_openjpeg_test.cpp the CPU decode against
+    # Iris-HTJ2K: src/IrisSlideSource.cpp decodes HTJ2K source frames on the CPU through IrisHtj2k.hpp. RTM Decode_16,
+    # Decode_17: src/video-ext/IrisSlideVideoHtj2k.hpp is the adapter on which Iris-HTJ2K's GPU stages record, so its
+    # interface is Iris-HTJ2K's device types (BufferDesc, Memory, PipelineDesc, Dispatch), and the frames' decode reaches
+    # the stages through it, its own interface carrying Iris-Slide's plain types (ArenaFrame, ArenaPiece). Each test checks one of them against the library itself:
+    # tests/video_htj2k_test.cpp the GPU stages on the adapter, tests/htj2k_openjpeg_test.cpp the CPU decode against
     # OpenJPEG.
-    "Iris-HTJ2K~#include *[<\"]IrisHtj2k~src/IrisSlideSource.cpp,tests/gpu_test_device.hpp,tests/gpu_device_test.cpp,tests/htj2k_openjpeg_test.cpp"
-    # Vulkan: its headers alone, loaded at run time (VK_NO_PROTOTYPES), so no Vulkan library is linked. The library makes
-    # no GPU device (ARCHITECTURE D48); one test unit drives Vulkan, the tests' device, through its own entry-point table.
-    "Vulkan~#include *[<\"]vulkan/~tests/gpu_test_device.cpp")
+    "Iris-HTJ2K~#include *[<\"]IrisHtj2k~src/IrisSlideSource.cpp,src/video-ext/IrisSlideVideoHtj2k.hpp,tests/video_htj2k_test.cpp,tests/htj2k_openjpeg_test.cpp"
+    # Vulkan: its headers alone, loaded at run time (VK_NO_PROTOTYPES), so no Vulkan library is linked. The library's
+    # Vulkan code reaches them through volk and vk-bootstrap (src/video-ext/, ARCHITECTURE D49) alone.
+    "Vulkan~#include *[<\"]vulkan/~"
+    # RTM Build_13 (VulkanBasePinned_48.9, ARCHITECTURE D49): the open build's Vulkan base, vk-bootstrap with volk and
+    # VMA, is reached from src/video-ext/ alone; its interface carries Iris-Slide's plain types. The device's private
+    # header holds the base's objects (IrisSlideVideoDevicePriv.hpp), which the device includes, and the conversion's
+    # header below, through which every other unit that records Vulkan work reaches them.
+    "vk-bootstrap~#include *[<\"]VkBootstrap~src/video-ext/IrisSlideVideoDevicePriv.hpp"
+    "volk~#include *[<\"]volk\\.h~src/video-ext/IrisSlideVideoDevicePriv.hpp"
+    "VMA~#include *[<\"]vk_mem_alloc~src/video-ext/IrisSlideVideoDevicePriv.hpp"
+    "the open build's Vulkan base~#include *[<\"]video-ext/IrisSlideVideoDevicePriv~src/video-ext/IrisSlideVideoDevice.cpp,src/video-ext/IrisSlideVideoNv12.hpp,src/video-ext/IrisSlideVideoFrames.hpp,src/video-ext/IrisSlideVideoHtj2k.hpp"
+    # RTM Decode_17: the frames' decode on the device, which brings the base's objects with it as the conversion's header
+    # does: its own unit, and the tile encoder whose thread runs it between its tiles.
+    "the device's frame decode~#include *[<\"]video-ext/IrisSlideVideoFrames~src/video-ext/IrisSlideVideoFrames.cpp,src/video-ext/IrisSlideVideoAv1Tiles.cpp"
+    # RTM Decode_16: the adapter of Iris-HTJ2K's ComputeDevice, which brings the base's objects with it: the frames' decode,
+    # which records each batch on it, and the test that holds each stage on it to its CPU kernel, on a device made for
+    # compute alone, which has no video encoder and so no frames' decode to drive it.
+    "the adapter of Iris-HTJ2K's stages~#include *[<\"]video-ext/IrisSlideVideoHtj2k~src/video-ext/IrisSlideVideoFrames.cpp,tests/video_htj2k_test.cpp"
+    # The RGB to NV12 conversion's pipeline (ZeroCopyTiles_48.13), which brings the base's objects with it: its own unit,
+    # the tile encoder that records it, and the test that holds it to the CPU's 4:2:0 on a device made for compute alone.
+    # One unit cannot hold them: that test must record the conversion on a device that has no video encoder, without the
+    # encoder's session, so the conversion is a unit of its own; and its test records commands on the device's objects,
+    # which only the private header defines. The libraries' types stop at src/video-ext/: the encoder reaches the tier
+    # through IrisSlideVideoAv1Tiles.hpp, whose interface carries Iris-Slide's plain types (ARCHITECTURE D49).
+    "the GPU's NV12 conversion~#include *[<\"]video-ext/IrisSlideVideoNv12~src/video-ext/IrisSlideVideoNv12.cpp,src/video-ext/IrisSlideVideoAv1Tiles.cpp,tests/video_nv12_test.cpp")
 
 file(GLOB_RECURSE sources RELATIVE "${SOURCE}"
      "${SOURCE}/src/*.cpp" "${SOURCE}/src/*.hpp" "${SOURCE}/src/*.h" "${SOURCE}/src/*.mm"

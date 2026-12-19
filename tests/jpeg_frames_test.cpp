@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Dicom_05
 // JpegFrames_22.9 (decided 2026-11-27): a DICOM instance whose frames are JPEG (1.2.840.10008.1.2.4.50,
 // .51, .70) is a source like JPEG 2000 and HTJ2K ones: each frame decodes through libjpeg-turbo into a

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_05
 """tools/decode_goldens: the sources' Z-stack, their UIDs, the frame grid, the HTJ2K options and the
 converter's paths.

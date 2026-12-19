@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Api_08
 //
 // A slide's cipher as get_cipher and read_tile_indices hand it out: the ONNX model, the VQ codebook

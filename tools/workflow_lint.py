@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 """The CI rules a file can be checked against: development/PIPELINE.md's and the family's CI-runner rules.
 
 VcpkgCaching_2 (WorkflowLint_2.4; RTM Build_02, Build_05). Reads every workflow and composite

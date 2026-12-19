@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Api_08, Encode_18
 // SlideCipher_36.8 and CipherStreamWriter_32.8: a slide's codec cipher appended to it in place, and
 // read back through get_cipher and read_tile_indices, the calls an engine reads a slide's ONNX model,

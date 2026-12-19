@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // The cipher encoder's test fixture, shared by IrisSlideTests and IrisSlideDeviceHookTests: a source of tissue and glass.
 #ifndef IrisSlideTestTissueSource_hpp
 #define IrisSlideTestTissueSource_hpp

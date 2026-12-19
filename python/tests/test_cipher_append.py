@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Api_09, Bindings_01
 """Iris.Slide.append_cipher (CipherAppendPublic_32.14, decided 2026-12-02), and the cipher read back through
 Slide.get_cipher and Slide.read_tile_indices, against the installed module.

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Aptix Bio
+#
 # VcpkgCaching_2 (CacheIdentities_2.6; RTM Build_06): GitHub Actions' sign-in to Google Cloud
 # for Iris-Slide's build caches, with no stored key. Run by a project owner from a terminal;
 # every step reads before it creates, so a second run changes nothing and a changed rule here is

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideFidelity.cpp
  * @brief PSNR of a layer's tiles against the source, and SSIM's window (EncoderQualityLog_32.15, ScoreOnce_45.5).

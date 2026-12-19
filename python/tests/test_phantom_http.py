@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Phantom_01, Phantom_04, Phantom_06, Phantom_09
 """A remote slide read over HTTP (PhantomSlide_20, ARCHITECTURE D13), against the installed module:
 open_remote_slide and its reads, which wait for their tiles; read_tile given a callback; a slide given

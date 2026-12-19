@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # The library's tests (TestHarness_1; RTM Testing_01). The test executable compiles the
 # library's objects with the library's own settings, so a test reaches the private codec
 # context (src/IrisSlideContext.hpp) that every tile decode goes through. With the encoder
@@ -28,6 +30,16 @@ if (IRIS_BUILD_ENCODER)
                    # RTM Decode_15: Iris-HTJ2K's kernels, from its package, against OpenJPEG (AgainstOpenJpeg_46.1)
                    htj2k_openjpeg_test.cpp)
     set(test_dependencies ${IrisSlideEncoderDependencies} Iris::Htj2k)
+    # RTM Encode_41 (VulkanBasePinned_48.9): the open build's Vulkan video device, where the encoder carries it.
+    iris_slide_video_ext_settings(IrisSlideTests)
+    if (IRIS_SLIDE_VIDEO_EXT)
+        target_sources(IrisSlideTests PRIVATE video_device_test.cpp video_nv12_test.cpp)
+        # RTM Decode_16, Decode_17: Iris-HTJ2K's GPU stages on the device, and HTJ2K frames decoded on the vulkan tier's
+        # device, where the build carries Iris-HTJ2K's GPU stages.
+        if (IRIS_SLIDE_USE_IRIS_HTJ2K)
+            target_sources(IrisSlideTests PRIVATE video_htj2k_test.cpp video_frames_test.cpp)
+        endif()
+    endif()
     # OneUnitAbi_45.33: the one test translation unit that includes ONNX Runtime's headers.
     if (IRIS_SLIDE_ONNX_RUNTIME)
         target_sources(IrisSlideTests PRIVATE onnx_test_support.cpp)
@@ -54,31 +66,60 @@ catch_discover_tests(IrisSlideTests TEST_SPEC "~[trains_reference_model]" PROPER
 if (IRIS_BUILD_ENCODER)
     add_executable(IrisSlideDeviceHookTests $<TARGET_OBJECTS:IrisSlideLib> ${IrisSlideEncoderSources} device_hooks_test.cpp)
     iris_slide_compile_settings(IrisSlideDeviceHookTests)
-    target_compile_definitions(IrisSlideDeviceHookTests PRIVATE IRIS_SLIDE_DEVICE_HOOKS=1)
+    target_compile_definitions(IrisSlideDeviceHookTests PRIVATE IRIS_CORE_DEVICE_ACTIVE=1)
+    iris_slide_video_ext_settings(IrisSlideDeviceHookTests)
     target_link_libraries(IrisSlideDeviceHookTests
         PRIVATE Iris::IrisHeaders IrisFileExtensionStatic
         PRIVATE ${IrisSlideEncoderDependencies} Catch2::Catch2WithMain)
     catch_discover_tests(IrisSlideDeviceHookTests PROPERTIES TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
 endif()
-# RTM Decode_16: the tests' Vulkan device (gpu_test_device.cpp) and Iris-HTJ2K's GPU stages on it, each held to its CPU
-# kernel, under the Khronos validation layer: the Vulkan SDK's, added to the loader's search where VULKAN_SDK names one.
-# The library makes no GPU device (ARCHITECTURE D48), so the device is built here alone.
-if (IRIS_BUILD_ENCODER AND IRIS_SLIDE_GPU_TESTS AND IRIS_SLIDE_USE_IRIS_HTJ2K)
-    add_executable(IrisSlideGpuDeviceTests gpu_test_device.cpp gpu_device_test.cpp)
-    iris_slide_compile_settings(IrisSlideGpuDeviceTests)
-    target_link_libraries(IrisSlideGpuDeviceTests PRIVATE Iris::Htj2k Iris::IrisHeaders Vulkan::Headers Catch2::Catch2WithMain)
-    set(gpu_test_environment "")
-    if (DEFINED ENV{VULKAN_SDK})
-        file(TO_CMAKE_PATH "$ENV{VULKAN_SDK}" vulkan_sdk)
-        set(gpu_test_environment "VK_ADD_LAYER_PATH=$<IF:$<PLATFORM_ID:Windows>,${vulkan_sdk}/Bin,${vulkan_sdk}/share/vulkan/explicit_layer.d>")
+# RTM Encode_41 (VulkanBasePinned_48.9): the video device's refusal with no driver, the case hidden from discovery and
+# run with the loader pointed at a driver manifest that does not exist.
+if (IRIS_SLIDE_VIDEO_EXT)
+    set(no_video_driver "${CMAKE_CURRENT_BINARY_DIR}/no_such_driver.json")
+    add_test(NAME "With no Vulkan driver the video device is refused naming why"
+             COMMAND IrisSlideTests "With no Vulkan driver the video device is refused naming why")
+    set_tests_properties("With no Vulkan driver the video device is refused naming why" PROPERTIES
+        ENVIRONMENT "VK_DRIVER_FILES=${no_video_driver};VK_ICD_FILENAMES=${no_video_driver}" LABELS Encode_41)
+    # RTM Encode_42 (ZeroCopyTiles_48.13): the GPU's RGB to NV12 against the CPU's, on a device made for compute alone,
+    # where IRIS_SLIDE_GPU_TESTS asks for the tests that need a Vulkan driver.
+    if (IRIS_SLIDE_GPU_TESTS)
+        add_test(NAME "The GPU's NV12 of a tile read in place is the CPU's 4:2:0"
+                 COMMAND IrisSlideTests "The GPU's NV12 of a tile read in place is the CPU's 4:2:0")
+        set_tests_properties("The GPU's NV12 of a tile read in place is the CPU's 4:2:0" PROPERTIES
+            LABELS Encode_42 TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
+        # RTM Encode_40 (GpuEncodeTestsPlaced_48.12): the vulkan tier's stream, where a driver offers AV1 encode; the label
+        # gpu-encode names the case a software driver cannot run.
+        add_test(NAME "Vulkan video encodes a tile in D22's one-plane form at av1_qindex and the same bytes each run"
+                 COMMAND IrisSlideTests "Vulkan video encodes a tile in D22's one-plane form at av1_qindex and the same bytes each run")
+        set_tests_properties("Vulkan video encodes a tile in D22's one-plane form at av1_qindex and the same bytes each run"
+            PROPERTIES LABELS "Encode_40;gpu-encode" TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
+        # RTM Encode_45: the tier's reconstruction of a tile, against dav1d's decode of its stream.
+        add_test(NAME "The vulkan tier's reconstruction of a tile is dav1d's decode of its stream"
+                 COMMAND IrisSlideTests "The vulkan tier's reconstruction of a tile is dav1d's decode of its stream")
+        set_tests_properties("The vulkan tier's reconstruction of a tile is dav1d's decode of its stream"
+            PROPERTIES LABELS "Encode_45;gpu-encode" TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
+        # RTM Decode_16 (ByovTestDevice_48.16): Iris-HTJ2K's GPU stages on a device made for compute alone, through the
+        # adapter the frames' decode records them on, each held to its CPU kernel.
+        if (IRIS_SLIDE_USE_IRIS_HTJ2K)
+            catch_discover_tests(IrisSlideTests TEST_SPEC "[Decode_16]" PROPERTIES LABELS Decode_16 TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
+        endif()
+        # RTM Decode_17 (OpenGpuVulkan_48.8): the golden source's HTJ2K frames on the vulkan tier's device, against the CPU's
+        # decode and through an encode, where the build carries Iris-HTJ2K's GPU stages.
+        if (IRIS_SLIDE_USE_IRIS_HTJ2K)
+            foreach(case "Every golden source frame decoded on the vulkan tier's device is the CPU's decode byte for byte"
+                         "An encode of HTJ2K frames on the vulkan tier decodes them on its device and its log names how many")
+                add_test(NAME "${case}" COMMAND IrisSlideTests "${case}")
+                set_tests_properties("${case}" PROPERTIES FIXTURES_REQUIRED decode_goldens LABELS "Decode_17;gpu-encode"
+                                     TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
+            endforeach()
+            # RTM Encode_42 (D49 amended 2026-12-18): a tile the device decoded is read from the arena's device copy.
+            set(case "A tile the device decoded is encoded from the arena's device copy alone")
+            add_test(NAME "${case}" COMMAND IrisSlideTests "${case}")
+            set_tests_properties("${case}" PROPERTIES FIXTURES_REQUIRED decode_goldens LABELS "Encode_42;gpu-encode"
+                                 TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
+        endif()
     endif()
-    catch_discover_tests(IrisSlideGpuDeviceTests PROPERTIES ENVIRONMENT "${gpu_test_environment}" TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
-    # The case with no driver, hidden from discovery, run with the loader pointed at a driver manifest that does not exist.
-    set(no_driver "${CMAKE_CURRENT_BINARY_DIR}/no_such_driver.json")
-    add_test(NAME "With no Vulkan driver the device is not made and a warning says why"
-             COMMAND IrisSlideGpuDeviceTests "With no Vulkan driver the device is not made and a warning says why")
-    set_tests_properties("With no Vulkan driver the device is not made and a warning says why" PROPERTIES
-        ENVIRONMENT "VK_DRIVER_FILES=${no_driver};VK_ICD_FILENAMES=${no_driver}" TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
 endif()
 # RTM Encode_09
 # CommandLine_24.13: the command line refuses what it cannot convert by name, before any encode:
@@ -267,6 +308,20 @@ foreach(case IN ITEMS "release|Ninja||Release" "kept|Ninja|-DCMAKE_BUILD_TYPE=De
                      -B ${CMAKE_CURRENT_BINARY_DIR}/default_build_type_${name} -DIRIS_SLIDE_SOURCE=${PROJECT_SOURCE_DIR})
     set_tests_properties(default_build_type_${name} PROPERTIES
         PASS_REGULAR_EXPRESSION "Iris-Slide's build type: '${expected}'" ENVIRONMENT "CMAKE_BUILD_TYPE=" LABELS Build_11)
+endforeach()
+# RTM Build_13 (VulkanBasePinned_48.9, ARCHITECTURE D49): the encoder carries src/video-ext/ where IRIS_SLIDE_OPEN_GPU is
+# on, and leaves it out where the option is off or a parent build's device is named, so one Vulkan base is linked.
+foreach(case IN ITEMS "on||Iris-Slide's video extension: ON" "off|-DIRIS_SLIDE_OPEN_GPU=OFF|Iris-Slide's video extension: OFF"
+                      "parent_device|-DIRIS_SLIDE_DEVICE_CMAKE=${CMAKE_CURRENT_SOURCE_DIR}/open_gpu/CMakeLists.txt|left out although IRIS_SLIDE_OPEN_GPU is on.*Iris-Slide's video extension: OFF")
+    string(REPLACE "|" ";" case "${case}")
+    list(GET case 0 name)
+    list(GET case 1 option)
+    list(GET case 2 expected)
+    add_test(NAME open_gpu_${name}
+             COMMAND ${CMAKE_COMMAND} --fresh ${option} -S ${CMAKE_CURRENT_SOURCE_DIR}/open_gpu
+                     -B ${CMAKE_CURRENT_BINARY_DIR}/open_gpu_${name} -DIRIS_SLIDE_SOURCE=${PROJECT_SOURCE_DIR})
+    set_tests_properties(open_gpu_${name} PROPERTIES
+        PASS_REGULAR_EXPRESSION "${expected}" LABELS Build_13)
 endforeach()
 add_test(NAME every_test_is_capped
          COMMAND ${CMAKE_COMMAND} -DCTEST=${CMAKE_CTEST_COMMAND} -DBUILD=${PROJECT_BINARY_DIR} -DLIMIT=${IRIS_SLIDE_TEST_TIMEOUT}

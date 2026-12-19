@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_05
 """The decode goldens' recipe (ARCHITECTURE D27): from a lossless whole-slide image to the files and
 pins of tests/decode_goldens.cmake. README.md gives the steps; recipe.py is the command line.

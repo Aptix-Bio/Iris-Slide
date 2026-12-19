@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_05
 """tools/decode_goldens: the set's layout, the encode step's command lines and the pins step.
 

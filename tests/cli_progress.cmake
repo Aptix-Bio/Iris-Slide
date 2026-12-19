@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Encode_31 (EncodeProgressPrint_45.35): IrisSlideEncoder (EXE) prints what it encodes, its progress with the time
 # elapsed and remaining, and the time the whole encode took (decided 2026-12-12 by the maintainer, as Iris-Codec's
 # command printed them). Its output here is a pipe, as in CI or a log: the progress is printed as whole lines, with

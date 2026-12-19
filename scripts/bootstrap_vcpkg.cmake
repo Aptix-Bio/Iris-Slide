@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # VcpkgCaching_2 (VcpkgManifest_2.1; RTM Build_05): vcpkg at the commit vcpkg.json's
 # builtin-baseline names, bootstrapped, in IRIS_SLIDE_VCPKG (default: dependencies/vcpkg, which git
 # ignores). cmake/toolchains/vcpkg.cmake includes this when its vcpkg is missing, so a local

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideEncoderCipher.hpp
  * @brief The cipher an encode trains and writes: the slide's model and codebook, and the types a

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Encode_12, Encode_13
 // Av1TileEncode_27 (ARCHITECTURE D9, D22, D24): a tile's focal planes as one bare AV1 stream,
 // read back by dav1d. A Z-stack is emulated in the test: an in-focus plane and blurred planes
@@ -11,16 +13,19 @@
 #include <random>
 #include <thread>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <dav1d/dav1d.h>
 
+#include "IrisBuffer.hpp"
 #include "IrisSlideAv1Tiles.hpp"
 #include "IrisSlideEncoder.hpp"
 #include "IrisSlideEncoderOptions.hpp"
@@ -28,6 +33,10 @@
 #include "dav1d_support.hpp"
 #include "encoder_test_support.hpp"
 #include "IrisSlideEncoderCipher.hpp"
+#if IRIS_SLIDE_VIDEO_EXT
+#include <future>
+#include "video-ext/IrisSlideVideoAv1Tiles.hpp"
+#endif
 
 /// EncoderTakesNetwork_32.5: an encode trains the slide's model by default; the cases here are not
 /// about it.
@@ -45,11 +54,7 @@ constexpr std::size_t RGBA = IrisSlide::RGBA_BYTES;
 constexpr std::uint32_t QUALITY = 90;
 constexpr double LUMA_PSNR_FLOOR_DB = 35.0;     // quality 90 on a smooth pattern
 constexpr std::size_t Z_PLANES_EACH_SIDE = 3;   // seven planes, as a scanner's Z-stack might hold
-// AV1 OBU types (AV1 specification 6.2.2) and the OBU header's fields.
-constexpr std::uint8_t OBU_SEQUENCE_HEADER = 1, OBU_TEMPORAL_DELIMITER = 2;
-constexpr std::uint8_t OBU_HAS_SIZE_FIELD = 0x02, OBU_EXTENSION_FLAG = 0x04;
-// A temporal delimiter OBU as the stream's first two bytes: its header with the size field, and size 0.
-constexpr std::uint8_t TEMPORAL_DELIMITER_HEADER = 0x12, EMPTY_SIZE = 0x00;
+using IrisSlide::ObuType;   // the OBU vocabulary the vulkan tier writes with (IrisSlideAv1Tiles.hpp)
 // dav1d's sequence-header values for 8-bit (hbd 0) and full range (color_range 1).
 constexpr int EIGHT_BIT = 0, FULL_RANGE = 1;
 
@@ -109,8 +114,8 @@ std::vector<std::span<const std::uint8_t>> spans_of(const std::vector<std::vecto
 
 /// One OBU as the stream holds it (AV1 specification 5.3).
 struct Obu {
-    std::uint8_t type;
-    bool         has_size_field;
+    ObuType type;
+    bool    has_size_field;
 };
 /// The stream's OBUs in order; throws on an OBU without a size field, which this walk cannot step over.
 std::vector<Obu> obus_of(std::span<const std::uint8_t> stream)
@@ -119,16 +124,16 @@ std::vector<Obu> obus_of(std::span<const std::uint8_t> stream)
     std::size_t at = 0;
     while (at < stream.size()) {
         const std::uint8_t header = stream[at++];
-        const Obu obu {.type = static_cast<std::uint8_t>((header >> 3) & 0x0F), .has_size_field = (header & OBU_HAS_SIZE_FIELD) != 0};
+        const Obu obu {.type = IrisSlide::obu_type_of(header), .has_size_field = (header & IrisSlide::OBU_HAS_SIZE_FIELD) != 0};
         out.push_back(obu);
-        if (header & OBU_EXTENSION_FLAG) ++at;
+        if (header & IrisSlide::OBU_EXTENSION_FLAG) ++at;
         if (!obu.has_size_field) throw std::runtime_error("an OBU without a size field at byte " + std::to_string(at - 1));
         std::uint64_t size = 0;
         for (int shift = 0;; shift += 7) {   // leb128 (AV1 specification 4.10.5)
             if (at >= stream.size()) throw std::runtime_error("an OBU size runs past the stream's end");
             const std::uint8_t byte = stream[at++];
-            size |= std::uint64_t{byte & 0x7Fu} << shift;
-            if ((byte & 0x80) == 0) break;
+            size |= std::uint64_t{byte & ~IrisSlide::LEB128_MORE & 0xFFu} << shift;
+            if ((byte & IrisSlide::LEB128_MORE) == 0) break;
         }
         at += size;
     }
@@ -285,7 +290,7 @@ TEST_CASE("A Z-stacked slide is written with every focal plane of every tile, in
     for (std::size_t k = 0; k < STACK_PLANES; ++k) {
         INFO("frame and plane " << k);
         const auto plane = std::span<const std::uint8_t>(planes).subspan(k * SIDE * SIDE * RGBA, SIDE * SIDE * RGBA);
-        const auto source_luma = IrisSlide::tile_to_i420(plane, IrisSlide::TileLayout::RGBA);
+        const auto source_luma = IrisSlide::tile_to_i420(plane, Iris::FORMAT_R8G8B8A8);
         CHECK(luma_psnr(decoded[k].luma, std::span(source_luma).first(SIDE * SIDE)) > LUMA_PSNR_FLOOR_DB);
     }
 }
@@ -364,10 +369,10 @@ TEST_CASE("One focal plane is a bare AV1 stream dav1d decodes: BT.601 full range
     const std::vector<std::span<const std::uint8_t>> planes {tile};
     const auto stream = IrisSlide::encode_av1_tile(planes, QUALITY);
     REQUIRE(stream.size() > 2);
-    CHECK(stream[0] == TEMPORAL_DELIMITER_HEADER);
-    CHECK(stream[1] == EMPTY_SIZE);
+    CHECK(stream[0] == IrisSlide::TEMPORAL_DELIMITER[0]);
+    CHECK(stream[1] == IrisSlide::TEMPORAL_DELIMITER[1]);
     const auto obus = obus_of(stream);
-    CHECK(obus.front().type == OBU_TEMPORAL_DELIMITER);
+    CHECK(obus.front().type == ObuType::TEMPORAL_DELIMITER);
     const auto decoded = decode(stream);
     REQUIRE(decoded.size() == 1);
     const auto& sequence = decoded.front().sequence;
@@ -379,9 +384,105 @@ TEST_CASE("One focal plane is a bare AV1 stream dav1d decodes: BT.601 full range
     CHECK(sequence.still_picture == 1);
     CHECK(sequence.reduced_still_picture_header == 0);
     CHECK(decoded.front().frame_type == DAV1D_FRAME_TYPE_KEY);
-    const auto source = IrisSlide::tile_to_i420(tile, IrisSlide::TileLayout::RGBA);
+    const auto source = IrisSlide::tile_to_i420(tile, Iris::FORMAT_R8G8B8A8);
     CHECK(luma_psnr(decoded.front().luma, std::span(source).first(SIDE * SIDE)) > LUMA_PSNR_FLOOR_DB);
 }
+
+#if IRIS_SLIDE_VIDEO_EXT
+namespace {
+/// The vulkan tier's stream of @p tile, encoded at q-index @p qindex, from the arena where @p in_arena, else from its pixels.
+std::vector<std::uint8_t> video_stream (IrisSlide::VideoExt::Av1Tiles& tiles, const std::vector<std::uint8_t>& tile, std::uint32_t qindex,
+                                        bool in_arena)
+{
+    std::promise<std::pair<Iris::Buffer, Iris::Result>> done;
+    auto encoded = done.get_future();
+    auto on_encoded = [&done](Iris::Buffer stream, Iris::Buffer, Iris::Result result) { done.set_value({std::move(stream), std::move(result)}); };
+    if (in_arena) {   // the arena's layout, R, G, B, as a base tile's slot holds it
+        const std::span<std::uint8_t> arena = tiles.arena();
+        for (std::size_t p = 0; p < SIDE * SIDE; ++p) std::memcpy(&arena[p * 3], &tile[p * RGBA], 3);
+        tiles.encode_arena(0, Iris::FORMAT_R8G8B8, qindex, IrisSlide::VideoExt::TileResidence::HOST, std::move(on_encoded));
+    } else {
+        tiles.encode_pixels(tile, Iris::FORMAT_R8G8B8A8, qindex, std::move(on_encoded));
+    }
+    auto [stream, result] = encoded.get();
+    INFO(result.message);
+    REQUIRE(result.succeeded());
+    REQUIRE(stream);
+    const auto* bytes = static_cast<const std::uint8_t*>(stream->data());
+    return {bytes, bytes + stream->size()};
+}
+} // namespace
+
+// RTM Encode_40 (VideoExtAv1Tiles_48.10): run by hand where a driver offers VK_KHR_video_encode_av1 (GpuEncodeTestsPlaced_48.12).
+TEST_CASE("Vulkan video encodes a tile in D22's one-plane form at av1_qindex and the same bytes each run", "[.][Encode_40]")
+{
+    // The tier takes the q-index the quality names, as libaom does, and its quality is what the device's encoder gives at
+    // that step (decided 2026-12-17 by the maintainer): on the RTX 5070 at quality 90, 51.44 dB against libaom's 52.49 dB
+    // on this tile (driver 610.88, 2026-12-17). The case requires the q-index and the floor libaom's own case requires,
+    // and reports the gap.
+    const auto tile = in_focus_tile();
+    IrisSlide::VideoExt::Av1Tiles tiles(SIDE * SIDE * IrisSlide::RGB_BYTES);
+    const std::uint32_t qindex = IrisSlide::av1_qindex(QUALITY);
+    const auto stream = video_stream(tiles, tile, qindex, false);
+    CHECK(video_stream(tiles, tile, qindex, false) == stream);   // D24, per tier: the same bytes each run
+    CHECK(video_stream(tiles, tile, qindex, true) == stream);    // read in place in the arena, the same pixels and bytes
+    REQUIRE(stream.size() > 2);
+    CHECK(stream[0] == IrisSlide::TEMPORAL_DELIMITER[0]);
+    CHECK(stream[1] == IrisSlide::TEMPORAL_DELIMITER[1]);
+    const auto decoded = decode(stream);
+    REQUIRE(decoded.size() == 1);
+    const auto& sequence = decoded.front().sequence;
+    CHECK(sequence.profile == int(IrisSlide::AV1_PROFILE_MAIN));
+    CHECK(sequence.hbd == EIGHT_BIT);
+    CHECK(decoded.front().layout == DAV1D_PIXEL_LAYOUT_I420);
+    CHECK(sequence.mtrx == DAV1D_MC_BT601);
+    CHECK(sequence.color_range == FULL_RANGE);
+    CHECK(sequence.still_picture == 1);
+    CHECK(sequence.reduced_still_picture_header == 0);
+    CHECK(decoded.front().frame_type == DAV1D_FRAME_TYPE_KEY);
+    CHECK(std::uint32_t(decoded.front().q_index) == qindex);
+    const auto source = IrisSlide::tile_to_i420(tile, Iris::FORMAT_R8G8B8A8);
+    const std::vector<std::span<const std::uint8_t>> one {tile};
+    const auto libaom = decode(IrisSlide::encode_av1_tile(one, QUALITY));
+    REQUIRE(libaom.size() == 1);
+    const double video_db = luma_psnr(decoded.front().luma, std::span(source).first(SIDE * SIDE));
+    const double libaom_db = luma_psnr(libaom.front().luma, std::span(source).first(SIDE * SIDE));
+    INFO("luma PSNR: Vulkan video " << video_db << " dB, libaom " << libaom_db << " dB; " << stream.size() << " bytes");
+    CHECK(video_db > LUMA_PSNR_FLOOR_DB);
+}
+
+// RTM Encode_45 (D49 amended 2026-12-18): the vulkan tier hands back each tile's reconstruction, the picture its encode
+// reconstructed, which is dav1d's decode of its stream, so the encoder scores and corrects the tile without decoding it again.
+TEST_CASE("The vulkan tier's reconstruction of a tile is dav1d's decode of its stream", "[.][Encode_45]")
+{
+    const auto tile = in_focus_tile();
+    IrisSlide::VideoExt::Av1Tiles tiles(SIDE * SIDE * IrisSlide::RGB_BYTES);
+    std::promise<std::tuple<Iris::Buffer, Iris::Buffer, Iris::Result>> done;
+    auto encoded = done.get_future();
+    tiles.encode_pixels(tile, Iris::FORMAT_R8G8B8A8, IrisSlide::av1_qindex(QUALITY),
+                        [&done](Iris::Buffer stream, Iris::Buffer reconstruction, Iris::Result result) {
+        done.set_value({std::move(stream), std::move(reconstruction), std::move(result)});
+    });
+    auto [stream, reconstruction, result] = encoded.get();
+    INFO(result.message);
+    REQUIRE(result.succeeded());
+    REQUIRE(stream);
+    REQUIRE(reconstruction);
+    // NV12: the luma plane, then blue and red difference interleaved, a quarter of the pixels each.
+    REQUIRE(reconstruction->size() == SIDE * SIDE * 3 / 2);
+    const auto* bytes = static_cast<const std::uint8_t*>(stream->data());
+    const auto decoded = decode(std::vector<std::uint8_t>(bytes, bytes + stream->size()));
+    REQUIRE(decoded.size() == 1);
+    const auto* nv12 = static_cast<const std::uint8_t*>(reconstruction->data());
+    std::size_t differing = 0;
+    for (std::size_t p = 0; p < SIDE * SIDE; ++p) differing += nv12[p] != decoded.front().luma[p];
+    const std::uint8_t* chroma = nv12 + SIDE * SIDE;
+    for (std::size_t c = 0; c < decoded.front().cb.size(); ++c)
+        differing += (chroma[2 * c] != decoded.front().cb[c]) + (chroma[2 * c + 1] != decoded.front().cr[c]);
+    INFO(differing << " of " << reconstruction->size() << " samples differ from dav1d's decode");
+    CHECK(differing == 0);
+}
+#endif
 
 TEST_CASE("An emulated Z-stack is one AV1 stream: the first plane the key frame, then an inter frame per plane", "[Encode_13]")
 {
@@ -390,13 +491,13 @@ TEST_CASE("An emulated Z-stack is one AV1 stream: the first plane the key frame,
     const auto obus = obus_of(stream);
     std::size_t delimiters = 0, sequence_headers = 0;
     for (const auto& obu : obus) {
-        delimiters += obu.type == OBU_TEMPORAL_DELIMITER;
-        sequence_headers += obu.type == OBU_SEQUENCE_HEADER;
+        delimiters += obu.type == ObuType::TEMPORAL_DELIMITER;
+        sequence_headers += obu.type == ObuType::SEQUENCE_HEADER;
     }
     CHECK(delimiters == planes.size());   // one temporal unit per plane
     CHECK(sequence_headers == 1);         // the sequence header in the first unit alone
-    CHECK(obus[0].type == OBU_TEMPORAL_DELIMITER);
-    CHECK(obus[1].type == OBU_SEQUENCE_HEADER);
+    CHECK(obus[0].type == ObuType::TEMPORAL_DELIMITER);
+    CHECK(obus[1].type == ObuType::SEQUENCE_HEADER);
     const auto decoded = decode(stream);
     REQUIRE(decoded.size() == planes.size());
     CHECK(decoded.front().sequence.still_picture == 0);
@@ -406,7 +507,7 @@ TEST_CASE("An emulated Z-stack is one AV1 stream: the first plane the key frame,
         if (plane > 0) CHECK(decoded[plane].frame_type == DAV1D_FRAME_TYPE_INTER);
         CHECK(decoded[plane].sequence.mtrx == DAV1D_MC_BT601);
         CHECK(decoded[plane].sequence.color_range == FULL_RANGE);
-        const auto source = IrisSlide::tile_to_i420(planes[plane], IrisSlide::TileLayout::RGBA);
+        const auto source = IrisSlide::tile_to_i420(planes[plane], Iris::FORMAT_R8G8B8A8);
         CHECK(luma_psnr(decoded[plane].luma, std::span(source).first(SIDE * SIDE)) > LUMA_PSNR_FLOOR_DB);
     }
 }
@@ -429,6 +530,20 @@ TEST_CASE("Every plane of a stack is coded at the quantizer its quality names, t
     }
 }
 
+TEST_CASE("libaom codes a plane at the q-index av1_qindex gives its quality", "[Encode_13]")
+{
+    // TileEncoderSeam_48.3: one mapping from quality to the quantizer libaom takes and the q-index a device's encoder
+    // takes, so the two tiers quantize at the same step.
+    const auto planes = z_stack();
+    const std::vector<std::span<const std::uint8_t>> one {planes.front()};
+    for (const std::uint32_t quality : {std::uint32_t{IrisSlide::QUALITY_MIN}, 50U, 80U, std::uint32_t{IrisSlide::QUALITY_MAX}}) {
+        INFO("quality " << quality);
+        const auto frames = decode(IrisSlide::encode_av1_tile(one, quality));
+        REQUIRE(frames.size() == 1);
+        CHECK(std::uint32_t(frames.front().q_index) == IrisSlide::av1_qindex(quality));
+    }
+}
+
 TEST_CASE("Every effort encodes a plane at the quantizer its quality names, and an effort above EFFORT_MAX is refused naming it", "[Encode_16]")
 {
     // RTM Encode_16: effort maps to libaom's speed, 6 - effort (D25); one plane keeps the slowest
@@ -440,7 +555,7 @@ TEST_CASE("Every effort encodes a plane at the quantizer its quality names, and 
     REQUIRE(fastest.size() == 1);
     REQUIRE(slowest.size() == 1);
     CHECK(slowest.front().q_index == fastest.front().q_index);
-    const auto source = IrisSlide::tile_to_i420(tile, IrisSlide::TileLayout::RGBA);
+    const auto source = IrisSlide::tile_to_i420(tile, Iris::FORMAT_R8G8B8A8);
     CHECK(luma_psnr(slowest.front().luma, std::span(source).first(SIDE * SIDE)) > LUMA_PSNR_FLOOR_DB);
     CHECK_THROWS_WITH(IrisSlide::encode_av1_tile(one, QUALITY, static_cast<IrisSlide::Effort>(IrisSlide::EFFORT_MAX + 1)),
                       ContainsSubstring("effort 7"));

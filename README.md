@@ -81,7 +81,7 @@ The Iris Slide encoder reads a DICOM whole-slide image's highest-resolution inst
 
 ![Seconds per GB of HTJ2K source on each build, over 15 slides](docs/figures/encode_speed.svg)
 
-Each bar is a build's total time over 15 H&E slides (32.1 GB of lossless HTJ2K source) with the encoder's defaults; its error bar runs from the fastest slide to the slowest. Measured 2026-12-14 on Windows 11 with an AMD Ryzen 7 5800X and an NVIDIA GeForce RTX 5070. What each build runs where: [docs/encoding.md](docs/encoding.md#builds-and-their-speed).
+Each bar is a build's total time over 15 H&E slides (32.1 GB of lossless HTJ2K source) with the encoder's defaults, every build at one commit; its error bar runs from the fastest slide to the slowest. Measured 2026-12-18 on Windows 11 with an AMD Ryzen 7 5800X and an NVIDIA GeForce RTX 5070. What each build runs where: [docs/encoding.md](docs/encoding.md#builds-and-their-speed).
 
 ## Options
 
@@ -93,7 +93,7 @@ The options most encodes set; [every option](docs/encoding.md#options) is in the
 | `outdir` | `-o, --outdir` | the source's folder | where `<source stem>.<encoding>.iris` is written |
 | `encoding` | `-e, --encoding` | `av1` | the tile encoding, `av1` or `jpeg` |
 | `quality` | `-q, --quality` | 80 | base quality before enhancement, 1 to 100 |
-| `tier` | `--tier` | `first` | where one-plane AV1 tiles are made: `first` (the fastest the build carries that starts), `parent` or `cpu` ([Encoding Speed](#encoding-speed)) |
+| `tier` | `--tier` | `first` | where one-plane AV1 tiles are made: `first` (the fastest the build carries that starts), `parent`, `vulkan` or `cpu` ([Encoding Speed](#encoding-speed)) |
 | `concurrency` | `-c, --concurrency` | every core | worker threads |
 | `model` | `--model` | `reference` | the slide's enhancements model, `reference` or `none` |
 
@@ -258,6 +258,7 @@ The build system provides several configurable options to customize your build:
 | `IRIS_BUILD_PYTHON` | `OFF` | Build Python bindings |
 | `IRIS_SYSTEM_DEPENDENCIES` | `OFF` | Find the dependencies installed on the system instead of through vcpkg |
 | `IRIS_SLIDE_ONNX_RUNTIME` | `ON` where Iris Slide is the project built, except on Intel macOS, for which ONNX Runtime's package holds no library | Link ONNX Runtime, so `read_tile` returns each tile corrected by the slide's cipher ([reading a slide's cipher](docs/slide_model.md#reading-a-slides-cipher)) and the encoder can check a trained model before embedding it (`--validate on`; [validation](docs/slide_model.md#validation-in-onnx-runtime)). Off, tiles read as decoded |
+| `IRIS_SLIDE_OPEN_GPU` | `ON` | With the encoder, build the open build's `vulkan` tier, AV1 tiles through Vulkan video (`src/video-ext/`, [ARCHITECTURE D49](development/ARCHITECTURE.md)); it needs vk-bootstrap and volk, and glslang at build time for its shader (vcpkg's `open-gpu` feature, or installed with `IRIS_SYSTEM_DEPENDENCIES`). Left out where `IRIS_SLIDE_DEVICE_CMAKE` names a parent build's device. Off, the encoder needs neither |
 
 ## Python
 [![Conda Version](https://img.shields.io/conda/vn/conda-forge/iris-slide.svg?style=for-the-badge&logo=anaconda)](https://anaconda.org/conda-forge/iris-slide) 

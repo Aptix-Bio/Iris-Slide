@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Phantom_04, Phantom_06
 """The network function Iris.Slide reads a remote slide through: HTTP range requests with the standard
 library's http.client, so the module needs no network package (ARCHITECTURE D13, decided 2026-12-07:

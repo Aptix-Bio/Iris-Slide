@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Api_04, Api_07, Decode_08
 // TileRead_12.6 (ARCHITECTURE D29): read_tile and get_tile_read_info; GetTile_34.1 (D30): get_tile. The
 // slides are written through IFE's Builder in the test: one layer of two tiles, the second not encoded

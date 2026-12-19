@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 """The CI's CMake scripts: scripts/ci_caches.cmake, scripts/cache_report.cmake, scripts/clang_cl_path.cmake
 and scripts/fetch_decode_goldens.cmake.
 

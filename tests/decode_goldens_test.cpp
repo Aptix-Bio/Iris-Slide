@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Testing_05, Api_07
 // DecodeGoldens_30: the hosted decode goldens (tests/decode_goldens.cmake) read on every cell. Each
 // tile of each golden slide is read through Iris-Slide's own read path (read_slide_tile, RGB; a

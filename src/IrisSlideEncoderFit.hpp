@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideEncoderFit.hpp
  * @brief What the encoder does for a slide's cipher (TrainingSamples_32.4, CodebookFit_32.9):
@@ -75,7 +77,8 @@ std::vector<std::uint8_t> rgb_of (std::span<const std::uint8_t> rgba);
 struct ModelRan {
     bool        device_trained = false;
     bool        device_inference = false;
-    std::string fallback;   ///< empty where nothing fell back
+    std::string inference_provider;   ///< RTM Encode_44: ONNX Runtime's provider where it ran the model; empty elsewhere
+    std::string fallback;             ///< empty where nothing fell back
 };
 
 /// RTM Encode_39: what the reference trainer hands its encoder, which holds it alone: the model, and the device's pick

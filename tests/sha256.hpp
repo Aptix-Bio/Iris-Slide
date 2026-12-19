@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Testing_05
 // SHA-256 (FIPS 180-4, sections 4.1.2, 4.2.2, 5.1.1, 5.3.3 and 6.2), for the decode goldens' pixel
 // hashes (DecodeGoldens_30): the same digest `shasum -a 256`, Python's hashlib and CMake's

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideModelValidation.hpp
  * @brief A trained model run through ONNX Runtime before the encoder embeds it (ModelValidation_32.12).

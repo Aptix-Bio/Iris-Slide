@@ -44,13 +44,13 @@ endfunction()
 # RTM Build_12, Encode_29 (DeviceHooks_45.4, ARCHITECTURE D42 amended 2026-12-11): one setting names a parent build's
 # device, IRIS_SLIDE_DEVICE_CMAKE, a CMake file of the parent's that defines the library of the device hooks
 # (src/IrisSlideDeviceHooks.hpp) and names it in IRIS_SLIDE_DEVICE_HOOKS_LIBRARY; it is included once the encoder's
-# targets are made, and the encoder then trains, infers and holds its tiles through those hooks (IRIS_SLIDE_DEVICE_HOOKS,
+# targets are made, and the encoder then trains, infers and holds its tiles through those hooks (IRIS_CORE_DEVICE_ACTIVE,
 # derived from it). The parent brings its library's own dependencies. Without one, the encoder's model infers through
 # ONNX Runtime and its tiles are made on the CPU.
 set(IRIS_SLIDE_DEVICE_CMAKE "" CACHE FILEPATH "A parent build's CMake file defining the library of its device hooks")
-set(IRIS_SLIDE_DEVICE_HOOKS OFF)
+set(IRIS_CORE_DEVICE_ACTIVE OFF)
 if (IRIS_SLIDE_DEVICE_CMAKE AND IRIS_BUILD_ENCODER)
-    set(IRIS_SLIDE_DEVICE_HOOKS ON)
+    set(IRIS_CORE_DEVICE_ACTIVE ON)
 endif()
 
 # VcpkgCaching_2 (RTM Build_01, Build_05): every dependency, first-party and third-party, comes
@@ -74,14 +74,24 @@ endif()
 if (IRIS_SLIDE_ONNX_RUNTIME)
     list(APPEND VCPKG_MANIFEST_FEATURES onnxruntime)
 endif()
-# RTM Decode_15, Decode_16: Iris-HTJ2K, from its port (ports/iris-htj2k), decodes HTJ2K source frames on the CPU,
-# OpenJPEG decoding any frame it refuses and every JPEG 2000 frame. With IRIS_SLIDE_GPU_TESTS its GPU stages are built
-# too, for the tests alone: they run on the tests' Vulkan device (tests/gpu_test_device.cpp), loaded at run time, and are
-# held to their CPU kernels. The library makes no GPU device (ARCHITECTURE D48).
+# RTM Build_13 (VulkanBasePinned_48.9, ARCHITECTURE D49): the open build's AV1 encode through Vulkan video, in
+# src/video-ext/ on a device vk-bootstrap makes (vcpkg.json's open-gpu feature), on by default; left out where a parent
+# build's device is named (cmake/OpenGpu.cmake).
+option(IRIS_SLIDE_OPEN_GPU "The open build's AV1 encode through Vulkan video (src/video-ext/, vcpkg.json's open-gpu feature)" ON)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/OpenGpu.cmake)
+iris_slide_video_ext(IRIS_SLIDE_VIDEO_EXT)
+if (IRIS_SLIDE_VIDEO_EXT)
+    list(APPEND VCPKG_MANIFEST_FEATURES open-gpu)
+endif()
+# RTM Decode_15, Decode_16, Decode_17: Iris-HTJ2K, from its port (ports/iris-htj2k), decodes HTJ2K source frames on the
+# CPU, OpenJPEG decoding any frame it refuses and every JPEG 2000 frame. Its GPU stages are built where the video extension
+# is (src/video-ext/IrisSlideVideoFrames.cpp runs them on the vulkan tier's device, OpenGpuVulkan_48.8, ARCHITECTURE D49),
+# where IRIS_SLIDE_GPU_TESTS's tests hold them to their CPU kernels (tests/video_htj2k_test.cpp, ByovTestDevice_48.16),
+# and where a parent build's device runs them (IRIS_SLIDE_DEVICE_CMAKE).
 option(IRIS_SLIDE_USE_IRIS_HTJ2K "Decode HTJ2K source frames with Iris-HTJ2K (vcpkg.json's iris-htj2k feature)" OFF)
-option(IRIS_SLIDE_GPU_TESTS "With IRIS_SLIDE_USE_IRIS_HTJ2K: the tests' Vulkan device, which holds Iris-HTJ2K's GPU stages to their CPU kernels" ON)
+option(IRIS_SLIDE_GPU_TESTS "With the video extension: the tests that need a Vulkan driver, among them Iris-HTJ2K's GPU stages held to their CPU kernels" ON)
 if (IRIS_BUILD_ENCODER AND IRIS_SLIDE_USE_IRIS_HTJ2K)
-    if (IRIS_SLIDE_GPU_TESTS AND IRIS_SLIDE_BUILD_TESTS)
+    if (IRIS_SLIDE_VIDEO_EXT OR IRIS_SLIDE_DEVICE_CMAKE)
         list(APPEND VCPKG_MANIFEST_FEATURES iris-htj2k-gpu)
     else()
         list(APPEND VCPKG_MANIFEST_FEATURES iris-htj2k)
@@ -214,9 +224,9 @@ if (IRIS_BUILD_ENCODER)
         target_link_libraries(IrisSlideHtj2k INTERFACE Iris::Htj2k)
         target_compile_definitions(IrisSlideHtj2k INTERFACE IRIS_SLIDE_IRIS_HTJ2K=1)
         list(APPEND IrisSlideEncoderDependencies IrisSlideHtj2k)
-        if (IRIS_SLIDE_GPU_TESTS AND IRIS_SLIDE_BUILD_TESTS AND NOT IrisHtj2k_GPU)
-            message(FATAL_ERROR "IRIS_SLIDE_GPU_TESTS needs Iris-HTJ2K's GPU stages, which the IrisHtj2k package found "
-                                "(${IrisHtj2k_DIR}) does not carry: its port's gpu feature builds them")
+        if (IRIS_SLIDE_VIDEO_EXT AND NOT IrisHtj2k_GPU)
+            message(FATAL_ERROR "The video extension needs Iris-HTJ2K's GPU stages, which the IrisHtj2k "
+                                "package found (${IrisHtj2k_DIR}) does not carry: its port's gpu feature builds them")
         endif()
     endif()
     # RTM Encode_13: libaom encodes AV1 tiles and libyuv converts them to 4:2:0 (ARCHITECTURE D22).
@@ -229,6 +239,36 @@ if (IRIS_BUILD_ENCODER)
     find_package(ONNX CONFIG REQUIRED)
     find_package(protobuf CONFIG REQUIRED)
     list(APPEND IrisSlideEncoderDependencies ONNX::onnx ONNX::onnx_proto protobuf::libprotobuf)
+    # RTM Build_13 (VulkanBasePinned_48.9, ARCHITECTURE D49): vk-bootstrap and volk, for src/video-ext/ alone; volk loads
+    # the Vulkan loader at run time, so no target links it.
+    if (IRIS_SLIDE_VIDEO_EXT)
+        find_package(vk-bootstrap CONFIG REQUIRED)
+        find_package(volk CONFIG REQUIRED)
+        list(APPEND IrisSlideEncoderDependencies vk-bootstrap::vk-bootstrap volk::volk)
+        # RTM Encode_42 (ZeroCopyTiles_48.13): the tile's RGB to NV12 shader, GLSL compiled to SPIR-V by vcpkg's glslang,
+        # a host tool linked into nothing, and embedded in a generated header (cmake/embed_spirv.cmake).
+        # vcpkg's pinned compiler alone (PIPELINE.md rule 1), so the embedded SPIR-V comes from the pinned glslang; a build
+        # with IRIS_SYSTEM_DEPENDENCIES takes the host's.
+        if (IRIS_SYSTEM_DEPENDENCIES)
+            find_program(IRIS_SLIDE_GLSLANG glslangValidator REQUIRED)
+        else()
+            find_program(IRIS_SLIDE_GLSLANG glslangValidator
+                PATHS "${VCPKG_INSTALLED_DIR}/${VCPKG_HOST_TRIPLET}/tools/glslang" NO_DEFAULT_PATH REQUIRED)
+        endif()
+        set(IrisSlideShaderDir "${PROJECT_BINARY_DIR}/generated/video-ext")
+        set(IrisSlideNv12Spirv "${IrisSlideShaderDir}/rgb_to_nv12.spv")
+        set(IrisSlideNv12Header "${IrisSlideShaderDir}/IrisSlideShaderRgbToNv12.hpp")
+        add_custom_command(
+            OUTPUT "${IrisSlideNv12Header}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${IrisSlideShaderDir}"
+            COMMAND "${IRIS_SLIDE_GLSLANG}" -V --target-env vulkan1.3 -o "${IrisSlideNv12Spirv}" "${PROJECT_SOURCE_DIR}/src/video-ext/rgb_to_nv12.comp"
+            COMMAND "${CMAKE_COMMAND}" -DSPIRV=${IrisSlideNv12Spirv} -DHEADER=${IrisSlideNv12Header} -DNAME=RGB_TO_NV12
+                -P "${PROJECT_SOURCE_DIR}/cmake/embed_spirv.cmake"
+            DEPENDS "${PROJECT_SOURCE_DIR}/src/video-ext/rgb_to_nv12.comp" "${PROJECT_SOURCE_DIR}/cmake/embed_spirv.cmake"
+            COMMENT "Compiling src/video-ext/rgb_to_nv12.comp to SPIR-V"
+            VERBATIM)
+        add_custom_target(IrisSlideVideoShaders DEPENDS "${IrisSlideNv12Header}")
+    endif()
 endif()
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -309,6 +349,15 @@ set (
     ${SLIDE_SOURCE_DIR}/IrisSlideModelGraph.cpp
     ${SLIDE_SOURCE_DIR}/IrisSlideCodebook.cpp
 )
+if (IRIS_SLIDE_VIDEO_EXT)
+    list(APPEND IrisSlideEncoderSources ${SLIDE_SOURCE_DIR}/video-ext/IrisSlideVideoDevice.cpp
+                                        ${SLIDE_SOURCE_DIR}/video-ext/IrisSlideVideoAv1Tiles.cpp
+                                        ${SLIDE_SOURCE_DIR}/video-ext/IrisSlideVideoNv12.cpp)
+    # RTM Decode_17: HTJ2K source frames decoded on the vulkan tier's device, through Iris-HTJ2K's GPU stages.
+    if (IRIS_SLIDE_USE_IRIS_HTJ2K)
+        list(APPEND IrisSlideEncoderSources ${SLIDE_SOURCE_DIR}/video-ext/IrisSlideVideoFrames.cpp)
+    endif()
+endif()
 if (IRIS_SLIDE_ONNX_RUNTIME)
     list(APPEND IrisSlideEncoderSources ${SLIDE_SOURCE_DIR}/IrisSlideModelValidation.cpp)
     list(APPEND IrisSlideSources ${SLIDE_SOURCE_DIR}/IrisSlideOnnx.cpp)
@@ -344,9 +393,19 @@ function(iris_slide_compile_settings target)
     endif()
 endfunction()
 # RTM Encode_29: the settings a target compiling the encoder's sources takes beside those: whether it calls
-# the device hooks (IRIS_SLIDE_DEVICE_HOOKS, set where IRIS_SLIDE_DEVICE_CMAKE names the parent's file, which defines them).
+# the device hooks (IRIS_CORE_DEVICE_ACTIVE, set where IRIS_SLIDE_DEVICE_CMAKE names the parent's file, which defines them).
 function(iris_slide_encoder_settings target)
-    target_compile_definitions(${target} PRIVATE IRIS_SLIDE_DEVICE_HOOKS=$<BOOL:${IRIS_SLIDE_DEVICE_HOOKS}>)
+    target_compile_definitions(${target} PRIVATE IRIS_CORE_DEVICE_ACTIVE=$<BOOL:${IRIS_CORE_DEVICE_ACTIVE}>)
+    iris_slide_video_ext_settings(${target})
+endfunction()
+# RTM Build_13 (ARCHITECTURE D49): whether a target compiling the encoder's sources carries the open build's Vulkan video
+# tier, and the generated header its shader is embedded in, built before it.
+function(iris_slide_video_ext_settings target)
+    target_compile_definitions(${target} PRIVATE IRIS_SLIDE_VIDEO_EXT=$<BOOL:${IRIS_SLIDE_VIDEO_EXT}>)
+    if (IRIS_SLIDE_VIDEO_EXT)
+        target_include_directories(${target} PRIVATE "${PROJECT_BINARY_DIR}/generated")
+        add_dependencies(${target} IrisSlideVideoShaders)
+    endif()
 endfunction()
 add_library(
     IrisSlideLib OBJECT
@@ -421,7 +480,7 @@ if (IRIS_BUILD_ENCODER AND (IRIS_BUILD_SHARED OR IRIS_BUILD_STATIC))
         PRIVATE Iris::IrisHeaders IrisFileExtensionStatic
         PRIVATE ${IrisSlideEncoderDependencies}
     )
-    if (IRIS_SLIDE_DEVICE_HOOKS)
+    if (IRIS_CORE_DEVICE_ACTIVE)
         include(${IRIS_SLIDE_DEVICE_CMAKE})   # the parent's device library, named in IRIS_SLIDE_DEVICE_HOOKS_LIBRARY
         if (NOT IRIS_SLIDE_DEVICE_HOOKS_LIBRARY)
             message(FATAL_ERROR "IRIS_SLIDE_DEVICE_CMAKE (${IRIS_SLIDE_DEVICE_CMAKE}) set no IRIS_SLIDE_DEVICE_HOOKS_LIBRARY: the encoder needs the parent's library that defines the hooks")

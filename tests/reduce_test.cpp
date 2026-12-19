@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Pyramid_01, Pyramid_02, Pyramid_03, Pyramid_04
 // ReductionWeights_23.1, ScalarReduction_23.2, HighwayReduction_23.3 (ARCHITECTURE D15, D16):
 // a 256-pixel tile of layer n+1 is reduced from the 518 x 518 region of layer n it reads (its

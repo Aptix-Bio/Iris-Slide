@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Bindings_01
 """Iris.Encoder's binding (Bindings_01; EncoderBindings_25.1, decided 2026-11-27).
 
@@ -52,11 +54,13 @@ class EncoderBindingTest(unittest.TestCase):
     # RTM Encode_35
     def test_tier_is_a_named_one_and_one_that_does_not_apply_is_refused_by_the_core(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
-            for name in ("gpu", "vulkan"):   # the open build's Vulkan tier, removed 2026-12-16, is no tier's name
-                with self.assertRaisesRegex(ValueError, f'"{name}"'):
-                    create_encoder(str(Path(folder) / "absent.dcm"), folder, tier=name)
-            with self.assertRaisesRegex(RuntimeError, "the parent tier is refused"):
-                create_encoder(str(Path(folder) / "absent.dcm"), folder, encoding="jpeg", tier="parent")
+            with self.assertRaisesRegex(ValueError, '"gpu"'):
+                create_encoder(str(Path(folder) / "absent.dcm"), folder, tier="gpu")
+            # A device's tier makes AV1 tiles alone, so each is refused for JPEG tiles by name, in a build that carries it
+            # or, for the build's reason, in one that does not.
+            for name in ("parent", "vulkan"):
+                with self.assertRaisesRegex(RuntimeError, f"the {name} tier is refused"):
+                    create_encoder(str(Path(folder) / "absent.dcm"), folder, encoding="jpeg", tier=name)
             with self.assertRaisesRegex(RuntimeError, "absent.dcm"):   # the CPU's applies to every encode
                 create_encoder(str(Path(folder) / "absent.dcm"), folder, encoding="jpeg", tier="cpu")
 

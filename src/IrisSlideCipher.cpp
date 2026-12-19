@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Api_08
 //
 // A slide's cipher read through IFE's Parser, each tile's VQ indices decoded by Iris-Slide's rANS

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Api_09
 // CipherAppendPublic_32.14: append_cipher, declared in Iris-Slide's public header
 // IrisSlideCipherAppend.hpp, reached as a consumer reaches it: this executable is compiled with

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideTiles.hpp
  * @brief Reading one slide tile: what to read, what the read wrote, and the calls; and the streams a

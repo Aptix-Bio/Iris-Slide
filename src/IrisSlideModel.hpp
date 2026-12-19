@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file IrisSlideModel.hpp
  * @brief The slide's model, trained by the encoder on the slide's own tiles

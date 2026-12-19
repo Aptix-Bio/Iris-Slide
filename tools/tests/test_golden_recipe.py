@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_05
 """tools/decode_goldens: the command line's exit statuses and messages, the encode step against
 stand-in encoders, and each failure of a DICOM file or a codec named.

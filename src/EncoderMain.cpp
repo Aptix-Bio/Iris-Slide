@@ -1,3 +1,5 @@
+// Copyright (c) 2025 Iris Developers, 2026 Aptix Bio
+//
 /**
  * @file EncoderMain.cpp
  * @brief IrisSlideEncoder: encode a whole-slide image as an Iris slide (.iris) from the command line.
@@ -84,7 +86,7 @@ std::string help ()
         "      --layer-step N       the scale between written layers, a power of two from 2 (default {})\n"
         "      --effort N           how hard to work on each tile, 0 (fastest) to 6 (slowest, usually smallest); av1 only (default {})\n"
         "      --tier NAME          where one-plane AV1 tiles are made: first (the fastest this build carries that starts),\n"
-        "                           parent or cpu (default first)\n"
+        "                           parent, vulkan or cpu (default first)\n"
         "      --write-order NAME   the tiles' order in the file: row, the same bytes every run and a row one range of the file,\n"
         "                           or completion, each tile as it is made (default row)\n"
         "      --memory-budget GIB  memory held at once at most, less under memory pressure (default: half of physical memory)\n"

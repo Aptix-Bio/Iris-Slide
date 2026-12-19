@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_05
 """The decode goldens' recipe on the command line, one command per step (README.md gives the order):
 

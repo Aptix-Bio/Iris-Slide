@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # RTM Testing_05
 """The cipher goldens (CipherGoldens_32.17): the single-plane source encoded with its slide model,
 as an encode of this repository's encoder writes it by default, with the scanner's I2S pairs and a

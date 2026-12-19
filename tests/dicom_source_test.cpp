@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // RTM Encode_10, Dicom_03, Dicom_05, Dicom_06
 // DicomSourceSynthetic_24.12 (decided 2026-11-27): the DICOM source is tested on whole-slide
 // instances built in the test (dicom_builder.hpp), so CI covers it with no slide hosted: series

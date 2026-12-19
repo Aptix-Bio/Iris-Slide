@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio
+#
 # DecodeGoldens_30 (RTM Testing_05): fetches the decode goldens tests/decode_goldens.cmake pins
 # into DEST, each checked against its pinned size and SHA-256. A file already in DEST with its
 # pinned hash is kept, so a folder CI restored from its cache costs no download. A download is

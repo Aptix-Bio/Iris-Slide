@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 // What the encoder's tests share (EncoderRewrite_24, Av1TileEncode_27): a scratch folder removed
 // with everything in it, the wait for an encode to leave ACTIVE, and the tile encodings
 // Iris-Slide does not read (BlockReadsRemoved_31.2).
