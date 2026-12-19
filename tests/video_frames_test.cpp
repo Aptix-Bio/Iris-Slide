@@ -8,6 +8,7 @@
 //  the decode goldens' fixture, whose one-plane source is HTJ2K (D27).
 //
 #include <algorithm>
+#include <concepts>
 #include <cstdint>
 #include <filesystem>
 #include <future>
@@ -87,6 +88,7 @@ TEST_CASE("Every golden source frame decoded on the vulkan tier's device is the 
 namespace {
 /// The vulkan tier's stream of a tile, from @p encode, which is handed the completion and submits the tile.
 template <class Encode>
+    requires std::invocable<Encode&, IrisSlide::VideoExt::Av1TileDone>
 std::vector<std::uint8_t> tile_stream (Encode&& encode)
 {
     std::promise<std::pair<Iris::Buffer, Iris::Result>> done;

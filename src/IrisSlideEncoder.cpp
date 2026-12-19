@@ -510,7 +510,7 @@ private:
     void submit_video_tile (const TilePlace& tile, std::uint32_t slot, std::span<const std::uint8_t> pixels, std::uint32_t sample);
     /// RTM Encode_45: a vulkan tier's encode of @p tile delivered, on the pool: its reconstruction @p picture, where the tile
     /// is scored, turned into its decoded RGB, then the tile's work goes on in encoded().
-    void on_video_encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, Encoded& delivered, const Iris::Buffer& picture);
+    void on_video_encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, Encoded&& delivered, const Iris::Buffer& picture);
     /// RTM Encode_40, Encode_41: the Vulkan video tier started, its tile arena @p arena_bytes; where Vulkan video does not
     /// start, passed over for the CPU with the reason kept for the log, or, asked for outright, refused naming it.
     void start_vulkan_tier (std::size_t arena_bytes);
@@ -1997,7 +1997,7 @@ void Encoder_t::submit_video_tile (const TilePlace& tile, std::uint32_t slot, st
             else delivered->stream = std::move(stream);
             Iris::Buffer picture = is_scored && result.succeeded() ? std::move(reconstruction) : nullptr;
             encoder.issue([encoder = &encoder, tile, slot, sample, delivered, picture] {
-                encoder->on_video_encoded(tile, slot, sample, *delivered, picture);
+                encoder->on_video_encoded(tile, slot, sample, std::move(*delivered), picture);
             });
         });
     };
@@ -2017,7 +2017,7 @@ void Encoder_t::submit_video_tile (const TilePlace& tile, std::uint32_t slot, st
 #endif
 
 #if IRIS_SLIDE_VIDEO_EXT
-void Encoder_t::on_video_encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, Encoded& delivered, const Iris::Buffer& picture)
+void Encoder_t::on_video_encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, Encoded&& delivered, const Iris::Buffer& picture)
 {
     try {
         if (picture) {
