@@ -86,12 +86,12 @@ endif()
 # RTM Decode_15, Decode_16, Decode_17: Iris-HTJ2K, from its port (ports/iris-htj2k), decodes HTJ2K source frames on the
 # CPU, OpenJPEG decoding any frame it refuses and every JPEG 2000 frame. Its GPU stages are built where the video extension
 # is (src/video-ext/IrisSlideVideoFrames.cpp runs them on the vulkan tier's device, OpenGpuVulkan_48.8, ARCHITECTURE D49),
-# and with IRIS_SLIDE_GPU_TESTS for the tests' Vulkan device (tests/gpu_test_device.cpp), which holds them to their CPU
-# kernels.
+# where IRIS_SLIDE_GPU_TESTS's tests hold them to their CPU kernels (tests/video_htj2k_test.cpp, ByovTestDevice_48.16),
+# and where a parent build's device runs them (IRIS_SLIDE_DEVICE_CMAKE).
 option(IRIS_SLIDE_USE_IRIS_HTJ2K "Decode HTJ2K source frames with Iris-HTJ2K (vcpkg.json's iris-htj2k feature)" OFF)
-option(IRIS_SLIDE_GPU_TESTS "With IRIS_SLIDE_USE_IRIS_HTJ2K: the tests' Vulkan device, which holds Iris-HTJ2K's GPU stages to their CPU kernels" ON)
+option(IRIS_SLIDE_GPU_TESTS "With the video extension: the tests that need a Vulkan driver, among them Iris-HTJ2K's GPU stages held to their CPU kernels" ON)
 if (IRIS_BUILD_ENCODER AND IRIS_SLIDE_USE_IRIS_HTJ2K)
-    if ((IRIS_SLIDE_GPU_TESTS AND IRIS_SLIDE_BUILD_TESTS) OR IRIS_SLIDE_VIDEO_EXT)
+    if (IRIS_SLIDE_VIDEO_EXT OR IRIS_SLIDE_DEVICE_CMAKE)
         list(APPEND VCPKG_MANIFEST_FEATURES iris-htj2k-gpu)
     else()
         list(APPEND VCPKG_MANIFEST_FEATURES iris-htj2k)
@@ -224,8 +224,8 @@ if (IRIS_BUILD_ENCODER)
         target_link_libraries(IrisSlideHtj2k INTERFACE Iris::Htj2k)
         target_compile_definitions(IrisSlideHtj2k INTERFACE IRIS_SLIDE_IRIS_HTJ2K=1)
         list(APPEND IrisSlideEncoderDependencies IrisSlideHtj2k)
-        if (((IRIS_SLIDE_GPU_TESTS AND IRIS_SLIDE_BUILD_TESTS) OR IRIS_SLIDE_VIDEO_EXT) AND NOT IrisHtj2k_GPU)
-            message(FATAL_ERROR "IRIS_SLIDE_GPU_TESTS and the video extension need Iris-HTJ2K's GPU stages, which the IrisHtj2k "
+        if (IRIS_SLIDE_VIDEO_EXT AND NOT IrisHtj2k_GPU)
+            message(FATAL_ERROR "The video extension needs Iris-HTJ2K's GPU stages, which the IrisHtj2k "
                                 "package found (${IrisHtj2k_DIR}) does not carry: its port's gpu feature builds them")
         endif()
     endif()

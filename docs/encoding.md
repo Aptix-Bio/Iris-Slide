@@ -118,7 +118,7 @@ stage has a CPU backend, so every build encodes every slide.
 | Build | Where its stages run |
 |---|---|
 | **CPU only** (any build, any machine; `--tier cpu`) | AV1 through libaom, JPEG through libjpeg-turbo, decoding through dav1d, the model and the layers through Highway's SIMD kernels, and the HTJ2K frames through Iris-HTJ2K's (configured with `-DIRIS_SLIDE_USE_IRIS_HTJ2K=ON`) or OpenJPEG |
-| **GPU (open source)** (the open build, on a GPU whose driver offers Vulkan video's AV1 encode; `--tier vulkan`) | one-plane AV1 tiles through Vulkan video, each tile's 4:2:0 made on the GPU from the tile read where it lies; everything else as the CPU build |
+| **GPU (open source)** (the open build, on a GPU whose driver offers Vulkan video's AV1 encode; `--tier vulkan`) | one-plane AV1 tiles through Vulkan video, each tile's 4:2:0 made on the GPU from the tile read where it lies, and each tile's reconstruction the encode's own; the HTJ2K frames decoded on the same GPU through Iris-HTJ2K's GPU stages (configured with `-DIRIS_SLIDE_USE_IRIS_HTJ2K=ON`); the model run by ONNX Runtime on a GPU where an execution provider's plugin lies beside ONNX Runtime's library, else on its CPU; the model's training, its codebook and the layers above the finest as the CPU build |
 | **Iris-Core Engine Enhanced (proprietary)** (`--tier parent`) | Iris Slide's encoder built by Iris-Core, Aptix's private rendering engine |
 
 By default an encode takes the fastest of these its build carries that starts on the machine (`--tier first`), and its
@@ -128,9 +128,10 @@ says why. `--tier` asks for one.
 ![Seconds per GB of HTJ2K source on each build, over 15 slides](figures/encode_speed.svg)
 
 Each bar is a build's total time over 15 H&E slides of the RMS-Mutation-Prediction collection (32.1 GB of lossless HTJ2K
-source), each encoded once on each build with the encoder's defaults, one encode at a time; its error bar runs from the
-fastest slide to the slowest. Measured 2026-12-14 on Windows 11 with an AMD Ryzen 7 5800X (8 cores, 16 threads) and an
-NVIDIA GeForce RTX 5070. [figures/encode_speed.py](figures/encode_speed.py) draws it from each slide's time and size in
+source), each encoded once on each build at one commit with the encoder's defaults, one encode at a time; its error bar
+runs from the fastest slide to the slowest. Measured 2026-12-18 on Windows 11 with an AMD Ryzen 7 5800X (8 cores, 16
+threads) and an NVIDIA GeForce RTX 5070; the GPU (open source) build ran its model through NVIDIA's TensorRT-RTX
+execution provider for ONNX Runtime, and the CPU build without it. [figures/encode_speed.py](figures/encode_speed.py) draws it from each slide's time and size in
 [figures/encode_speed.json](figures/encode_speed.json).
 
 The CPU path's tiles are byte for byte the same in every build. A Mac has no AV1 hardware encoder,

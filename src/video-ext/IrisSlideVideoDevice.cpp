@@ -15,6 +15,7 @@
 #include "video-ext/IrisSlideVideoDevicePriv.hpp"
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -318,6 +319,71 @@ Device::Impl::Impl (DeviceUse use)
     _compute = queue_of(_table, families->compute);
     if (families->encode)
         _encode = queue_of(_table, *families->encode);
+}
+
+Submission::Submission (const Device::Impl& device, std::uint32_t sets, std::uint32_t buffers) : _vk(device)
+{
+    const vkb::DispatchTable& vk = _vk._table;
+    const VkCommandPoolCreateInfo pool {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+                                        .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = _vk._compute.family};
+    _pool = OwnedCommandPool::made(vk, &vkb::DispatchTable::createCommandPool, pool, "vkCreateCommandPool");
+    const VkCommandBufferAllocateInfo command {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = _pool.get(),
+                                               .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+    check(vk.allocateCommandBuffers(&command, &_command), "vkAllocateCommandBuffers");
+    _done = OwnedFence::made(vk, &vkb::DispatchTable::createFence, VkFenceCreateInfo {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}, "vkCreateFence");
+    const VkDescriptorPoolSize size {.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = sets * buffers};
+    const VkDescriptorPoolCreateInfo descriptors {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = sets,
+                                                  .poolSizeCount = 1, .pPoolSizes = &size};
+    _sets = OwnedDescriptorPool::made(vk, &vkb::DispatchTable::createDescriptorPool, descriptors, "vkCreateDescriptorPool");
+}
+
+void Submission::begin ()
+{
+    begin_one_time(_vk._table, _command);
+}
+
+VkDescriptorSet Submission::set (VkDescriptorSetLayout layout) const
+{
+    const VkDescriptorSetAllocateInfo allocate {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = _sets.get(),
+                                                .descriptorSetCount = 1, .pSetLayouts = &layout};
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    check(_vk._table.allocateDescriptorSets(&allocate, &set), "vkAllocateDescriptorSets");
+    return set;
+}
+
+const Buffer& Submission::staged (std::span<const std::byte> bytes)
+{
+    const Buffer& staged = _staged.emplace_back(_vk._allocator.get(), bytes.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::HOST_WRITTEN);
+    std::memcpy(staged.mapped(), bytes.data(), bytes.size());
+    staged.flush(0, bytes.size());
+    return staged;
+}
+
+void Submission::submit ()
+{
+    const vkb::DispatchTable& vk = _vk._table;
+    // The host's reads after the fence, and the queue's later submissions (a tile's NV12 pass reading what a batch of
+    // frames wrote into the arena's device copy), see every write recorded.
+    barrier(vk, _command, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_HOST_BIT | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_MEMORY_READ_BIT);
+    check(vk.endCommandBuffer(_command), "vkEndCommandBuffer");
+    const VkCommandBufferSubmitInfo command {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = _command};
+    const VkSubmitInfo2 info {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = 1, .pCommandBufferInfos = &command};
+    check(vk.queueSubmit2(_vk._compute.queue, 1, &info, _done.get()), "vkQueueSubmit2");
+}
+
+VkResult Submission::wait (std::uint64_t nanoseconds) const noexcept
+{
+    const VkFence fence = _done.get();
+    return _vk._table.waitForFences(1, &fence, VK_TRUE, nanoseconds);
+}
+
+void Submission::settle ()
+{
+    const VkFence fence = _done.get();
+    check(_vk._table.resetFences(1, &fence), "vkResetFences");
+    check(_vk._table.resetDescriptorPool(_sets.get(), 0), "vkResetDescriptorPool");
+    _staged.clear();
 }
 
 Device::Device (DeviceUse use) : _impl(std::make_unique<Impl>(use)) {}

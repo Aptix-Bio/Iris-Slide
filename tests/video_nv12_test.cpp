@@ -62,50 +62,16 @@ std::vector<std::uint8_t> cpu_nv12 (const std::vector<std::uint8_t>& pixels, Iri
 std::vector<std::uint8_t> gpu_nv12 (const Device& device, const std::vector<std::uint8_t>& pixels, Iris::Format format)
 {
     const Device::Impl& vk = device.impl();
-    const vkb::DispatchTable& table = vk._table;
     const Nv12Pass pass(vk);
     const Buffer source(vk._allocator.get(), SOURCE_WORD * WORD_BYTES + pixels.size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::HOST_WRITTEN);
     std::memcpy(source.mapped() + SOURCE_WORD * WORD_BYTES, pixels.data(), pixels.size());
     source.flush(0, VK_WHOLE_SIZE);
     const Buffer nv12(vk._allocator.get(), nv12_bytes(LENGTH), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::HOST_RANDOM);
-    const VkCommandPoolCreateInfo pool_info {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = vk._compute.family};
-    VkCommandPool pool_handle = VK_NULL_HANDLE;
-    check(table.createCommandPool(&pool_info, nullptr, &pool_handle), "vkCreateCommandPool");
-    const OwnedCommandPool pool(table, pool_handle);
-    const VkDescriptorPoolSize sizes {.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = Nv12Pass::BUFFERS};
-    const VkDescriptorPoolCreateInfo descriptors {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1,
-                                                  .poolSizeCount = 1, .pPoolSizes = &sizes};
-    VkDescriptorPool descriptor_handle = VK_NULL_HANDLE;
-    check(table.createDescriptorPool(&descriptors, nullptr, &descriptor_handle), "vkCreateDescriptorPool");
-    const OwnedDescriptorPool descriptor_pool(table, descriptor_handle);
-    const VkDescriptorSetLayout set_layout = pass.set_layout();
-    const VkDescriptorSetAllocateInfo set_info {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = descriptor_handle,
-                                                .descriptorSetCount = 1, .pSetLayouts = &set_layout};
-    VkDescriptorSet set = VK_NULL_HANDLE;
-    check(table.allocateDescriptorSets(&set_info, &set), "vkAllocateDescriptorSets");
-    const VkCommandBufferAllocateInfo command_info {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool_handle,
-                                                    .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
-    VkCommandBuffer command = VK_NULL_HANDLE;
-    check(table.allocateCommandBuffers(&command_info, &command), "vkAllocateCommandBuffers");
-    const VkCommandBufferBeginInfo begin {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-                                          .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    check(table.beginCommandBuffer(command, &begin), "vkBeginCommandBuffer");
-    pass.record(command, set, source.get(), SOURCE_WORD * WORD_BYTES, format, nv12.get(), LENGTH);
-    // The shader's writes made visible to the host's read after the fence.
-    const VkMemoryBarrier2 to_host {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                                    .srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
-                                    .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT};
-    const VkDependencyInfo dependency {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &to_host};
-    table.cmdPipelineBarrier2(command, &dependency);
-    check(table.endCommandBuffer(command), "vkEndCommandBuffer");
-    const VkFenceCreateInfo fence_info {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    VkFence fence_handle = VK_NULL_HANDLE;
-    check(table.createFence(&fence_info, nullptr, &fence_handle), "vkCreateFence");
-    const OwnedFence fence(table, fence_handle);
-    const VkCommandBufferSubmitInfo submitted {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = command};
-    const VkSubmitInfo2 submit {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = 1, .pCommandBufferInfos = &submitted};
-    check(table.queueSubmit2(vk._compute.queue, 1, &submit, fence_handle), "vkQueueSubmit2");
-    check(table.waitForFences(1, &fence_handle, VK_TRUE, FENCE_TIMEOUT_NS), "vkWaitForFences");
+    Submission submission(vk, 1, Nv12Pass::BUFFERS);
+    submission.begin();
+    pass.record(submission.command(), submission.set(pass.set_layout()), source.get(), SOURCE_WORD * WORD_BYTES, format, nv12.get(), LENGTH);
+    submission.submit();
+    check(submission.wait(FENCE_TIMEOUT_NS), "vkWaitForFences");
     nv12.invalidate(0, VK_WHOLE_SIZE);
     return {nv12.mapped(), nv12.mapped() + nv12_bytes(LENGTH)};
 }

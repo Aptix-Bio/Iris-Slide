@@ -7,8 +7,8 @@
 //  GPU stages (its HT cleanup, inverse 5/3 wavelet and inverse color shaders and their recording), and this unit brings
 //  the device they record on, through an adapter of Iris-HTJ2K's ComputeDevice concept over the device src/video-ext/
 //  makes. A batch's codestreams go up once; its frames are decoded into device-local memory, and each frame's pieces are
-//  copied by the GPU straight into the tile arena's slots twice: into the host memory the model and the CPU's pyramid
-//  read, so the decoded pixels come down once and the CPU copies none of them, and into the arena's device-local copy,
+//  copied by the GPU, through an image of the batch's frames, straight into the tile arena's slots twice: into the host
+//  memory the model and the CPU's pyramid read, so the decoded pixels come down once and the CPU copies none of them, and into the arena's device-local copy,
 //  which the tier's NV12 pass reads, so they do not cross PCIe again for the encode (RTM Encode_42).
 //
 //  The work is split so the device's thread only records and submits: prepare lays a list of frames out into batches

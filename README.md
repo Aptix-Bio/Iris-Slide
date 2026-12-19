@@ -81,7 +81,7 @@ The Iris Slide encoder reads a DICOM whole-slide image's highest-resolution inst
 
 ![Seconds per GB of HTJ2K source on each build, over 15 slides](docs/figures/encode_speed.svg)
 
-Each bar is a build's total time over 15 H&E slides (32.1 GB of lossless HTJ2K source) with the encoder's defaults; its error bar runs from the fastest slide to the slowest. Measured 2026-12-14 on Windows 11 with an AMD Ryzen 7 5800X and an NVIDIA GeForce RTX 5070. What each build runs where: [docs/encoding.md](docs/encoding.md#builds-and-their-speed).
+Each bar is a build's total time over 15 H&E slides (32.1 GB of lossless HTJ2K source) with the encoder's defaults, every build at one commit; its error bar runs from the fastest slide to the slowest. Measured 2026-12-18 on Windows 11 with an AMD Ryzen 7 5800X and an NVIDIA GeForce RTX 5070. What each build runs where: [docs/encoding.md](docs/encoding.md#builds-and-their-speed).
 
 ## Options
 

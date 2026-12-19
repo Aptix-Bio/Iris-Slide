@@ -34,9 +34,10 @@ if (IRIS_BUILD_ENCODER)
     iris_slide_video_ext_settings(IrisSlideTests)
     if (IRIS_SLIDE_VIDEO_EXT)
         target_sources(IrisSlideTests PRIVATE video_device_test.cpp video_nv12_test.cpp)
-        # RTM Decode_17: HTJ2K frames decoded on the vulkan tier's device, where the build carries Iris-HTJ2K's GPU stages.
+        # RTM Decode_16, Decode_17: Iris-HTJ2K's GPU stages on the device, and HTJ2K frames decoded on the vulkan tier's
+        # device, where the build carries Iris-HTJ2K's GPU stages.
         if (IRIS_SLIDE_USE_IRIS_HTJ2K)
-            target_sources(IrisSlideTests PRIVATE video_frames_test.cpp)
+            target_sources(IrisSlideTests PRIVATE video_htj2k_test.cpp video_frames_test.cpp)
         endif()
     endif()
     # OneUnitAbi_45.33: the one test translation unit that includes ONNX Runtime's headers.
@@ -72,28 +73,8 @@ if (IRIS_BUILD_ENCODER)
         PRIVATE ${IrisSlideEncoderDependencies} Catch2::Catch2WithMain)
     catch_discover_tests(IrisSlideDeviceHookTests PROPERTIES TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
 endif()
-# RTM Decode_16: the tests' Vulkan device (gpu_test_device.cpp) and Iris-HTJ2K's GPU stages on it, each held to its CPU
-# kernel, under the Khronos validation layer: the Vulkan SDK's, added to the loader's search where VULKAN_SDK names one.
-# The library makes no GPU device (ARCHITECTURE D48), so the device is built here alone.
-if (IRIS_BUILD_ENCODER AND IRIS_SLIDE_GPU_TESTS AND IRIS_SLIDE_USE_IRIS_HTJ2K)
-    add_executable(IrisSlideGpuDeviceTests gpu_test_device.cpp gpu_device_test.cpp)
-    iris_slide_compile_settings(IrisSlideGpuDeviceTests)
-    target_link_libraries(IrisSlideGpuDeviceTests PRIVATE Iris::Htj2k Iris::IrisHeaders Vulkan::Headers Catch2::Catch2WithMain)
-    set(gpu_test_environment "")
-    if (DEFINED ENV{VULKAN_SDK})
-        file(TO_CMAKE_PATH "$ENV{VULKAN_SDK}" vulkan_sdk)
-        set(gpu_test_environment "VK_ADD_LAYER_PATH=$<IF:$<PLATFORM_ID:Windows>,${vulkan_sdk}/Bin,${vulkan_sdk}/share/vulkan/explicit_layer.d>")
-    endif()
-    catch_discover_tests(IrisSlideGpuDeviceTests PROPERTIES ENVIRONMENT "${gpu_test_environment}" TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
-    # The case with no driver, hidden from discovery, run with the loader pointed at a driver manifest that does not exist.
-    set(no_driver "${CMAKE_CURRENT_BINARY_DIR}/no_such_driver.json")
-    add_test(NAME "With no Vulkan driver the device is not made and a warning says why"
-             COMMAND IrisSlideGpuDeviceTests "With no Vulkan driver the device is not made and a warning says why")
-    set_tests_properties("With no Vulkan driver the device is not made and a warning says why" PROPERTIES
-        ENVIRONMENT "VK_DRIVER_FILES=${no_driver};VK_ICD_FILENAMES=${no_driver}" TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
-endif()
 # RTM Encode_41 (VulkanBasePinned_48.9): the video device's refusal with no driver, the case hidden from discovery and
-# run with the loader pointed at a driver manifest that does not exist, as the tests' device's case above is.
+# run with the loader pointed at a driver manifest that does not exist.
 if (IRIS_SLIDE_VIDEO_EXT)
     set(no_video_driver "${CMAKE_CURRENT_BINARY_DIR}/no_such_driver.json")
     add_test(NAME "With no Vulkan driver the video device is refused naming why"
@@ -118,6 +99,11 @@ if (IRIS_SLIDE_VIDEO_EXT)
                  COMMAND IrisSlideTests "The vulkan tier's reconstruction of a tile is dav1d's decode of its stream")
         set_tests_properties("The vulkan tier's reconstruction of a tile is dav1d's decode of its stream"
             PROPERTIES LABELS "Encode_45;gpu-encode" TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
+        # RTM Decode_16 (ByovTestDevice_48.16): Iris-HTJ2K's GPU stages on a device made for compute alone, through the
+        # adapter the frames' decode records them on, each held to its CPU kernel.
+        if (IRIS_SLIDE_USE_IRIS_HTJ2K)
+            catch_discover_tests(IrisSlideTests TEST_SPEC "[Decode_16]" PROPERTIES LABELS Decode_16 TIMEOUT ${IRIS_SLIDE_TEST_TIMEOUT})
+        endif()
         # RTM Decode_17 (OpenGpuVulkan_48.8): the golden source's HTJ2K frames on the vulkan tier's device, against the CPU's
         # decode and through an encode, where the build carries Iris-HTJ2K's GPU stages.
         if (IRIS_SLIDE_USE_IRIS_HTJ2K)

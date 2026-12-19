@@ -27,6 +27,7 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace IrisSlide::VideoExt {
 /// Throws std::runtime_error naming @p what and @p result where @p result is not VK_SUCCESS. While the tier starts, the
@@ -226,6 +227,39 @@ struct Device::Impl {
     std::optional<Queue>       _encode;     // where the device was made for AV1 encode
     Allocator                  _allocator;  // declared last, so it is destroyed before the device
     explicit Impl (DeviceUse use);
+};
+
+/// RTM Decode_16, Decode_17: one submission at a time on the device's compute queue: a command buffer of its own pool, the fence its submission
+/// signals, a pool of descriptor sets for what it records, and the host copies of the bytes it uploads, kept until it
+/// completes. A batch of the frames' decode and a test's run of a stage are each one.
+class Submission {
+public:
+    /// Its pool holds @p sets sets of @p buffers storage buffers each. Throws naming the call that failed.
+    Submission (const Device::Impl& device, std::uint32_t sets, std::uint32_t buffers);
+    VkCommandBuffer command () const noexcept { return _command; }
+    /// The command buffer reset and begun. Throws naming the call that failed.
+    void begin ();
+    /// A descriptor set of @p layout from the pool, until settle. Throws naming the call that failed.
+    VkDescriptorSet set (VkDescriptorSetLayout layout) const;
+    /// @p bytes in host memory the GPU reads, kept until settle, for a copy this submission records.
+    const Buffer& staged (std::span<const std::byte> bytes);
+    /// Every write recorded made visible to the host's reads and to the queue's later submissions, the command buffer
+    /// ended and submitted. Throws naming the
+    /// call that failed.
+    void submit ();
+    /// VK_SUCCESS once the submission completed; VK_TIMEOUT where @p nanoseconds passed first (0 asks without waiting);
+    /// the VkResult of a lost device otherwise.
+    VkResult wait (std::uint64_t nanoseconds) const noexcept;
+    /// After the submission completed, or with none made: the fence, the sets and the staged copies freed for the next.
+    void settle ();
+protected:
+    const Device::Impl& _vk;
+private:
+    OwnedCommandPool    _pool;
+    VkCommandBuffer     _command = VK_NULL_HANDLE;
+    OwnedFence          _done;
+    OwnedDescriptorPool _sets;
+    std::vector<Buffer> _staged;
 };
 } // namespace IrisSlide::VideoExt
 #endif /* IrisSlideVideoDevicePriv_hpp */
