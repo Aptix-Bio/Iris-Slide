@@ -32,19 +32,17 @@ TEST_CASE("Two video devices made at once start the same way", "[Encode_41]")
     constexpr std::size_t THREADS = 2;
     std::array<std::string, THREADS> outcomes;
     std::latch start {THREADS};
-    {
-        std::array<std::jthread, THREADS> threads;
-        for (std::size_t index = 0; index < THREADS; ++index) {
-            threads[index] = std::jthread([&start, &outcome = outcomes[index]] {
-                start.arrive_and_wait();
-                try {
-                    const IrisSlide::VideoExt::Device device;
-                    outcome = "made";
-                } catch (const IrisSlide::VideoExt::VideoUnavailable& refusal) {
-                    outcome = refusal.what();
-                }
-            });
-        }
-    }
+    std::array<std::thread, THREADS> threads;
+    for (std::size_t index = 0; index < THREADS; ++index)
+        threads[index] = std::thread([&start, &outcome = outcomes[index]] {
+            start.arrive_and_wait();
+            try {
+                const IrisSlide::VideoExt::Device device;
+                outcome = "made";
+            } catch (const IrisSlide::VideoExt::VideoUnavailable& refusal) {
+                outcome = refusal.what();
+            }
+        });
+    for (std::thread& thread : threads) thread.join();   // joined here, as a std::jthread would be; macOS 15's libc++ has none
     CHECK(outcomes[0] == outcomes[1]);
 }
