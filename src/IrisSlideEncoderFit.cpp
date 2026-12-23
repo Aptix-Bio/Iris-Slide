@@ -102,7 +102,9 @@ TrainedModel onnx_model_of (std::span<const std::uint8_t> onnx, std::uint32_t ti
     // The device's run where it makes the model; ONNX Runtime's where it refuses it or fails (no tier refuses to
     // encode), the reason kept for the log.
     try {
-        device_hooks::DeviceModel device = device_hooks::model_inference(std::span(model.onnx), tile_length);
+        device_hooks::DeviceModel device;
+        const Result made = device_hooks::model_inference(std::span(model.onnx), tile_length, device);
+        if (made.failed()) throw std::runtime_error(made.message);
         if (!device.correct) throw std::runtime_error("the device hook made the slide's model with no run");
         model.batch_tiles = device.batch_tiles;
         model.correct = std::move(device.correct);
@@ -133,9 +135,14 @@ TrainedModel onnx_model_of (std::span<const std::uint8_t> onnx, std::uint32_t ti
     }
     model.batch_tiles = ONNX_BATCH_TILES;   // RTM Encode_29 (OrtBatched_45.18): [N, 48, cells, cells] a run
     model.correct = tensor_inference(
-        [session](const TensorBatch& batch, const InferenceDone& on_inferred) {
-            session->run_tensor(batch.tiles, batch.input, batch.corrections);
+        [session](const TensorBatch& batch, const InferenceDone& on_inferred) noexcept -> Result {
+            try {
+                session->run_tensor(batch.tiles, batch.input, batch.corrections);
+            } catch (const std::exception& failed) {
+                return codec_failure(SlideError::ENCODER_FAILED, failed.what());   // refused: no completion
+            }
             on_inferred(Result::success());
+            return Result::success();
         },
         tile_length);
 #else
@@ -149,28 +156,23 @@ TrainedModel onnx_model_of (std::span<const std::uint8_t> onnx, std::uint32_t ti
 // kernels, whatever runs the model, and its corrections unpacked from the contract's output the same way.
 ModelInference tensor_inference (TensorInference run, std::uint32_t tile_length)
 {
-    // A call's tensors, kept until its run completes, which may be after the call returns; the flag lets the first of the
-    // run's completion and its throw through, so the encoder's completion is called once.
+    // A call's tensors, kept until its run completes, which may be after the call returns. A refusal, the batch's or the
+    // run's, is returned and calls no completion; the run calls its completion once (TensorInference), so the
+    // encoder's completion is called once (DeviceHooksResult_45.39).
     struct Pending {
         std::vector<std::uint16_t> input, output;
         std::span<float>           corrections;
         InferenceDone              on_inferred;
-        std::atomic_flag           completed = ATOMIC_FLAG_INIT;
     };
-    const auto complete = [](Pending& pending, Result result) {
-        const bool was_completed = pending.completed.test_and_set();
-        if (was_completed) return;
-        pending.on_inferred(std::move(result));
-    };
-    return [run = std::move(run), tile_length, complete](const InferenceBatch& batch, const InferenceDone& on_inferred) {
+    return [run = std::move(run), tile_length](const InferenceBatch& batch, const InferenceDone& on_inferred) noexcept -> Result {
+        const std::size_t values = std::size_t{batch.tiles} * Model::tile_bytes(tile_length);
+        if (batch.tile_length != tile_length || batch.tiles == 0 || batch.decoded.size() != values || batch.corrections.size() != values)
+            return codec_failure(SlideError::ENCODER_FAILED, "a batch of " + std::to_string(batch.tiles) + " tiles of " +
+                                                             std::to_string(batch.tile_length) + " pixels, " + std::to_string(batch.decoded.size()) +
+                                                             " values into " + std::to_string(batch.corrections.size()) +
+                                                             ", for a model run on tiles of " + std::to_string(tile_length));
         std::shared_ptr<Pending> pending;
         try {
-            const std::size_t values = std::size_t{batch.tiles} * Model::tile_bytes(tile_length);
-            if (batch.tile_length != tile_length || batch.tiles == 0 || batch.decoded.size() != values || batch.corrections.size() != values)
-                throw std::invalid_argument("a batch of " + std::to_string(batch.tiles) + " tiles of " + std::to_string(batch.tile_length) +
-                                            " pixels, " + std::to_string(batch.decoded.size()) + " values into " +
-                                            std::to_string(batch.corrections.size()) + ", for a model run on tiles of " +
-                                            std::to_string(tile_length));
             pending = std::make_shared<Pending>();
             pending->input.resize(values);
             pending->output.resize(values);
@@ -178,21 +180,16 @@ ModelInference tensor_inference (TensorInference run, std::uint32_t tile_length)
             pending->on_inferred = on_inferred;
             Model::to_contract(batch.decoded, tile_length, pending->input);
         } catch (const std::exception& refused) {
-            on_inferred(codec_failure(SlideError::ENCODER_FAILED, refused.what()));
-            return;
+            return codec_failure(SlideError::ENCODER_FAILED, refused.what());
         }
-        const InferenceDone on_finished = [pending, tile_length, complete](Result result) {
+        const InferenceDone on_finished = [pending, tile_length](Result result) {
             if (result.succeeded()) {
                 const bool is_finite = Model::from_contract(pending->output, tile_length, pending->corrections);
                 if (!is_finite) result = codec_failure(SlideError::ENCODER_FAILED, "the slide's model gave a correction that is not finite");
             }
-            complete(*pending, std::move(result));
+            pending->on_inferred(std::move(result));
         };
-        try {
-            run({.tiles = batch.tiles, .tile_length = tile_length, .input = pending->input, .corrections = pending->output}, on_finished);
-        } catch (const std::exception& failed) {
-            complete(*pending, codec_failure(SlideError::ENCODER_FAILED, failed.what()));
-        }
+        return run({.tiles = batch.tiles, .tile_length = tile_length, .input = pending->input, .corrections = pending->output}, on_finished);
     };
 }
 
@@ -435,10 +432,12 @@ ReferenceTrainer reference_trainer (ModelPrecision precision, std::shared_ptr<Mo
                 kept->decoded.insert(kept->decoded.end(), sample.decoded.begin(), sample.decoded.end());
                 kept->source.insert(kept->source.end(), sample.source.begin(), sample.source.end());
             }
-            device_hooks::train_model(kept->desc.recipe, info.tile_length, kept->decoded, kept->source, kept->schedule,
-                                      [kept, precision, trained, ran, on_cpu](Result result, const Model::Weights& weights) {
-                                          finish_device_training(*kept, precision, trained, ran.get(), on_cpu, result, weights);
-                                      });
+            const Result handed = device_hooks::train_model(
+                kept->desc.recipe, info.tile_length, kept->decoded, kept->source, kept->schedule,
+                [kept, precision, trained, ran, on_cpu](Result result, const Model::Weights& weights) {
+                    finish_device_training(*kept, precision, trained, ran.get(), on_cpu, result, weights);
+                });
+            if (handed.failed()) on_cpu(handed.message);   // refused: its completion will not be called
         } catch (const std::exception& error) {
             on_cpu(error.what());
         }
