@@ -33,10 +33,8 @@ def main() -> None:
     rates = {b["key"]: [s["seconds"][b["key"]] / (s["source_bytes"] / BYTES_PER_GB) for s in slides] for b in builds}
     plt.rcParams.update({"svg.fonttype": "none", "svg.hashsalt": "encode-speed", "font.size": 10,
                          "axes.edgecolor": LIGHT["muted"], "axes.labelcolor": LIGHT["ink"],
-                         "xtick.color": LIGHT["muted"], "ytick.color": LIGHT["ink"], "text.color": LIGHT["ink"]})
+                         "xtick.color": LIGHT["muted"], "xtick.labelcolor": LIGHT["ink"], "ytick.color": LIGHT["ink"], "text.color": LIGHT["ink"]})
     figure, axis = plt.subplots(figsize=(8, 2.2))
-    figure.patch.set_facecolor(LIGHT["surface"])
-    axis.set_facecolor(LIGHT["surface"])
     rows = list(range(len(builds)))[::-1]   # the first build on top
     gigabytes = sum(s["source_bytes"] for s in slides) / BYTES_PER_GB
     means = [sum(s["seconds"][b["key"]] for s in slides) / gigabytes for b in builds]   # the set's seconds per GB
@@ -58,7 +56,7 @@ def main() -> None:
         axis.spines[side].set_visible(False)
     axis.tick_params(axis="y", length=0)
     figure.tight_layout()
-    figure.savefig(FIGURE, facecolor=LIGHT["surface"], metadata={"Date": None})
+    figure.savefig(FIGURE, transparent=True, metadata={"Date": None})
     FIGURE.write_text(themed(FIGURE.read_text(encoding="utf-8")), encoding="utf-8", newline="\n")
 
 

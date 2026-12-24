@@ -17,9 +17,11 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include "IrisCore.hpp"
 #include "IrisSlideCore.hpp"
 #include "IrisSlideEncoder.hpp"
@@ -75,6 +77,22 @@ PlayedDevice& device()
 {
     static PlayedDevice played;
     return played;
+}
+
+/// The call a test has the played device refuse (DeviceHooksResult_45.39): it returns a failed Result naming
+/// PLAYED_REFUSED and calls no completion. ENCODE_FAILS_UNNAMED has a tile's encode complete with a failed Result whose
+/// message is empty, as a device that names nothing might.
+enum class Refuses : std::uint8_t { NONE, WRITE_FRAMES, REDUCE, ENCODE, ENCODE_FAILS_UNNAMED, PICK, MODEL, TRAINING };
+std::atomic<Refuses>& refuses()
+{
+    static std::atomic<Refuses> refused = Refuses::NONE;
+    return refused;
+}
+/// What the played device says when it refuses a call (refuses()).
+constexpr std::string_view PLAYED_REFUSED = "the played device refuses it";
+Iris::Result played_refusal()
+{
+    return Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, std::string(PLAYED_REFUSED));
 }
 
 /// The played device's tiles (RTM Encode_34): its slots in host memory, RGBA8 tiles, an empty one free; each frame piece's
@@ -149,10 +167,12 @@ void write_frame(PlayedTiles& tiles, const IrisSlide::FrameWrite& frame, std::ui
     }
 }
 
-/// write_frames: each frame written into the slots (write_frame), completed from the device's own thread.
-void played_write_frames(std::uint32_t columns, std::uint32_t /*rows*/, std::span<const IrisSlide::FrameWrite> frames,
-                         std::function<void(Iris::Result, IrisSlide::FramesWritten)> on_written)
+/// write_frames: each frame written into the slots (write_frame), completed from the device's own thread; refused while
+/// the test has the device refuse it (refuses()).
+Iris::Result played_write_frames(std::uint32_t columns, std::uint32_t /*rows*/, std::span<const IrisSlide::FrameWrite> frames,
+                                 std::function<void(Iris::Result, IrisSlide::FramesWritten)> on_written) noexcept
 {
+    if (refuses().load() == Refuses::WRITE_FRAMES) return played_refusal();
     std::vector<IrisSlide::FrameWrite> held(frames.begin(), frames.end());   // the spans stay valid until on_written
     const std::lock_guard threads_lock(played_tiles().mutex);
     played_tiles().threads.emplace_back([columns, held = std::move(held), on_written = std::move(on_written)] {
@@ -163,11 +183,14 @@ void played_write_frames(std::uint32_t columns, std::uint32_t /*rows*/, std::spa
         }
         on_written(Iris::Result::success(), std::move(written));
     });
+    return Iris::Result::success();
 }
 
-/// reduce: the window's slots gathered and reduced by D15's reduction (reduce_2x), white beyond the layer, into a slot.
-void played_reduce(const IrisSlide::TileReduce& reduce, std::function<void(Iris::Result, IrisSlide::TileSlot)> on_reduced)
+/// reduce: the window's slots gathered and reduced by D15's reduction (reduce_2x), white beyond the layer, into a slot;
+/// refused while the test has the device refuse it (refuses()).
+Iris::Result played_reduce(const IrisSlide::TileReduce& reduce, std::function<void(Iris::Result, IrisSlide::TileSlot)> on_reduced) noexcept
 {
+    if (refuses().load() == Refuses::REDUCE) return played_refusal();
     const std::lock_guard threads_lock(played_tiles().mutex);
     played_tiles().threads.emplace_back([reduce, on_reduced = std::move(on_reduced)] {
         PlayedTiles& tiles = played_tiles();
@@ -201,6 +224,7 @@ void played_reduce(const IrisSlide::TileReduce& reduce, std::function<void(Iris:
         }
         on_reduced(Iris::Result::success(), slot);
     });
+    return Iris::Result::success();
 }
 
 /// @p encoded's stream decoded and scored against its tile @p rgba, as a device scores a tile it encodes: the squared error,
@@ -225,11 +249,20 @@ void score_played_tile(std::span<const std::uint8_t> rgba, IrisSlide::TileScore 
     if (score == IrisSlide::TileScore::SCORED_WITH_PIXELS) encoded.pixels = IrisSlide::HeldPixels {.holder = pixels, .pixels = *pixels};
 }
 
-/// encode: the slot's tile through libaom at the device's quality, scored as the caller asks against the slot's pixels.
-void played_encode(IrisSlide::TileSlot slot, std::uint32_t /*qindex*/, IrisSlide::TileScore score,
-                   std::function<void(IrisSlide::TileEncoded)> on_encoded)
+/// encode: the slot's tile through libaom at the device's quality, scored as the caller asks against the slot's pixels;
+/// refused while the test has the device refuse it, and completed as failed with no message for ENCODE_FAILS_UNNAMED
+/// (refuses()).
+Iris::Result played_encode(IrisSlide::TileSlot slot, std::uint32_t /*qindex*/, IrisSlide::TileScore score,
+                           std::function<void(Iris::Result, IrisSlide::TileEncoded)> on_encoded) noexcept
 {
+    if (refuses().load() == Refuses::ENCODE) return played_refusal();
     const std::lock_guard threads_lock(played_tiles().mutex);
+    if (refuses().load() == Refuses::ENCODE_FAILS_UNNAMED) {
+        played_tiles().threads.emplace_back([on_encoded = std::move(on_encoded)] {
+            on_encoded(Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, std::string()), {});
+        });
+        return Iris::Result::success();
+    }
     played_tiles().threads.emplace_back([slot, score, on_encoded = std::move(on_encoded)] {
         PlayedTiles& tiles = played_tiles();
         std::vector<std::uint8_t> rgba;
@@ -242,12 +275,13 @@ void played_encode(IrisSlide::TileSlot slot, std::uint32_t /*qindex*/, IrisSlide
         const std::span<const std::uint8_t> plane = rgba;
         encoded.stream = IrisSlide::encode_av1_tile(std::span(&plane, 1), PLAYED_QUALITY);
         if (score != IrisSlide::TileScore::NONE) score_played_tile(rgba, score, encoded);
-        on_encoded(std::move(encoded));
+        on_encoded(Iris::Result::success(), std::move(encoded));
     });
+    return Iris::Result::success();
 }
 
 /// release: the slot freed and its key forgotten.
-void played_release(IrisSlide::TileSlot slot)
+void played_release(IrisSlide::TileSlot slot) noexcept
 {
     PlayedTiles& tiles = played_tiles();
     const std::lock_guard lock(tiles.mutex);
@@ -285,9 +319,11 @@ void code_played_batch(const IrisSlide::CodeBatch& batch)
 }
 
 /// RTM Encode_39: the played device's pick with a fitted codebook, recorded, and its run: each batch checked whole and
-/// coded (code_played_batch) from a thread of its own, as a GPU's would.
-IrisSlide::ModelCode played_pick(std::span<const float> applied, std::span<const float> bits, float lambda)
+/// coded (code_played_batch) from a thread of its own, as a GPU's would; refused while the test has the device refuse
+/// it (refuses()).
+Iris::Result played_pick(std::span<const float> applied, std::span<const float> bits, float lambda, IrisSlide::ModelCode& code) noexcept
 {
+    if (refuses().load() == Refuses::PICK) return played_refusal();
     {
         const std::lock_guard lock(device().mutex);
         ++device().picks;
@@ -295,7 +331,7 @@ IrisSlide::ModelCode played_pick(std::span<const float> applied, std::span<const
         device().is_pick_whole = !bits.empty() && applied.size() == bits.size() * IrisSlide::Model::OUTPUTS &&
                                  lambda == float(IrisSlide::CODEBOOK_LAMBDA_DEFAULT);
     }
-    return [](const IrisSlide::CodeBatch& batch, IrisSlide::InferenceDone on_coded) {
+    code = [](const IrisSlide::CodeBatch& batch, IrisSlide::InferenceDone on_coded) noexcept {
         const std::lock_guard lock(device().mutex);
         device().coded.push_back(batch.tiles);
         const std::size_t bytes = std::size_t {batch.tiles} * IrisSlide::Model::tile_bytes(TILE);
@@ -307,7 +343,9 @@ IrisSlide::ModelCode played_pick(std::span<const float> applied, std::span<const
             code_played_batch(batch);
             on_coded(Iris::Result::success());
         });
+        return Iris::Result::success();
     };
+    return Iris::Result::success();
 }
 
 /// The squared error of two RGBA tiles' color channels, their alpha left out.
@@ -323,10 +361,12 @@ double squared_error_rgb (std::span<const std::uint8_t> expected, std::span<cons
 }
 } // namespace
 
-// The hook, as a parent build defines it: every run writes zeros, no correction at all.
+// The hook, as a parent build defines it: every run writes zeros, no correction at all; refused while the test has the
+// device refuse it (refuses()).
 namespace IrisSlide::device_hooks {
-DeviceModel model_inference(std::span<const std::uint8_t> onnx, std::uint32_t tile_length)
+Result model_inference(std::span<const std::uint8_t> onnx, std::uint32_t tile_length, DeviceModel& model) noexcept
 {
+    if (refuses().load() == Refuses::MODEL) return played_refusal();
     bool offers_pick = false;
     {
         const std::lock_guard lock(device().mutex);
@@ -335,7 +375,7 @@ DeviceModel model_inference(std::span<const std::uint8_t> onnx, std::uint32_t ti
         device().lengths.push_back(tile_length);
         offers_pick = device().offers_pick;
     }
-    return {.correct = [](const InferenceBatch& batch, InferenceDone on_inferred) {
+    model = {.correct = [](const InferenceBatch& batch, InferenceDone on_inferred) noexcept {
                 const std::lock_guard lock(device().mutex);
                 device().calls.push_back(batch.tiles);
                 const std::size_t pixels = std::size_t{batch.tiles} * batch.tile_length * batch.tile_length;
@@ -345,9 +385,11 @@ DeviceModel model_inference(std::span<const std::uint8_t> onnx, std::uint32_t ti
                     std::fill(batch.corrections.begin(), batch.corrections.end(), 0.0F);
                     on_inferred(Iris::Result::success());
                 });
+                return Iris::Result::success();
             },
             .batch_tiles = DEVICE_BATCH,
             .code_with = offers_pick ? CodeWith(played_pick) : CodeWith(nullptr)};
+    return Iris::Result::success();
 }
 
 /// The played device's trained weights: the plan's start with every output bias at OUTPUT_BIAS, so the slide's graph
@@ -360,9 +402,10 @@ Model::Weights played_weights(const Model::Weights& start)
     return weights;
 }
 
-void train_model(const Model::Recipe& recipe, std::uint32_t tile_length, std::span<const std::uint8_t> decoded,
-                 std::span<const std::uint8_t> source, const Model::TrainingPlan& schedule, WeightsTrained on_trained)
+Result train_model(const Model::Recipe& recipe, std::uint32_t tile_length, std::span<const std::uint8_t> decoded,
+                   std::span<const std::uint8_t> source, const Model::TrainingPlan& schedule, WeightsTrained on_trained) noexcept
 {
+    if (refuses().load() == Refuses::TRAINING) return played_refusal();   // refused while the test has the device refuse it
     const std::lock_guard lock(device().mutex);
     ++device().trainings;
     // The schedule the CPU trainer makes, at the device's tiles a step, and the training tiles as their RGB8 (TissueWeighted_47.7):
@@ -374,16 +417,18 @@ void train_model(const Model::Recipe& recipe, std::uint32_t tile_length, std::sp
                              schedule.decoded.empty() && schedule.source.empty() && schedule.loss_scale > 0.F &&
                              schedule.start.first == start.first && schedule.start.second == start.second;
     device().threads.emplace_back([&schedule, on_trained = std::move(on_trained)] { on_trained(Iris::Result::success(), played_weights(schedule.start)); });
+    return Iris::Result::success();
 }
 
 // RTM Encode_34: the played device's tiles. It holds none unless a test asks (played_tiles().holds), so the encoder
 // keeps its tiles on the CPU, as a device without AV1 encode refuses them; asked, it holds them in host memory and does
 // each step with Iris-Slide's own CPU code, every completion from a thread of its own, as a GPU's would.
-DeviceTiles device_tiles(std::uint32_t /*tile_length*/)
+Result device_tiles(std::uint32_t /*tile_length*/, DeviceTiles& tiles) noexcept
 {
-    if (!played_tiles().holds) throw std::runtime_error("the played device holds no tiles");
-    return DeviceTiles {.write_frames = played_write_frames, .reduce = played_reduce, .encode = played_encode, .release = played_release,
-                        .frames_max = PLAYED_FRAMES_MAX, .slots_max = PLAYED_SLOTS_MAX};
+    if (!played_tiles().holds) return Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "the played device holds no tiles");
+    tiles = DeviceTiles {.write_frames = played_write_frames, .reduce = played_reduce, .encode = played_encode, .release = played_release,
+                         .frames_max = PLAYED_FRAMES_MAX, .slots_max = PLAYED_SLOTS_MAX};
+    return Iris::Result::success();
 }
 } // namespace IrisSlide::device_hooks
 
@@ -623,4 +668,123 @@ TEST_CASE("Where the parent's device holds the tiles, the encode writes, reduces
         }
     INFO("the worst base tile: " << worst << " dB");
     CHECK(worst >= PSNR_FLOOR_DB);
+}
+
+namespace {
+/// An encode of a 6 x 4 tile slide stored as frames of one tile, on the parent's tier where @p holds has the played
+/// device hold the tiles, while the device refuses @p refused (refuses()); its progress at the end, and its log where it
+/// finished.
+struct RefusedEncode {
+    IrisSlide::EncoderProgress progress;
+    encoder_test::LogLines     lines;
+};
+RefusedEncode encode_refusing(Refuses refused, bool holds, const IrisSlide::EncoderCipher& cipher)
+{
+    PlayedTiles& tiles = played_tiles();
+    {
+        const std::lock_guard lock(tiles.mutex);
+        tiles.slots.clear();
+        tiles.slot_of_key.clear();
+        tiles.frames_written = tiles.frames_declined = tiles.reductions = tiles.encodes = tiles.releases = 0;
+    }
+    tiles.holds = holds;
+    refuses() = refused;
+    struct Played {
+        ~Played()
+        {
+            played_tiles().holds = false;
+            refuses() = Refuses::NONE;
+        }
+    } const played;
+    encoder_test::ScratchFolder folder;
+    IrisSlide::Encoder encoder;
+    const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path, .encoding = IrisSlide::TILE_ENCODING_AV1,
+                                       .quality = 80, .subsampling = IrisSlide::SUBSAMPLE_420, .concurrency = 4,
+                                       .tier = holds ? IrisSlide::EncodeTier::PARENT : IrisSlide::EncodeTier::FIRST_THAT_STARTS};
+    const Iris::Result created = IrisSlide::create_encoder(desc, cipher,
+        std::make_unique<TissueSource>(IrisSlide::LayerSize {.width = 6 * TILE, .height = 4 * TILE}, TissueSource::Stored {.frame_side = TILE}), encoder);
+    INFO(created.message);
+    REQUIRE(created.succeeded());
+    REQUIRE(IrisSlide::dispatch_encoder(encoder).succeeded());
+    RefusedEncode ended {.progress = encoder_test::wait_for(encoder)};
+    if (ended.progress.state == IrisSlide::EncoderState::DONE) ended.lines = encoder_test::read_log(folder.path / "tissue.av1.log");
+    return ended;
+}
+} // namespace
+
+// RTM Encode_34 (DeviceHooksResult_45.39): each call into the device's tiles is an API boundary, refusing by its Result
+// and calling no completion then, so the encoder ends the encode on the Result alone, naming the device's reason. A
+// tile's encode that completes as failed fails the encode though the device named nothing.
+TEST_CASE("Where the parent's device refuses its tiles' work, the encode fails naming the device's reason", "[Encode_34]")
+{
+    const IrisSlide::EncoderCipher no_model {.model = IrisSlide::EncoderModel::MODEL_NONE};
+    const IrisSlide::EncoderCipher reference {.samples = 8};   // the reference model, trained on the played device
+    const std::string refused(PLAYED_REFUSED);
+    struct Case {
+        std::string_view           name;
+        Refuses                    refused;
+        IrisSlide::EncoderCipher   cipher;
+        std::string                error;   // what the encode's error must hold
+    };
+    const std::array cases {
+        Case {"a frame's write", Refuses::WRITE_FRAMES, no_model, "did not reach the device's tiles: the device's tiles refused them: " + refused},
+        Case {"a sample's write", Refuses::WRITE_FRAMES, reference, "a sample for the slide's model was refused by the device's tiles: " + refused},
+        Case {"a reduction", Refuses::REDUCE, no_model, "was refused by the device's reduction: " + refused},
+        Case {"a tile's encode", Refuses::ENCODE, no_model, "the device's tiles refused its encode: " + refused},
+        Case {"a tile's encode failed with no message", Refuses::ENCODE_FAILS_UNNAMED, no_model, "the device's tile encode failed"},
+    };
+    for (const Case& refusal : cases) {
+        DYNAMIC_SECTION(refusal.name)
+        {
+            const RefusedEncode ended = encode_refusing(refusal.refused, true, refusal.cipher);
+            REQUIRE(ended.progress.state == IrisSlide::EncoderState::FAILED);
+            CHECK_THAT(ended.progress.error, Catch::Matchers::ContainsSubstring(refusal.error));
+        }
+    }
+}
+
+// RTM Encode_29, Encode_39 (DeviceHooksResult_45.39): a refusal of the slide's model, its training or its codebook's pick
+// is returned naming why and calls no completion, so the encoder takes the next path for that stage and the log names the
+// device's reason: the CPU trainer, ONNX Runtime's inference where this build carries it, the CPU's pick.
+TEST_CASE("Where the parent's device refuses the slide's model, its training or its pick, the encode takes the next path and its log says why", "[Encode_29][Encode_39]")
+{
+    const std::string refused(PLAYED_REFUSED);
+    struct Case {
+        std::string_view name;
+        Refuses          refused;
+        std::string      fallback;   // what the log's model_fallback must hold
+    };
+    const std::array cases {
+        Case {"its training", Refuses::TRAINING, "training on the CPU: " + refused},
+        Case {"its pick", Refuses::PICK, "codebook pick on the CPU: " + refused},
+#if IRIS_SLIDE_ONNX_RUNTIME
+        Case {"its model", Refuses::MODEL, "inference on ONNX Runtime: " + refused},
+#endif
+    };
+    {
+        const std::lock_guard lock(device().mutex);
+        device().offers_pick = true;
+    }
+    struct Offers {
+        ~Offers()
+        {
+            const std::lock_guard lock(device().mutex);
+            device().offers_pick = false;
+        }
+    } const offers;
+    for (const Case& refusal : cases) {
+        DYNAMIC_SECTION(refusal.name)
+        {
+            const RefusedEncode ended = encode_refusing(refusal.refused, false, {.samples = 8});
+            INFO(ended.progress.error);
+            REQUIRE(ended.progress.state == IrisSlide::EncoderState::DONE);
+            CHECK_THAT(encoder_test::value_of(ended.lines, "model_fallback"), Catch::Matchers::ContainsSubstring(refusal.fallback));
+        }
+    }
+#if !IRIS_SLIDE_ONNX_RUNTIME
+    // With no ONNX Runtime to take the model, its refusal fails the encode, naming the device's reason.
+    const RefusedEncode ended = encode_refusing(Refuses::MODEL, false, {.samples = 8});
+    REQUIRE(ended.progress.state == IrisSlide::EncoderState::FAILED);
+    CHECK_THAT(ended.progress.error, Catch::Matchers::ContainsSubstring(refused));
+#endif
 }

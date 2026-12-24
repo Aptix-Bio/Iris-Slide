@@ -60,10 +60,11 @@ struct CodeBatch {
     std::span<double>              drawn_tissue_squared;
     std::span<std::uint64_t>       tissue_weight;
 };
-/// A run of the model and the codebook's pick on a CodeBatch, completed as a ModelInference is.
-using ModelCode = std::function<void(const CodeBatch& batch, InferenceDone on_coded)>;
-/// The pick made with a fitted codebook: each entry's 48 applied values, then each entry's bits, at `lambda`.
-using CodeWith = std::function<ModelCode(std::span<const float> applied, std::span<const float> bits, float lambda)>;
+/// A run of the model and the codebook's pick on a CodeBatch, refused and completed as a ModelInference is.
+using ModelCode = std::function<Result(const CodeBatch& batch, InferenceDone on_coded)>;
+/// The pick made with a fitted codebook, into @p code: each entry's 48 applied values, then each entry's bits, at
+/// `lambda`; refused, @p code untouched, naming what the device refuses. Lets no exception out (DeviceHooksResult_45.39).
+using CodeWith = std::function<Result(std::span<const float> applied, std::span<const float> bits, float lambda, ModelCode& code)>;
 
 /// RTM Encode_34: pixels where the device left them, valid while `holder` is kept. The device reuses their memory
 /// once every holder of it is let go, so a consumer copies what it keeps, off the device's thread, and lets go.
@@ -112,28 +113,30 @@ struct TileReduce {
 /// error against its source, plain and tissue-weighted (TissueWeighted_47.7); or those and both its tiles on the host (its
 /// source, then its reconstruction, each RGB8), for a caller that scores them itself.
 enum class TileScore : std::uint8_t { NONE, SCORED, SCORED_WITH_PIXELS };
-/// A tile's encode: its stream, a whole AV1 temporal unit; the scores TileScore asked for; the error the device met,
-/// with no stream.
+/// A tile's encode: its stream, a whole AV1 temporal unit, and the scores TileScore asked for. A failed encode's
+/// Result, the completion's first argument, names what the device met, with no stream.
 struct TileEncoded {
     std::vector<std::uint8_t> stream;
     std::uint64_t             squared = 0;
     double                    tissue_squared = 0.0;
     std::uint64_t             tissue_weight = 0;
     HeldPixels                pixels;
-    std::string               error;
 };
 /// RTM Encode_34: the encoder's tiles held by the parent build through the hooks below, each tile named by its slot.
-/// Each call hands its work over and returns; its completion is called once, later, from the device's thread.
-/// Any thread, several at once.
+/// Each call is an API boundary that lets no exception out (DeviceHooksResult_45.39): it hands its work over and returns
+/// success, its completion then called once, later, from the device's thread; or it refuses the work, returning a failed
+/// Result naming why, and never calls its completion. Any thread, several at once.
 struct DeviceTiles {
     /// Frames written into base tiles, at most `frames_max` a batch, each `columns` x `rows`.
-    std::function<void(std::uint32_t columns, std::uint32_t rows, std::span<const FrameWrite> frames,
-                       std::function<void(Result result, FramesWritten written)> on_written)> write_frames;
+    std::function<Result(std::uint32_t columns, std::uint32_t rows, std::span<const FrameWrite> frames,
+                         std::function<void(Result result, FramesWritten written)> on_written)> write_frames;
     /// A tile above the base made from its window below, into a slot of its own.
-    std::function<void(const TileReduce& reduce, std::function<void(Result result, TileSlot slot)> on_reduced)> reduce;
+    std::function<Result(const TileReduce& reduce, std::function<void(Result result, TileSlot slot)> on_reduced)> reduce;
     /// A tile encoded as AV1 at q-index @p qindex (0-255) from its slot, its slot read in place.
-    std::function<void(TileSlot slot, std::uint32_t qindex, TileScore score, std::function<void(TileEncoded encoded)> on_encoded)> encode;
-    /// A slot let go: the caller's last use of it is complete.
+    std::function<Result(TileSlot slot, std::uint32_t qindex, TileScore score,
+                         std::function<void(Result result, TileEncoded encoded)> on_encoded)> encode;
+    /// A slot let go: the caller's last use of it is complete. It cannot fail, so it returns nothing; it lets no
+    /// exception out.
     std::function<void(TileSlot slot)> release;
     std::uint32_t frames_max = 0;
     std::uint32_t slots_max = 0;   ///< the most tiles the device holds at once, which the caller keeps its tiles within
@@ -165,9 +168,10 @@ struct DeviceModel {
 };
 
 /// The slide's model @p onnx, any trainer's, a MODEL_CONTRACT_RGB_CORRECTIONS graph read only during the call, made on
-/// the parent build's device for tiles @p tile_length a side; throws std::exception naming what the device refuses (a
-/// graph its kernels cannot run). Defined by the parent build; any thread.
-DeviceModel model_inference (std::span<const std::uint8_t> onnx, std::uint32_t tile_length);
+/// the parent build's device for tiles @p tile_length a side, into @p model; refused, @p model untouched, naming what the
+/// device refuses (a graph its kernels cannot run). Defined by the parent build, which lets no exception out (a boundary,
+/// DeviceHooksResult_45.39); any thread.
+[[nodiscard]] Result model_inference (std::span<const std::uint8_t> onnx, std::uint32_t tile_length, DeviceModel& model) noexcept;
 
 /// A device trainer's completion: call it once, from any thread, before the trainer returns or after, with the Result
 /// first and the trained weights, not yet quantized.
@@ -177,14 +181,18 @@ using WeightsTrained = std::function<void(Result result, const Model::Weights& w
 /// tiles @p decoded and @p source (RGB8 row-major, tile after tile, as decoded and as the source holds them): from
 /// schedule.start, each step s over every cell of the tiles schedule.step_tiles names, [recipe.tiles, 48, cells, cells],
 /// the CPU trainer's forward pass, its loss scaled by schedule.loss_scale and each pixel's by its tissue weight (Model::tissue_weight),
-/// and Adam at schedule.adam[s]; then calls @p on_trained. The tiles and the schedule (Model::training_schedule, no tensors)
-/// last until @p on_trained is called. Defined by the parent build; any thread.
-void train_model (const Model::Recipe& recipe, std::uint32_t tile_length, std::span<const std::uint8_t> decoded,
-                  std::span<const std::uint8_t> source, const Model::TrainingPlan& schedule, WeightsTrained on_trained);
+/// and Adam at schedule.adam[s]; then calls @p on_trained. A refusal is returned, naming why, and @p on_trained is then
+/// never called; a successful Result says it will be called once. The tiles and the schedule (Model::training_schedule,
+/// no tensors) last until @p on_trained is called, or until the call returns a refusal. Defined by the parent build,
+/// which lets no exception out (a boundary, DeviceHooksResult_45.39); any thread.
+[[nodiscard]] Result train_model (const Model::Recipe& recipe, std::uint32_t tile_length, std::span<const std::uint8_t> decoded,
+                                  std::span<const std::uint8_t> source, const Model::TrainingPlan& schedule,
+                                  WeightsTrained on_trained) noexcept;
 
-/// RTM Encode_34: the encoder's tiles on the parent build's device for tiles @p tile_length a side; throws
-/// std::exception naming what the device lacks (no AV1 encode). Defined by the parent build; any thread.
-DeviceTiles device_tiles (std::uint32_t tile_length);
+/// RTM Encode_34: the encoder's tiles on the parent build's device for tiles @p tile_length a side, into @p tiles; refused,
+/// @p tiles untouched, naming what the device lacks (no AV1 encode). Defined by the parent build, which lets no exception
+/// out (a boundary, DeviceHooksResult_45.39); any thread.
+[[nodiscard]] Result device_tiles (std::uint32_t tile_length, DeviceTiles& tiles) noexcept;
 } // namespace IrisSlide::device_hooks
 #endif
 

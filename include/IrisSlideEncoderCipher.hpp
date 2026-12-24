@@ -71,14 +71,17 @@ using InferenceDone = std::function<void(Result result)>;
 // RTM Encode_29
 /// A model's inference over a batch of decoded tiles (InferenceBatch). It may return before it
 /// completes, as an asynchronous operation's initiating function does, so no encoder thread waits on a
-/// device; the encoder goes on from @p on_inferred. The encoder calls it on its worker threads, several at
+/// device; the encoder goes on from @p on_inferred. It is an API boundary: it lets no exception out, and
+/// returns a failed Result naming why when it refuses the batch, in which case it never calls
+/// @p on_inferred; a successful Result says @p on_inferred will be called once (DeviceHooksResult_45.39).
+/// The encoder calls it on its worker threads, several at
 /// once, so it must be safe to call concurrently. The encoder holds it only while its tasks may call it:
 /// until every tile is drawn, or, for an encode that fails or is interrupted, until the last batch it
 /// was handed has completed or the call that handed it has returned, whichever is later. An inference
 /// that holds the Encoder that calls it keeps that encoder alive until then; when that release drops the
 /// encoder's last handle, the encoder is destroyed on a thread of its own, since its pool cannot be
 /// destroyed from one of its own workers.
-using ModelInference = std::function<void(const InferenceBatch& batch, InferenceDone on_inferred)>;
+using ModelInference = std::function<Result(const InferenceBatch& batch, InferenceDone on_inferred)>;
 
 // RTM Encode_29
 /// The most tiles a model's inference may take a call (TrainedModel::batch_tiles): a batch the encoder
@@ -109,13 +112,16 @@ using ModelTrained = std::function<void(Result result, TrainedModel model)>;
 /// A slide's model trainer: given the samples, it trains a model by any means and any library
 /// (libtorch, ONNX Runtime training, a remote service) and calls @p trained when done. It may return
 /// before training ends, as an asynchronous operation's initiating function does, so no encoder
-/// thread waits on it; the encoder goes on from @p trained. The encoder lets go of it as it calls it,
+/// thread waits on it; the encoder goes on from @p trained. It is an API boundary: it lets no exception
+/// out, and returns a failed Result naming why when it refuses to train, in which case it never calls
+/// @p trained; a successful Result says @p trained will be called once (DeviceHooksResult_45.39).
+/// The encoder lets go of it as it calls it,
 /// or, when it never calls it (no tissue to train on, or an encode that ended first), when the encode
 /// ends, so a trainer that holds the Encoder that calls it keeps that encoder alive for its call alone.
 /// An encoder never started holds its trainer, since it may yet be started; a trainer that holds such
 /// an encoder keeps both alive until the encoder is started and its encode ends, so a caller that may
 /// drop an encoder unstarted gives its trainer no handle to it.
-using ModelTrainer = std::function<void(const ModelTrainingInfo& info, ModelTrained trained)>;
+using ModelTrainer = std::function<Result(const ModelTrainingInfo& info, ModelTrained trained)>;
 
 /// Which model an encode trains for the slide's cipher.
 enum class EncoderModel : std::uint8_t {

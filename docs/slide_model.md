@@ -241,13 +241,13 @@ sequenceDiagram
     participant W as Your training thread
     E->>T: trainer(info, trained)
     T->>W: start training (copy info first)
-    T-->>E: returns (the encoder waits on nothing)
+    T-->>E: returns Result::success() (the encoder waits on nothing)
     W->>W: train with any library
     W->>E: trained(Result::success(), model)
     E->>E: validate (if asked), fit the codebook, main encode
-    E->>W: model.correct(batch, done): batch_tiles tiles a call, from its workers, many at once
-    W-->>E: returns (the encoder waits on nothing)
-    W->>E: done(Result::success()) once the batch's corrections are written
+    E->>W: model.correct(batch, on_inferred): batch_tiles tiles a call, from its workers, many at once
+    W-->>E: returns Result::success() (the encoder waits on nothing)
+    W->>E: on_inferred(Result::success()) once the batch's corrections are written
     E->>E: score each tile and pick its cells' entries, then lay down the cipher block, write the structure, seal the file
 ```
 
@@ -259,10 +259,10 @@ sequenceDiagram
 | `ModelTrainingInfo` | `tile_length` (a multiple of 4), `train` (a span of samples, every one to train on), `concurrency` (the encode's threads, which you may use) |
 | `InferenceBatch` | `tile_length`, `tiles`, `decoded` (that many whole tiles, RGB8 in row order, one after another) and `corrections` (as many floats, for you to write): for each value of `decoded`, the correction in 0..1, in the same order |
 | `InferenceDone` | `void(Result result)`: the inference's completion, called once after the batch's corrections are written |
-| `ModelInference` | `void(const InferenceBatch& batch, InferenceDone done)`: what your graph computes, in your own code, on any device; it may return before it completes |
+| `ModelInference` | `Result(const InferenceBatch& batch, InferenceDone on_inferred)`: what your graph computes, in your own code, on any device; it may return before it completes, and returns a failed `Result` when it refuses the batch |
 | `TrainedModel` | `onnx`: the serialized ModelProto the slide carries; `correct`: its `ModelInference`, optional; `batch_tiles`: the tiles `correct` takes a call, 1 to `INFERENCE_BATCH_MAX` (256), 1 by default |
 | `ModelTrained` | `void(Result result, TrainedModel model)`: the completion |
-| `ModelTrainer` | `void(const ModelTrainingInfo& info, ModelTrained trained)`: your trainer |
+| `ModelTrainer` | `Result(const ModelTrainingInfo& info, ModelTrained trained)`: your trainer, which returns a failed `Result` when it refuses to train |
 | `EncoderCipher` | `model = MODEL_CALLER` and `trainer = <your trainer>` select it |
 
 ```mermaid
@@ -277,7 +277,7 @@ classDiagram
     }
     class ModelTrainer {
         <<std::function>>
-        +operator()(ModelTrainingInfo info, ModelTrained trained) void
+        +operator()(ModelTrainingInfo info, ModelTrained trained) Result
     }
     class ModelTrainingInfo {
         +uint32_t tile_length
@@ -299,7 +299,7 @@ classDiagram
     }
     class ModelInference {
         <<std::function>>
-        +operator()(InferenceBatch batch, InferenceDone done) void
+        +operator()(InferenceBatch batch, InferenceDone on_inferred) Result
     }
     class InferenceBatch {
         +uint32_t tile_length
@@ -329,8 +329,9 @@ classDiagram
 | You may call `trained` **from any thread, at any time** | the encoder resumes on its own threads |
 | `info` lasts **for the call**; the bytes its spans view last **until `trained` is called** | a trainer that returns first copies `info` (it is spans and two integers, cheap to copy) |
 | `correct` is called **on the encoder's workers, several at once**, with `batch_tiles` tiles a call (the last batch of the samples and of the finest layer fewer) | it must be safe to call concurrently; a device runs a batch as one [N, 48, H, W] dispatch |
-| Call `done` **exactly once**, from any thread, before `correct` returns or after; the batch's spans last **until `done` is called** | the encoder goes on from `done`, so no worker waits on a device |
-| A **failed** `Result` from `trained` or `done` fails the encode with its message | no slide is left at the destination |
+| Call `on_inferred` **exactly once**, from any thread, before `correct` returns or after; the batch's spans last **until `on_inferred` is called** | the encoder goes on from `on_inferred`, so no worker waits on a device |
+| The trainer and `correct` **let no exception out**: each returns a `Result`, and one that **refuses** returns it failed, naming why, and then **never calls** its completion | each is an API boundary, so a failure crosses it as a value; the encoder ends the encode on that `Result` alone |
+| A **failed** `Result` from `trained` or `on_inferred`, or a refusal returned, fails the encode with its message | no slide is left at the destination |
 | A model **without `correct`** is embedded alone | the codebook needs the model's output on every finest-layer tile |
 | A completion after the encode was **interrupted** or the encoder **dropped** reaches nothing | it is safe to call late |
 | The encoder **lets go of the trainer** as it calls it, or when the encode ends if it never does, and of **`correct`** once every batch it was handed has completed and every call has returned | what either captures, the `Encoder` included, is freed then, and an encoder whose last handle goes on one of its own threads is destroyed on a thread of its own |
@@ -347,36 +348,43 @@ The example has three parts: your training code, the trainer the encoder calls, 
 #include "IrisSlideEncoderCipher.hpp"
 
 // 1. Your training code (libtorch, ONNX Runtime training, ...): train on the samples, write the
-//    trained model as ONNX, and run it on a batch of decoded tiles, calling `done` when it is written.
+//    trained model as ONNX, and run it on a batch of decoded tiles, calling `on_inferred` when it is
+//    written, or returning a failed Result, with no call, for a batch it refuses.
 MyModel                   train_my_model (const IrisSlide::ModelTrainingInfo& info);
 std::vector<std::uint8_t> to_onnx        (const MyModel& model);
-void                      run_my_model   (const MyModel& model, const IrisSlide::InferenceBatch& batch,
-                                          IrisSlide::InferenceDone done);
+IrisSlide::Result         run_my_model   (const MyModel& model, const IrisSlide::InferenceBatch& batch,
+                                          IrisSlide::InferenceDone on_inferred) noexcept;
 
 // 2. The trainer. The encoder calls it with the samples and a completion, `trained`. It starts a
 //    thread and returns at once, so no encoder thread waits while the model trains.
-void my_trainer (const IrisSlide::ModelTrainingInfo& info, IrisSlide::ModelTrained trained)
+IrisSlide::Result my_trainer (const IrisSlide::ModelTrainingInfo& info, IrisSlide::ModelTrained trained) noexcept
 {
     // `info` is copied into the thread: the struct lasts only for this call.
-    std::thread([info, trained] {
-        try {
-            auto model = std::make_shared<const MyModel>(train_my_model(info));
+    try {
+        std::thread([info, trained] {
+            try {
+                auto model = std::make_shared<const MyModel>(train_my_model(info));
 
-            IrisSlide::TrainedModel trained_model;
-            trained_model.onnx = to_onnx(*model);   // the model the slide carries
-            // The model's inference, which the encoder uses to fit the codebook and pick each cell's
-            // entry. It is called on the encoder's threads, several at once, so run_my_model must be safe
-            // to call concurrently; it may return first and call `done` from its own thread.
-            trained_model.correct = [model](const IrisSlide::InferenceBatch& batch, IrisSlide::InferenceDone done) {
-                run_my_model(*model, batch, std::move(done));
-            };
-            trained_model.batch_tiles = 32;   // the batch your device runs fastest at; 1 suits a CPU
-            trained(IrisSlide::Result::success(), std::move(trained_model));   // call it exactly once
-        } catch (const std::exception& error) {
-            // A failure fails the encode with this message.
-            trained(IrisSlide::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, error.what()), {});
-        }
-    }).detach();
+                IrisSlide::TrainedModel trained_model;
+                trained_model.onnx = to_onnx(*model);   // the model the slide carries
+                // The model's inference, which the encoder uses to fit the codebook and pick each cell's
+                // entry. It is called on the encoder's threads, several at once, so run_my_model must be safe
+                // to call concurrently; it may return first and call `on_inferred` from its own thread.
+                trained_model.correct = [model](const IrisSlide::InferenceBatch& batch, IrisSlide::InferenceDone on_inferred) noexcept {
+                    return run_my_model(*model, batch, std::move(on_inferred));
+                };
+                trained_model.batch_tiles = 32;   // the batch your device runs fastest at; 1 suits a CPU
+                trained(IrisSlide::Result::success(), std::move(trained_model));   // call it exactly once
+            } catch (const std::exception& error) {
+                // A failure fails the encode with this message.
+                trained(IrisSlide::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, error.what()), {});
+            }
+        }).detach();
+    } catch (const std::exception& error) {
+        // No thread started: refused, so `trained` is never called.
+        return IrisSlide::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, error.what());
+    }
+    return IrisSlide::Result::success();
 }
 
 // 3. The encode: the caller's model in place of the reference model. `desc` is made as in the

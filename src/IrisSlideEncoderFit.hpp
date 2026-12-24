@@ -124,15 +124,16 @@ struct TensorBatch {
     std::span<std::uint16_t>       corrections;
 };
 
-/// A run of the slide's model on a TensorBatch: it calls @p done once, from any thread, before it returns or after, as
-/// a ModelInference does; one that throws has not called it. Called on the encoder's workers, several at once.
-using TensorInference = std::function<void(const TensorBatch& batch, InferenceDone on_inferred)>;
+/// A run of the slide's model on a TensorBatch: refused by its Result and completed through @p on_inferred as a
+/// ModelInference is, letting no exception out. Called on the encoder's workers, several at once.
+using TensorInference = std::function<Result(const TensorBatch& batch, InferenceDone on_inferred)>;
 
 // RTM Encode_29 (DeviceInference_45.27)
 /// @p run, the model's run on the contract's tensors (ONNX Runtime's), as a ModelInference for tiles
 /// @p tile_length a side: each batch packed into the contract's input by Iris::SIMD's kernels, run, and its corrections
-/// unpacked, the completion called once. A batch of another tile length or size, a run that throws or fails, or a
-/// correction not finite completes the batch with ENCODER_FAILED naming it.
+/// unpacked, the completion called once. A batch of another tile length or size, or a run that refuses it, is refused
+/// with ENCODER_FAILED naming why; a run that fails, or a correction not finite, completes the batch with ENCODER_FAILED
+/// naming it.
 ModelInference tensor_inference (TensorInference run, std::uint32_t tile_length);
 
 

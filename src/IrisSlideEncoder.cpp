@@ -502,8 +502,10 @@ private:
     void encode_tile (const TilePlace& tile, std::uint32_t slot, std::span<const std::uint8_t> pixels, std::uint32_t sample);
     // RTM Encode_35: a written tile's RGB24 slot handed to the device's AV1 encoder; its completion goes on here.
     void submit_device_tile (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample);
-    /// RTM Encode_35: a device's encode of @p tile delivered, on the pool: its stream, scores and pixels to encoded().
-    void on_device_encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, TileScore score, TileEncoded& delivered);
+    /// RTM Encode_35: a device's encode of @p tile delivered, on the pool: its stream, scores and pixels, or the device's
+    /// failure (@p outcome), to encoded().
+    void on_device_encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, TileScore score, const Result& outcome,
+                            TileEncoded& delivered);
 #if IRIS_SLIDE_VIDEO_EXT
     /// RTM Encode_40: @p tile encoded by Vulkan video, from its arena @p slot where it has one, else from its RGBA
     /// @p pixels; its completion goes on in encoded(), as the device's does.
@@ -946,7 +948,10 @@ void Encoder_t::start_vulkan_tier (std::size_t arena_bytes)
 #if IRIS_CORE_DEVICE_ACTIVE
 void Encoder_t::start_parent_tier ()
 {
-    _device_tiles = device_hooks::device_tiles(RECUT_TILE);
+    DeviceTiles tiles;
+    const Result made = device_hooks::device_tiles(RECUT_TILE, tiles);
+    if (made.failed()) throw std::runtime_error(made.message);
+    _device_tiles = std::move(tiles);
     const std::uint32_t multiple = std::max(1U, _device_tiles->frame_columns_multiple);
     if (_frames->frame_columns % multiple != 0)
         throw std::runtime_error("the source's frames are " + std::to_string(_frames->frame_columns) +
@@ -1246,17 +1251,19 @@ void Encoder_t::prepare_sample (std::uint32_t sample) noexcept
         upload->pieces.push_back({FramePiece {.tile = SAMPLE_TILES + sample, .width = RECUT_TILE, .height = RECUT_TILE}});
         upload->owned.push_back(_sample_source[sample]);   // the device reads it until the write completes, the encoder perhaps gone
         upload->frames.push_back({.rgb = upload->owned.front(), .pieces = upload->pieces.front()});
-        _device_tiles->write_frames(RECUT_TILE, RECUT_TILE, upload->frames, [guard = _completion_guard, upload, place, sample](Result result, FramesWritten written) {
-            const std::lock_guard lock(guard->mutex);
-            Encoder_t* encoder = guard->encoder;
-            if (!encoder) return;
-            if (result.failed() || written.slots.empty() || written.slots.front() == NO_TILE_SLOT) {
-                encoder->fail("a sample for the slide's model did not reach the device's tiles: " + result.message);
-                return;
-            }
-            const TileSlot slot = written.slots.front();
-            encoder->issue([encoder, place, slot, sample] { encoder->encode_tile(place, slot, {}, sample); });
-        });
+        const Result handed = _device_tiles->write_frames(
+            RECUT_TILE, RECUT_TILE, upload->frames, [guard = _completion_guard, upload, place, sample](Result result, FramesWritten written) {
+                const std::lock_guard lock(guard->mutex);
+                Encoder_t* encoder = guard->encoder;
+                if (!encoder) return;
+                if (result.failed() || written.slots.empty() || written.slots.front() == NO_TILE_SLOT) {
+                    encoder->fail("a sample for the slide's model did not reach the device's tiles: " + result.message);
+                    return;
+                }
+                const TileSlot slot = written.slots.front();
+                encoder->issue([encoder, place, slot, sample] { encoder->encode_tile(place, slot, {}, sample); });
+            });
+        if (handed.failed()) fail("a sample for the slide's model was refused by the device's tiles: " + handed.message);
     } catch (const std::exception& error) {
         fail(std::string("a sample for the slide's model was not prepared: ") + error.what());
     }
@@ -1317,7 +1324,8 @@ void Encoder_t::train_model () noexcept
         // RTM Encode_22: the shared encoder lets go of a caller's trainer before calling it, so a
         // trainer that holds its own Encoder ends no later than this call (style guide, Resources).
         _cipher.trainer = nullptr;
-        trainer(info, [trained](Result result, TrainedModel model) { trained(result, {.model = std::move(model)}); });
+        const Result handed = trainer(info, [trained](Result result, TrainedModel model) { trained(result, {.model = std::move(model)}); });
+        if (handed.failed()) fail("the slide's model trainer refused to train: " + handed.message);   // its completion will not come
     } catch (const std::exception& error) {
         fail(std::string("the slide's model trainer threw: ") + error.what());
     }
@@ -1457,14 +1465,11 @@ void Encoder_t::issue_run (const std::shared_ptr<InferenceRun>& run) noexcept
             if (guard->encoder) let_go = guard->encoder->on_run_completed(run, std::move(result));
         }
     };
-    // 4. The call. One that throws before its completion is called will see none, so the completion's share goes here.
-    try {
-        if (run->is_coded) _device_code(code_batch, std::move(on_inferred));
-        else _model.correct(batch, std::move(on_inferred));
-    } catch (const std::exception& error) {
+    // 4. The call. One that refuses the batch calls no completion (ModelInference), so the completion's share goes here.
+    const Result handed = run->is_coded ? _device_code(code_batch, std::move(on_inferred)) : _model.correct(batch, std::move(on_inferred));
+    if (handed.failed()) {
         const bool was_completed = run->completed.test_and_set();
-        fail(std::string("the slide's model inference threw: ") + error.what());
-        // No completion will come: its share of the claim goes here.
+        fail("the slide's model inference refused its batch: " + handed.message);
         const ModelInference completion_let_go = was_completed ? ModelInference {} : let_go_of_run_claim(*run);
     }
     const ModelInference let_go = let_go_of_run_claim(*run);   // the call's share; what it lets go of ends here
@@ -1556,13 +1561,15 @@ void Encoder_t::fit_codebook () noexcept
 void Encoder_t::start_device_pick ()
 {
     if (!_device_pick || _cipher.log_ssim) return;
-    try {
-        const std::vector<float> applied(_codebook->fitted.applied.begin(), _codebook->fitted.applied.end());
-        const std::vector<float> bits(_codebook->fitted.bits.begin(), _codebook->fitted.bits.end());
-        _device_code = _device_pick(applied, bits, _cipher.codebook_lambda);
-    } catch (const std::exception& refused) {
-        _model_ran->fallback += std::string(_model_ran->fallback.empty() ? "" : "; ") + "codebook pick on the CPU: " + refused.what();
+    const std::vector<float> applied(_codebook->fitted.applied.begin(), _codebook->fitted.applied.end());
+    const std::vector<float> bits(_codebook->fitted.bits.begin(), _codebook->fitted.bits.end());
+    ModelCode code;
+    const Result made = _device_pick(applied, bits, _cipher.codebook_lambda, code);
+    if (made.failed()) {
+        _model_ran->fallback += std::string(_model_ran->fallback.empty() ? "" : "; ") + "codebook pick on the CPU: " + made.message;
+        return;
     }
+    _device_code = std::move(code);
 }
 
 std::vector<std::uint8_t> Encoder_t::decoded_focus (const Buffer& stream, const std::string& tile) const
@@ -1954,18 +1961,23 @@ void Encoder_t::submit_device_tile (const TilePlace& tile, std::uint32_t slot, s
     }
     // RTM Encode_34: read in its slot; its pixels come back only where score_wanted asks
     const TileScore score = score_wanted(tile, sample);
-    _device_tiles->encode(slot, _qindex, score, [guard = _completion_guard, tile, sample, slot, score](TileEncoded encoded) {
-        if_alive(*guard, [&encoded, tile, sample, slot, score](Encoder_t& alive) {
-            auto delivered = std::make_shared<TileEncoded>(std::move(encoded));
-            alive.issue([encoder = &alive, tile, slot, sample, score, delivered] { encoder->on_device_encoded(tile, slot, sample, score, *delivered); });
+    const Result handed = _device_tiles->encode(slot, _qindex, score, [guard = _completion_guard, tile, sample, slot, score](Result result, TileEncoded encoded) {
+        if_alive(*guard, [&result, &encoded, tile, sample, slot, score](Encoder_t& alive) {
+            auto delivered = std::make_shared<std::pair<Result, TileEncoded>>(std::move(result), std::move(encoded));
+            alive.issue([encoder = &alive, tile, slot, sample, score, delivered] {
+                encoder->on_device_encoded(tile, slot, sample, score, delivered->first, delivered->second);
+            });
         });
     });
+    // Refused: no completion comes, so the tile ends here with the device's reason, as a failed encode does.
+    if (handed.failed()) encoded(tile, slot, sample, Encoded {.error = "the device's tiles refused its encode: " + handed.message});
 }
 
-void Encoder_t::on_device_encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, TileScore score, TileEncoded& delivered)
+void Encoder_t::on_device_encoded (const TilePlace& tile, std::uint32_t slot, std::uint32_t sample, TileScore score, const Result& outcome,
+                                   TileEncoded& delivered)
 {
     Encoded result {.stream = Iris::Copy_strong_buffer_from_data(delivered.stream.data(), delivered.stream.size()),
-                    .error = std::move(delivered.error)};
+                    .error = outcome.failed() ? "the device's tile encode failed: " + outcome.message : std::string()};   // named though the device names nothing
     if (score != TileScore::NONE && result.error.empty()) {
         result.squared = delivered.squared;
         result.tissue = Fidelity::Score {.squared_error = delivered.tissue_squared, .values = delivered.tissue_weight};
@@ -2264,10 +2276,13 @@ void Encoder_t::write_frame_pixels (std::uint32_t frame_column, std::uint32_t fr
 
 void Encoder_t::write_frames (const std::shared_ptr<FramesOnDevice>& batch)
 {
-    _device_tiles->write_frames(_frames->frame_columns, _frames->frame_rows, batch->frames, [guard = _completion_guard, batch](Result result, FramesWritten written) {
-        const std::lock_guard lock(guard->mutex);
-        if (guard->encoder) guard->encoder->on_frames_written(batch, std::move(result), std::move(written));
-    });
+    const Result handed = _device_tiles->write_frames(_frames->frame_columns, _frames->frame_rows, batch->frames,
+                                                      [guard = _completion_guard, batch](Result result, FramesWritten written) {
+                                                          const std::lock_guard lock(guard->mutex);
+                                                          if (guard->encoder) guard->encoder->on_frames_written(batch, std::move(result), std::move(written));
+                                                      });
+    // Refused: no completion comes; the callers name the frames.
+    if (handed.failed()) throw std::runtime_error("the device's tiles refused them: " + handed.message);
 }
 
 void Encoder_t::on_frames_written (const std::shared_ptr<FramesOnDevice>& batch, Result result, FramesWritten written) noexcept
@@ -2483,7 +2498,7 @@ void Encoder_t::reduce_on_device (const TilePlace& tile)
     for_each_source(tile, [this, &job](const TilePlace& source) {
         job.window[(source.row - job.first_row) * REDUCE_WINDOW_SIDE + (source.column - job.first_column)] = _layers[source.depth].rows[source.row].device_slots[source.column];
     });
-    _device_tiles->reduce(job, [guard = _completion_guard, tile](Result result, TileSlot slot) {
+    const Result handed = _device_tiles->reduce(job, [guard = _completion_guard, tile](Result result, TileSlot slot) {
         const std::lock_guard lock(guard->mutex);
         Encoder_t* encoder = guard->encoder;
         if (encoder == nullptr) return;   // the device's tiles let the slot go once its work is done
@@ -2494,6 +2509,9 @@ void Encoder_t::reduce_on_device (const TilePlace& tile)
         }
         encoder->issue([encoder, tile, slot] { encoder->on_reduced(tile, slot); });
     });
+    if (handed.failed())   // refused: no completion comes
+        fail("tile (" + std::to_string(tile.column) + ", " + std::to_string(tile.row) + ") of layer " + std::to_string(tile.depth) +
+             " was refused by the device's reduction: " + handed.message);
 }
 
 void Encoder_t::on_reduced (const TilePlace& tile, TileSlot slot) noexcept

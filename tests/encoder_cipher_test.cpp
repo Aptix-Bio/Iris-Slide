@@ -114,9 +114,10 @@ struct Seen {
 IrisSlide::TrainedModel stub_model()
 {
     return {.onnx = stub_onnx(),
-            .correct = [](const IrisSlide::InferenceBatch& batch, const IrisSlide::InferenceDone& on_inferred) {
+            .correct = [](const IrisSlide::InferenceBatch& batch, const IrisSlide::InferenceDone& on_inferred) noexcept {
                 std::fill(batch.corrections.begin(), batch.corrections.end(), 0.0F);
                 on_inferred(Iris::Result::success());
+                return Iris::Result::success();
             }};
 }
 
@@ -153,6 +154,7 @@ TEST_CASE("A caller's trainer is handed the tissue samples and completes later f
                 trained(Iris::Result::success(), stub_model());
                 trained(Iris::Result::success(), stub_model());   // a second call does nothing
             });
+            return Iris::Result::success();
         }};
     const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
     const IrisSlide::EncoderProgress progress = wait_for(encoder);
@@ -203,10 +205,11 @@ TEST_CASE("The encoder lets go of a caller's trainer once it has called it and o
             .trainer = [trainer_token, inference_token](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
                 IrisSlide::TrainedModel model = stub_model();
                 model.correct = [inference_token, stub = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
-                                                                                IrisSlide::InferenceDone on_inferred) {
-                    stub(batch, std::move(on_inferred));
+                                                                                IrisSlide::InferenceDone on_inferred) noexcept {
+                    return stub(batch, std::move(on_inferred));
                 };
                 trained(Iris::Result::success(), std::move(model));
+                return Iris::Result::success();
             }};
         trainer_token.reset();
         inference_token.reset();
@@ -232,9 +235,10 @@ bool expires_within(const std::weak_ptr<const void>& held)
 IrisSlide::TrainedModel failing_model(std::shared_ptr<int> token, std::shared_ptr<std::atomic<bool>> go)
 {
     return {.onnx = stub_onnx(),
-            .correct = [token = std::move(token), go = std::move(go)](const IrisSlide::InferenceBatch&, const IrisSlide::InferenceDone& on_inferred) {
+            .correct = [token = std::move(token), go = std::move(go)](const IrisSlide::InferenceBatch&, const IrisSlide::InferenceDone& on_inferred) noexcept {
                 while (!go->load()) std::this_thread::sleep_for(encoder_test::POLL);
                 on_inferred(Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "the inference failed"));
+                return Iris::Result::success();
             }};
 }
 
@@ -253,6 +257,7 @@ TEST_CASE("A failed encode lets go of the caller's inference once its last task 
             .samples = 8,
             .trainer = [token, go](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
                 trained(Iris::Result::success(), failing_model(token, go));
+                return Iris::Result::success();
             }};
         token.reset();
         encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
@@ -279,6 +284,7 @@ TEST_CASE("A tall slide encoded with its cipher reaches DONE while its finest ti
             IrisSlide::TrainedModel model = stub_model();
             model.batch_tiles = WIDE_BATCH;
             trained(Iris::Result::success(), std::move(model));
+            return Iris::Result::success();
         }};
     IrisSlide::Encoder encoder;
     const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path, .encoding = IrisSlide::TILE_ENCODING_JPEG,
@@ -328,6 +334,7 @@ TEST_CASE("Every shape of slide, layer step, worker count and inference batch en
                       IrisSlide::TrainedModel model = stub_model();
                       model.batch_tiles = batch;
                       trained(Iris::Result::success(), std::move(model));
+                      return Iris::Result::success();
                   }};
     IrisSlide::Encoder encoder;
     const IrisSlide::EncoderDesc desc {.source = folder.path / "tissue.dcm", .destination = folder.path,
@@ -373,17 +380,21 @@ TEST_CASE("A model's run takes each batch as the contract's binary16 tensors, B 
                     batch.corrections[at] = Iris::File::float_to_half(static_cast<float>(at % 97) / 1024.F);
                 on_inferred(Iris::Result::success());
             });
+            return Iris::Result::success();
         },
         LENGTH);
     std::vector<float> corrections(VALUES, -1.F);
     std::atomic<int> completions = 0;
     std::string message;
-    inference({.tile_length = LENGTH, .tiles = TILES, .decoded = decoded, .corrections = corrections}, [&message, &completions](const Iris::Result& result) {
-        message = result.message;
-        CHECK(result.succeeded());
-        ++completions;
-    });
+    const Iris::Result handed =
+        inference({.tile_length = LENGTH, .tiles = TILES, .decoded = decoded, .corrections = corrections}, [&message, &completions](const Iris::Result& result) {
+            message = result.message;
+            CHECK(result.succeeded());
+            ++completions;
+        });
     for (std::thread& thread : threads) thread.join();
+    INFO(handed.message);
+    REQUIRE(handed.succeeded());
     INFO(message);
     REQUIRE(completions == 1);
     REQUIRE(seen.size() == VALUES);
@@ -399,32 +410,53 @@ TEST_CASE("A model's run takes each batch as the contract's binary16 tensors, B 
     CHECK(wrong_in == 0);
     CHECK(wrong_out == 0);
 
-    // A run's failures, each completing the batch once with ENCODER_FAILED naming it.
-    const auto fails = [&decoded](const IrisSlide::TensorInference& run, std::uint32_t tile_length, std::uint32_t tiles, const std::string& names) {
-        std::vector<float> out(std::size_t{tiles} * IrisSlide::Model::tile_bytes(tile_length));
-        int calls = 0;
+    // A batch refused, the batch's or the run's refusal returned with ENCODER_FAILED naming it and no completion called;
+    // or a batch the run takes and fails, its completion called once with ENCODER_FAILED naming why (DeviceHooksResult_45.39).
+    struct Outcome {
+        Iris::Result handed = Iris::Result::success();
+        int          calls = 0;
         Iris::Result last = Iris::Result::success();
-        IrisSlide::tensor_inference(run, LENGTH)({.tile_length = tile_length, .tiles = tiles,
-                                                  .decoded = std::span(decoded).first(out.size()), .corrections = out},
-                                                 [&calls, &last](Iris::Result result) { ++calls; last = std::move(result); });
+    };
+    const auto run_one = [&decoded](const IrisSlide::TensorInference& run, std::uint32_t tile_length, std::uint32_t tiles) {
+        std::vector<float> out(std::size_t{tiles} * IrisSlide::Model::tile_bytes(tile_length));
+        Outcome outcome;
+        outcome.handed = IrisSlide::tensor_inference(run, LENGTH)({.tile_length = tile_length, .tiles = tiles,
+                                                                   .decoded = std::span(decoded).first(out.size()), .corrections = out},
+                                                                  [&outcome](Iris::Result result) {
+                                                                      ++outcome.calls;
+                                                                      outcome.last = std::move(result);
+                                                                  });
+        return outcome;
+    };
+    const auto refuses = [&run_one](const IrisSlide::TensorInference& run, std::uint32_t tile_length, const std::string& names) {
+        const Outcome outcome = run_one(run, tile_length, 1);
         INFO(names);
-        CHECK(calls == 1);
-        CHECK(last.failed());
-        CHECK_THAT(last.message, ContainsSubstring(names));
+        CHECK(outcome.calls == 0);
+        CHECK(outcome.handed.failed());
+        CHECK_THAT(outcome.handed.message, ContainsSubstring(names));
+    };
+    const auto fails = [&run_one](const IrisSlide::TensorInference& run, const std::string& names) {
+        const Outcome outcome = run_one(run, LENGTH, 1);
+        INFO(names);
+        CHECK(outcome.handed.succeeded());
+        CHECK(outcome.calls == 1);
+        CHECK(outcome.last.failed());
+        CHECK_THAT(outcome.last.message, ContainsSubstring(names));
     };
     const auto writes_nan = [](const IrisSlide::TensorBatch& batch, const IrisSlide::InferenceDone& on_inferred) {
         std::fill(batch.corrections.begin(), batch.corrections.end(), std::uint16_t {0x7E00});   // binary16's quiet NaN
         on_inferred(Iris::Result::success());
+        return Iris::Result::success();
     };
-    fails(writes_nan, LENGTH, 1, "not finite");
-    fails([](const IrisSlide::TensorBatch&, const IrisSlide::InferenceDone&) { throw std::runtime_error("the device was lost"); }, LENGTH, 1,
-          "the device was lost");
+    fails(writes_nan, "not finite");
     fails([](const IrisSlide::TensorBatch&, const IrisSlide::InferenceDone& on_inferred) {
-              on_inferred(Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "the run failed"));
-              throw std::runtime_error("thrown after its completion");
-          },
-          LENGTH, 1, "the run failed");
-    fails(writes_nan, 2 * LENGTH, 1, "tiles of 8");
+        on_inferred(Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "the run failed"));
+        return Iris::Result::success();
+    }, "the run failed");
+    refuses([](const IrisSlide::TensorBatch&, const IrisSlide::InferenceDone&) {
+        return Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "the device was lost");
+    }, LENGTH, "the device was lost");
+    refuses(writes_nan, 2 * LENGTH, "tiles of 8");
 }
 
 #if IRIS_SLIDE_ONNX_RUNTIME
@@ -440,6 +472,7 @@ TEST_CASE("A trainer's model ONNX Runtime cannot load fails the encode by name, 
             IrisSlide::TrainedModel model = stub_model();
             model.onnx.assign(NOT_ONNX.begin(), NOT_ONNX.end());
             trained(Iris::Result::success(), std::move(model));
+            return Iris::Result::success();
         }};
     const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
     const IrisSlide::EncoderProgress progress = wait_for(encoder);
@@ -466,9 +499,10 @@ TEST_CASE("An inference that holds its own encoder is let go after a failed enco
                 IrisSlide::TrainedModel model = failing_model(token, go);
                 model.correct = [slot, failing = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
                                                                           IrisSlide::InferenceDone on_inferred) {
-                    failing(batch, std::move(on_inferred));
+                    return failing(batch, std::move(on_inferred));
                 };
                 trained(Iris::Result::success(), std::move(model));
+                return Iris::Result::success();
             }};
         IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
         encoder_held = encoder;
@@ -611,10 +645,14 @@ IrisSlide::ModelTrainer batched_trainer(std::uint32_t batch_tiles, std::shared_p
                 device->threads.emplace_back([played, is_held, inference, batch, on_inferred = std::move(on_inferred)] {
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     while (is_held && played->held.load()) std::this_thread::sleep_for(encoder_test::POLL);
-                    inference(batch, on_inferred);
+                    // This call was taken already, so a refusal here completes it.
+                    const Iris::Result handed = inference(batch, on_inferred);
+                    if (handed.failed()) on_inferred(handed);
                 });
+                return Iris::Result::success();
             };
         trained(Iris::Result::success(), std::move(model));
+        return Iris::Result::success();
     };
 }
 } // namespace
@@ -823,11 +861,30 @@ TEST_CASE("A trainer that fails fails the encode with its message, and no slide 
         .samples = 4,
         .trainer = [](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
             trained(Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "the GPU went away"), {});
+            return Iris::Result::success();
         }};
     const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
     const IrisSlide::EncoderProgress progress = wait_for(encoder);
     CHECK(progress.state == IrisSlide::EncoderState::FAILED);
     CHECK_THAT(progress.error, ContainsSubstring("the GPU went away"));
+    CHECK_FALSE(std::filesystem::exists(folder.path / "tissue.av1.iris"));
+}
+
+TEST_CASE("A trainer that refuses to train fails the encode naming why, its completion never called, and no slide is left", "[Encode_22]")
+{
+    // DeviceHooksResult_45.39: a trainer is an API boundary, so it refuses by its Result and lets no exception out; a
+    // refusal calls no completion, and the encode ends on the Result alone.
+    ScratchFolder folder;
+    const IrisSlide::EncoderCipher cipher {
+        .model = EncoderModel::MODEL_CALLER,
+        .samples = 4,
+        .trainer = [](const IrisSlide::ModelTrainingInfo&, const IrisSlide::ModelTrained&) {
+            return Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "no GPU to train on");
+        }};
+    const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
+    const IrisSlide::EncoderProgress progress = wait_for(encoder);
+    CHECK(progress.state == IrisSlide::EncoderState::FAILED);
+    CHECK_THAT(progress.error, ContainsSubstring("the slide's model trainer refused to train: no GPU to train on"));
     CHECK_FALSE(std::filesystem::exists(folder.path / "tissue.av1.iris"));
 }
 
@@ -842,14 +899,15 @@ TEST_CASE("An encoder cipher the encoder cannot honor is refused by name before 
         CHECK_THAT(created.message, ContainsSubstring(names));
     };
     refused({.model = EncoderModel::MODEL_CALLER}, "MODEL_CALLER was asked for with no trainer");
-    refused({.trainer = [](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained) {}}, "a trainer was given with a model other than MODEL_CALLER");
+    refused({.trainer = [](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained) { return Iris::Result::success(); }},
+            "a trainer was given with a model other than MODEL_CALLER");
     refused({.codebook_entries = 1}, "a codebook of 1 entries");
     refused({.codebook_lambda = -1.F}, "a codebook lambda of -1");
     refused({.samples = 0}, "0 samples");
     refused({.precision = static_cast<IrisSlide::ModelPrecision>(2)}, "precision 2 is not one ModelPrecision names");
     refused({.model = EncoderModel::MODEL_NONE, .precision = IrisSlide::ModelPrecision::MODEL_UINT8}, "precision uint8 was asked for with a model other than MODEL_REFERENCE");
     refused({.model = EncoderModel::MODEL_CALLER, .precision = IrisSlide::ModelPrecision::MODEL_FP16,
-             .trainer = [](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained) {}},
+             .trainer = [](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained) { return Iris::Result::success(); }},
             "precision fp16 was asked for with a model other than MODEL_REFERENCE");
 
 }
@@ -864,6 +922,7 @@ TEST_CASE("A slide of glass alone has no tissue to train on and is written witho
         .trainer = [&called](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
             called = true;
             trained(Iris::Result::success(), stub_model());
+            return Iris::Result::success();
         }};
     const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE, true), folder.path, cipher);
     const IrisSlide::EncoderProgress progress = wait_for(encoder);
@@ -889,6 +948,7 @@ TEST_CASE("A caller's trainer the encoder never calls, on a slide of glass alone
             .model = EncoderModel::MODEL_CALLER,
             .trainer = [token](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
                 trained(Iris::Result::success(), stub_model());
+                return Iris::Result::success();
             }};
         token.reset();
         encoder = start(std::make_unique<TissueSource>(SLIDE, true), folder.path, cipher);
@@ -910,6 +970,7 @@ TEST_CASE("A trainer that completes after its encode was interrupted and dropped
         .trainer = [&kept, &handed](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
             kept = trained;   // completed later, below
             handed.store(true);
+            return Iris::Result::success();
         }};
     {
         const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
@@ -935,6 +996,7 @@ TEST_CASE("A late completion whose model's inference holds the encoder's last ha
         .trainer = [&kept, &handed](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
             kept = trained;   // completed later, below
             handed.store(true);
+            return Iris::Result::success();
         }};
     IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
     const auto handed_by = std::chrono::steady_clock::now() + RELEASE_WAIT;
@@ -945,7 +1007,7 @@ TEST_CASE("A late completion whose model's inference holds the encoder's last ha
     IrisSlide::TrainedModel model = stub_model();
     model.correct = [encoder = std::move(encoder), stub = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
                                                                                   IrisSlide::InferenceDone on_inferred) {
-        stub(batch, std::move(on_inferred));
+        return stub(batch, std::move(on_inferred));
     };   // the test holds no handle: the model's inference holds the last
     const auto returned = std::make_shared<std::atomic<bool>>(false);
     std::thread([kept, model = std::move(model), returned]() mutable noexcept {
@@ -1037,6 +1099,7 @@ TEST_CASE("A trainer's inference of 0 tiles a batch, or more than INFERENCE_BATC
         IrisSlide::TrainedModel model = stub_model();
         model.batch_tiles = batch_tiles;
         trained(Iris::Result::success(), std::move(model));
+        return Iris::Result::success();
     };
     IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path,
                                        {.model = EncoderModel::MODEL_CALLER, .samples = 8, .trainer = trainer});
@@ -1045,8 +1108,10 @@ TEST_CASE("A trainer's inference of 0 tiles a batch, or more than INFERENCE_BATC
     CHECK_THAT(progress.error, ContainsSubstring("an inference of " + std::to_string(batch_tiles) + " tiles a batch"));
 }
 
-TEST_CASE("A caller's inference that throws fails the encode naming the throw, and is let go", "[Encode_22][Encode_29]")
+TEST_CASE("A caller's inference that refuses its batch fails the encode naming why, and is let go", "[Encode_22][Encode_29]")
 {
+    // DeviceHooksResult_45.39: an inference is an API boundary, so it refuses by its Result and lets no exception out; a
+    // refused batch calls no completion, so the encoder returns that completion's share of the claim itself.
     ScratchFolder folder;
     auto token = std::make_shared<int>(0);
     const std::weak_ptr<int> held = token;
@@ -1057,17 +1122,18 @@ TEST_CASE("A caller's inference that throws fails the encode naming the throw, a
             .samples = 8,
             .trainer = [token](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
                 IrisSlide::TrainedModel model = stub_model();
-                model.correct = [token](const IrisSlide::InferenceBatch&, const IrisSlide::InferenceDone&) {
-                    throw std::runtime_error("the device was lost");
+                model.correct = [token](const IrisSlide::InferenceBatch&, const IrisSlide::InferenceDone&) noexcept {
+                    return Iris::Result::failure(Iris::Domain::IRIS_SLIDE, IrisSlide::SlideError::ENCODER_FAILED, "the device was lost");
                 };
                 trained(Iris::Result::success(), std::move(model));
+                return Iris::Result::success();
             }};
         token.reset();
         encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
     }
     const IrisSlide::EncoderProgress progress = wait_for(encoder);
     REQUIRE(progress.state == IrisSlide::EncoderState::FAILED);
-    CHECK_THAT(progress.error, ContainsSubstring("the slide's model inference threw: the device was lost"));
+    CHECK_THAT(progress.error, ContainsSubstring("the slide's model inference refused its batch: the device was lost"));
     CHECK(expires_within(held));
 }
 
@@ -1112,12 +1178,15 @@ TEST_CASE("The seal lets go of an inference only once every call into it has ret
                             const std::shared_ptr<CallWatch> own = sentinel->watch;
                             own->in_calls.fetch_add(1);
                             const bool is_first = own->calls.fetch_add(1) == 0;
-                            std::thread([&inference, &batch, &on_inferred] { inference(batch, on_inferred); }).join();
+                            Iris::Result handed = Iris::Result::success();
+                            std::thread([&handed, &inference, &batch, &on_inferred] { handed = inference(batch, on_inferred); }).join();
                             while (is_first && own->hold_first.load()) std::this_thread::sleep_for(encoder_test::POLL);
                             own->in_calls.fetch_sub(1);
+                            return handed;
                         };
                         trained(std::move(result), std::move(model));
                     });
+                return Iris::Result::success();
             }};
         IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
         const IrisSlide::EncoderProgress progress = wait_for(encoder);
@@ -1147,10 +1216,10 @@ TEST_CASE("An interrupted encode lets go of an inference that holds its encoder 
             .model = EncoderModel::MODEL_CALLER,
             .samples = 8,
             .trainer = [batched, slot](const IrisSlide::ModelTrainingInfo& info, IrisSlide::ModelTrained trained) {
-                batched(info, [slot, trained](Iris::Result result, IrisSlide::TrainedModel model) {
+                return batched(info, [slot, trained](Iris::Result result, IrisSlide::TrainedModel model) {
                     model.correct = [slot, inference = std::move(model.correct)](const IrisSlide::InferenceBatch& batch,
                                                                                 IrisSlide::InferenceDone on_inferred) {
-                        inference(batch, std::move(on_inferred));
+                        return inference(batch, std::move(on_inferred));
                     };
                     trained(std::move(result), std::move(model));
                 });
@@ -1241,12 +1310,14 @@ TEST_CASE("Validation runs the encoder's own inference, ONNX Runtime's run of th
         for (const auto& sample : samples) {
             inferred.emplace_back(sample.decoded.size());
             bool is_done = false;
-            model.correct({.tile_length = TILE, .tiles = 1, .decoded = sample.decoded, .corrections = inferred.back()},
-                          [&is_done](const Iris::Result& ran) {
-                              INFO(ran.message);
-                              CHECK(ran.succeeded());
-                              is_done = true;
-                          });
+            const Iris::Result handed = model.correct({.tile_length = TILE, .tiles = 1, .decoded = sample.decoded, .corrections = inferred.back()},
+                                                      [&is_done](const Iris::Result& ran) {
+                                                          INFO(ran.message);
+                                                          CHECK(ran.succeeded());
+                                                          is_done = true;
+                                                      });
+            INFO(handed.message);
+            REQUIRE(handed.succeeded());
             REQUIRE(is_done);   // the reference inference completes before it returns
         }
         const IrisSlide::ModelValidation found = IrisSlide::validate_model(model, samples, inferred, TILE);
@@ -1269,7 +1340,10 @@ TEST_CASE("A model whose graph disagrees with its inference fails validation by 
     ScratchFolder folder;
     const IrisSlide::EncoderCipher cipher {
         .model = EncoderModel::MODEL_CALLER, .samples = 4,
-        .trainer = [disagreeing](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) { trained(Iris::Result::success(), *disagreeing); },
+        .trainer = [disagreeing](const IrisSlide::ModelTrainingInfo&, IrisSlide::ModelTrained trained) {
+            trained(Iris::Result::success(), *disagreeing);
+            return Iris::Result::success();
+        },
         .validate = true};
     const IrisSlide::Encoder encoder = start(std::make_unique<TissueSource>(SLIDE), folder.path, cipher);
     const IrisSlide::EncoderProgress progress = wait_for(encoder);
