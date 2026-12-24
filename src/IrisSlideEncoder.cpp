@@ -1977,7 +1977,7 @@ void Encoder_t::on_device_encoded (const TilePlace& tile, std::uint32_t slot, st
                                    TileEncoded& delivered)
 {
     Encoded result {.stream = Iris::Copy_strong_buffer_from_data(delivered.stream.data(), delivered.stream.size()),
-                    .error = outcome.failed() ? outcome.message : std::string()};
+                    .error = outcome.failed() ? "the device's tile encode failed: " + outcome.message : std::string()};   // named though the device names nothing
     if (score != TileScore::NONE && result.error.empty()) {
         result.squared = delivered.squared;
         result.tissue = Fidelity::Score {.squared_error = delivered.tissue_squared, .values = delivered.tissue_weight};
