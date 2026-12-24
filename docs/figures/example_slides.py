@@ -2,8 +2,7 @@
 #
 # The README's Example Slides figure: each hosted example's stored size (MB, top axis) and its
 # quality (PSNR in dB, bottom axis), a pair of adjacent bars per slide on one plot, drawn into
-# example_slides.light.svg and example_slides.dark.svg (the README picks one with a <picture> element
-# and prefers-color-scheme). Each slide's size and PSNR are read from the `key = value` log the
+# example_slides.svg. Each slide's size and PSNR are read from the `key = value` log the
 # encoder writes beside it (src/IrisSlideEncoder.cpp, Encoder_t::write_log).
 #
 # What the PSNR measures: `final_psnr_db` is taken over the finest layer's tiles, on the Z-stack's
@@ -18,9 +17,10 @@
 # One argument names another base URL (a local staging server) or a folder holding the logs and their
 # SHA256SUMS (before upload). Run by hand with matplotlib 3.x:
 #   python3 docs/figures/example_slides.py [BASE_URL_OR_FOLDER]
-# The SVGs keep their text as text and carry no date, so the same logs give the same files. The color
-# set is quality_against_size.py's, imported so the two figures cannot drift.
-"""Draws example_slides.light.svg and example_slides.dark.svg from the encode logs of the hosted example slides."""
+# The SVG keeps its text as text and carries no date, so the same logs give the same file. Its colors are
+# quality_against_size.py's, themed the same way on a transparent background, so one file suits a light
+# and a dark reader.
+"""Draws example_slides.svg from the encode logs of the hosted example slides."""
 
 import argparse
 import hashlib
@@ -36,12 +36,13 @@ import matplotlib
 
 matplotlib.use("svg")
 import matplotlib.pyplot as plt  # noqa: E402
-from matplotlib.colors import to_hex, to_rgb  # noqa: E402
+from matplotlib.colors import to_rgba  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 
-from quality_against_size import COLORS  # noqa: E402
+from quality_against_size import LIGHT, themed  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
+FIGURE = HERE / "example_slides.svg"
 DEFAULT_SOURCE = "https://examples.iris.aptix.bio/test-slides/"
 SUMS = "SHA256SUMS"
 # The fixture host refuses Python's default User-Agent.
@@ -52,14 +53,13 @@ BYTES_PER_MB = 1_000_000   # decimal megabytes, as the README states sizes
 REQUIRED = ("slide", "encoding", "final_psnr_db", "slide_bytes")   # the keys each log must carry
 DICOM = "dicom"   # the `container` value of the DICOM reference's log
 Z_STACK = re.compile(r"_z(\d+)\.")   # a Z-stack's file name carries its plane count
-THEMES = {"light": 0, "dark": 1}   # a file's name part, and the index of its color in COLORS
 
-# The series a pair can belong to: (legend text, color name in COLORS). The DICOM reference wears the muted ink.
+# The series a pair can belong to: (legend text, color name in LIGHT). The DICOM reference wears the muted ink.
 SERIES = {"av1": ("AV1", "av1"), "jpeg": ("JPEG", "jpeg"), DICOM: ("DICOM reference", "muted")}
 BAR_HEIGHT = 0.8   # in rows; a pair's two bars touch
 BARS_PER_PAIR = 2   # size, then PSNR
 PAIR_STEP = 3.0   # one pair to the next: two bars of BAR_HEIGHT side by side, then a gap larger than a bar
-TINT = 0.55   # how far the PSNR bar's fill moves from its series color toward the surface
+TINT_OPACITY = 0.45   # the PSNR bar's fill: its series color at this opacity, over whatever page shows it
 HEADROOM = 1.3   # room right of the longest bar for its printed value
 LABEL_OFFSET_POINTS = 5   # the gap between a bar's end and its printed value
 ROW_INCHES = 1.25   # the figure's height per pair
@@ -175,19 +175,16 @@ def title_of(slide: str, series: str, encoding: str) -> str:
     return f"Iris Z-stack\n{stack.group(1)} planes {codec}" if stack else f"Iris {codec}"
 
 
-def draw(slides: list[Example], theme: str) -> None:
-    """One plot, a pair of bars a slide: size from the top axis, PSNR from the bottom, written to the theme's file."""
-    color = {name: pair[THEMES[theme]] for name, pair in COLORS.items()}
-
-    def tint(name: str) -> str:
-        """The series color moved TINT of the way toward the surface: the PSNR bar's fill."""
-        (r, g, b), (sr, sg, sb) = to_rgb(color[name]), to_rgb(color["surface"])
-        return to_hex((r + (sr - r) * TINT, g + (sg - g) * TINT, b + (sb - b) * TINT))
+def draw(slides: list[Example]) -> None:
+    """One plot, a pair of bars a slide: size from the top axis, PSNR from the bottom, written to FIGURE."""
+    def tint(name: str) -> tuple[float, float, float, float]:
+        """The series color at TINT_OPACITY: the PSNR bar's fill."""
+        return to_rgba(LIGHT[name], TINT_OPACITY)
 
     plt.rcParams.update({"svg.fonttype": "none", "svg.hashsalt": "example-slides", "font.size": FONT_SIZE,
-                         "axes.edgecolor": color["muted"], "axes.labelcolor": color["ink"],
-                         "xtick.color": color["muted"], "ytick.color": color["ink"]})
-    figure, psnr_axis = plt.subplots(figsize=(FIGURE_WIDTH_INCHES, ROW_INCHES * len(slides) + FIGURE_MARGIN_INCHES), facecolor=color["surface"])
+                         "axes.edgecolor": LIGHT["muted"], "axes.labelcolor": LIGHT["ink"],
+                         "xtick.color": LIGHT["muted"], "xtick.labelcolor": LIGHT["ink"], "ytick.color": LIGHT["ink"]})
+    figure, psnr_axis = plt.subplots(figsize=(FIGURE_WIDTH_INCHES, ROW_INCHES * len(slides) + FIGURE_MARGIN_INCHES))
     size_axis = psnr_axis.twiny()   # the same rows, a second x scale: the top axis
     size_rows = [i * PAIR_STEP for i in range(len(slides))]
     psnr_rows = [row + BAR_HEIGHT for row in size_rows]
@@ -195,20 +192,19 @@ def draw(slides: list[Example], theme: str) -> None:
     size_values, psnr_values = [s.size_mb for s in slides], [s.psnr_db for s in slides]
     # Each pair's title and bars link to its slide on the public host, whichever source the logs came from.
     urls = [DEFAULT_SOURCE + quote(s.name) for s in slides]
-    size_bars = size_axis.barh(size_rows, size_values, height=BAR_HEIGHT, color=[color[n] for n in names])
+    size_bars = size_axis.barh(size_rows, size_values, height=BAR_HEIGHT, color=[LIGHT[n] for n in names])
     psnr_bars = psnr_axis.barh(psnr_rows, psnr_values, height=BAR_HEIGHT, color=[tint(n) for n in names],
-                               edgecolor=[color[n] for n in names], linewidth=OUTLINE_WIDTH)
+                               edgecolor=[LIGHT[n] for n in names], linewidth=OUTLINE_WIDTH)
     for bars in (size_bars, psnr_bars):
         for bar, url in zip(bars, urls):
             bar.set_url(url)
     for axis, rows, values, text in ((size_axis, size_rows, size_values, "{:.1f} MB"), (psnr_axis, psnr_rows, psnr_values, "{:.2f} dB")):
         for row, value in zip(rows, values):
             axis.annotate(text.format(value), (value, row), textcoords="offset points", xytext=(LABEL_OFFSET_POINTS, 0),
-                          va="center", fontsize=SMALL_FONT_SIZE, color=color["ink"])
+                          va="center", fontsize=SMALL_FONT_SIZE, color=LIGHT["ink"])
         axis.set_xlim(0, max(values) * HEADROOM)
-        axis.set_facecolor(color["surface"])
         axis.spines["left"].set_visible(False)
-    size_axis.grid(True, axis="x", color=color["grid"], linewidth=GRID_WIDTH)
+    size_axis.grid(True, axis="x", color=LIGHT["grid"], linewidth=GRID_WIDTH)
     size_axis.set_axisbelow(True)
     size_axis.set_xlabel("Stored size (MB)")
     psnr_axis.set_xlabel("Quality relative to lossless (PSNR; dB \u2014 higher better)")
@@ -219,12 +215,13 @@ def draw(slides: list[Example], theme: str) -> None:
     psnr_axis.tick_params(axis="y", length=0)
     psnr_axis.set_ylim(size_rows[-1] + BARS_PER_PAIR * BAR_HEIGHT + BOTTOM_PAD, -BAR_HEIGHT / 2 - TOP_PAD)   # the first slide at the top
     used = [series for series in SERIES if any(s.series == series for s in slides)]
-    keys = [Patch(facecolor=color[SERIES[series][1]]) for series in used]
-    keys += [Patch(facecolor=color["muted"]), Patch(facecolor=tint("muted"), edgecolor=color["muted"], linewidth=OUTLINE_WIDTH)]
+    keys = [Patch(facecolor=LIGHT[SERIES[series][1]]) for series in used]
+    keys += [Patch(facecolor=LIGHT["muted"]), Patch(facecolor=tint("muted"), edgecolor=LIGHT["muted"], linewidth=OUTLINE_WIDTH)]
     figure.legend(keys, [SERIES[series][0] for series in used] + ["Stored size, top axis", "Quality, bottom axis (tinted)"],
-                  loc="lower center", ncol=len(keys), frameon=False, labelcolor=color["ink"], fontsize=SMALL_FONT_SIZE)
+                  loc="lower center", ncol=len(keys), frameon=False, labelcolor=LIGHT["ink"], fontsize=SMALL_FONT_SIZE)
     figure.tight_layout(rect=(0, LEGEND_BAND, 1, 1))
-    figure.savefig(HERE / f"example_slides.{theme}.svg", facecolor=color["surface"], metadata={"Date": None})
+    figure.savefig(FIGURE, transparent=True, metadata={"Date": None})
+    FIGURE.write_text(themed(FIGURE.read_text(encoding="utf-8")), encoding="utf-8", newline="\n")
 
 
 def main() -> None:
@@ -232,8 +229,7 @@ def main() -> None:
     parser.add_argument("source", nargs="?", default=DEFAULT_SOURCE,
                         help="a base URL or a folder holding SHA256SUMS and the logs (default: the hosted examples)")
     slides = [slide_of(name, data) for name, data in logs_from(parser.parse_args().source).items()]   # SHA256SUMS order
-    for theme in THEMES:
-        draw(slides, theme)
+    draw(slides)
 
 
 if __name__ == "__main__":

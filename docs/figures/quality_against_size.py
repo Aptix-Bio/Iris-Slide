@@ -7,7 +7,7 @@
 #   python3 docs/figures/quality_against_size.py
 # The SVG keeps its text as text and carries no date, so the same numbers give the same file. Its colors
 # are CSS variables with a light and a dark set, chosen by the reader's color scheme, so one file suits
-# both themes.
+# both themes. Its background is transparent, so the page shows through.
 """Draws quality_against_size.svg from quality_against_size.json."""
 
 import json
@@ -25,9 +25,9 @@ DATA = HERE / "quality_against_size.json"
 FIGURE = HERE / "quality_against_size.svg"
 
 # Each color the chart uses: (CSS variable, light, dark). Matplotlib draws with the light values; each is
-# then replaced in the SVG by its variable. The two series colors are validated together for
-# color-vision deficiency and contrast on both surfaces (ΔE 24.7 protan light, 26.8 dark).
-COLORS = {"surface": ("#fcfcfb", "#0d1117"), "ink": ("#0b0b0b", "#e6edf3"), "muted": ("#52514e", "#9198a1"),
+# then replaced in the SVG by its variable. All text is ink: black on a light page, white on a dark one. The two series colors are validated together for
+# color-vision deficiency and contrast on a light and a dark page (ΔE 24.7 protan light, 26.8 dark).
+COLORS = {"ink": ("#000000", "#ffffff"), "muted": ("#52514e", "#9198a1"),
            "grid": ("#e4e3df", "#30363d"), "av1": ("#2a78d6", "#3987e5"), "jpeg": ("#eb6834", "#d95926")}
 LIGHT = {name: light for name, (light, _) in COLORS.items()}
 CODECS = {"av1": ("AV1", "o"), "jpeg": ("JPEG", "s")}
@@ -36,12 +36,13 @@ TICK_DB = 0.5   # the PSNR axis is marked every half a decibel, over the range t
 
 
 def themed(svg: str) -> str:
-    """The SVG with each light color replaced by its variable, and the variables' light and dark sets."""
+    """The SVG with each light color replaced by its variable, and the variables' light and dark sets. Matplotlib
+    leaves black fills unwritten (black text among them), so the root's fill is ink for them to inherit."""
     for name, light in LIGHT.items():
         svg = svg.replace(light, f"var(--{name})")
     light_set = "".join(f"--{name}:{light};" for name, (light, _) in COLORS.items())
     dark_set = "".join(f"--{name}:{dark};" for name, (_, dark) in COLORS.items())
-    style = f"<style>svg{{{light_set}}}@media (prefers-color-scheme: dark){{svg{{{dark_set}}}}}</style>"
+    style = f"<style>svg{{{light_set}fill:var(--ink)}}@media (prefers-color-scheme: dark){{svg{{{dark_set}}}}}</style>"
     opening = svg.index(">", svg.index("<svg")) + 1
     return svg[:opening] + style + svg[opening:]
 
@@ -60,9 +61,9 @@ def main() -> None:
     reference = next(r["slide_mb"] for r in data["rungs"] if r["codec"] == "jpeg" and r["quality"] == 90 and r["drawn"] == "decoded")
     plt.rcParams.update({"svg.fonttype": "none", "svg.hashsalt": "slide-model", "font.size": 10,
                          "axes.edgecolor": LIGHT["muted"], "axes.labelcolor": LIGHT["ink"],
-                         "xtick.color": LIGHT["muted"], "ytick.color": LIGHT["muted"]})
-    figure, axis = plt.subplots(figsize=(9, 5.4), facecolor=LIGHT["surface"])
-    axis.set_facecolor(LIGHT["surface"])
+                         "xtick.color": LIGHT["muted"], "ytick.color": LIGHT["muted"],
+                         "xtick.labelcolor": LIGHT["ink"], "ytick.labelcolor": LIGHT["ink"]})
+    figure, axis = plt.subplots(figsize=(9, 5.4))
     axis.grid(True, axis="y", color=LIGHT["grid"], linewidth=0.8)
     axis.set_axisbelow(True)
     for spine in ("top", "right", "left"):
@@ -71,7 +72,7 @@ def main() -> None:
     for codec, (name, marker) in CODECS.items():
         for drawn, (suffix, line) in DRAWN.items():
             rungs = sorted((r for r in data["rungs"] if r["codec"] == codec and r["drawn"] == drawn), key=lambda r: -r["slide_mb"])
-            filled = LIGHT[codec] if drawn == "model" else LIGHT["surface"]
+            filled = LIGHT[codec] if drawn == "model" else "none"
             axis.plot([r["slide_mb"] for r in rungs], [r["psnr_db"] - bar["psnr_db"] for r in rungs], color=LIGHT[codec],
                       linestyle=line, linewidth=2, marker=marker, markersize=8, markerfacecolor=filled, markeredgewidth=1.8,
                       label=f"{name} {suffix}")
@@ -92,7 +93,7 @@ def main() -> None:
     axis.legend([handles[i] for i in order], [labels[i] for i in order], loc="lower center", bbox_to_anchor=(0.5, 1.0),
                 ncol=3, frameon=False, labelcolor=LIGHT["ink"])
     figure.tight_layout()
-    figure.savefig(FIGURE, facecolor=LIGHT["surface"], metadata={"Date": None})
+    figure.savefig(FIGURE, transparent=True, metadata={"Date": None})
     FIGURE.write_text(themed(FIGURE.read_text(encoding="utf-8")), encoding="utf-8")
 
 

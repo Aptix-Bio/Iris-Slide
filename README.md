@@ -29,10 +29,7 @@ The following slides are publicly available at [examples.iris.aptix.bio/test-sli
 * [htj2k_rpcl.jpeg.iris](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg.iris) (94.4 MB, [log](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg.log)): JPEG tiles at quality 80 with the slide's cipher
 * [htj2k_rpcl.jpeg90.dicom.zip](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg90.dicom.zip) (161.0 MB, [log](https://examples.iris.aptix.bio/test-slides/htj2k_rpcl.jpeg90.dicom.log)): the same slide as a DICOM whole-slide image of JPEG quality 90 tiles (4:2:2), the reference the Iris slides are compared with. It holds all eight levels of its pyramid, one instance a level, as each Iris slide holds eight layers; each level below the finest is reduced from the lossless source as the encoder reduces its layers
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/example_slides.dark.svg">
-  <img alt="Each example slide's stored size and its quality relative to the lossless source, a pair of bars each: Iris AV1, the Iris Z-stack of 5 planes in AV1, Iris JPEG and the DICOM JPEG reference" src="docs/figures/example_slides.light.svg">
-</picture>
+![Each example slide's stored size and its quality relative to the lossless source, a pair of bars each: Iris AV1, the Iris Z-stack of 5 planes in AV1, Iris JPEG and the DICOM JPEG reference](docs/figures/example_slides.svg)
 
 Each example's stored size (top axis) and its quality relative to the lossless source (bottom axis): the PSNR of the finest layer's tiles as a viewer decodes them, the Z-stack's in-focus plane, before a viewer's GPU block encode, against the source's lossless HTJ2K tiles. Every size counts the whole pyramid: the Iris slides' eight layers and the DICOM reference's eight levels. The AV1 slide with its cipher is about 65 % smaller than the DICOM JPEG reference at 0.26 dB higher PSNR. [docs/figures/example_slides.py](docs/figures/example_slides.py) draws it from the hosted logs.
 
