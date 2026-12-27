@@ -7,9 +7,9 @@ the caller's own network function; the module network function's one connection 
 tiles that came land and whose retry asks only for the rest; and a host that does not serve byte
 ranges.
 
-The slides are the hosted decode goldens, read over HTTP from IRIS_SLIDE_REMOTE (the hosted folder
-unless it is set, a local RustFS server, say) and compared with the copies the Python build's
-python_goldens_fetch test puts in IRIS_SLIDE_GOLDENS.
+The slides are the hosted decode goldens, read over HTTP from IRIS_SLIDE_REMOTE and compared with the
+copies the Python build's python_goldens_fetch test puts in IRIS_SLIDE_GOLDENS. The build sets both,
+the address the one its pins name (tests/decode_goldens.cmake), so the two are always one set.
 """
 import http.server
 import os
@@ -26,7 +26,6 @@ import numpy.typing
 
 from Iris import Slide, remote
 
-HOSTED = "https://examples.iris.aptix.bio/decode-goldens"
 JPEG = "iris/grid_8x8.jpeg.iris"
 STACK = "iris/grid_8x8_z5.av1.iris"
 TOP_LAYER = 3          # an 8 x 8-tile golden at layer step 2 has four layers
@@ -39,7 +38,10 @@ TileRead = tuple[numpy.typing.NDArray[numpy.uint8], Slide.TileReadInfo]
 
 
 def remote_url(name: str) -> str:
-    return f"{os.environ.get('IRIS_SLIDE_REMOTE', HOSTED)}/{name}"
+    address = os.environ.get("IRIS_SLIDE_REMOTE")
+    if not address:
+        raise RuntimeError("IRIS_SLIDE_REMOTE is unset; the Python build's python_encoder test sets it")
+    return f"{address}/{name}"
 
 
 def goldens() -> Path:

@@ -2,12 +2,11 @@
 //
 //  video_nv12_test.cpp
 //  RTM Encode_42 (ZeroCopyTiles_48.13, ARCHITECTURE D49): the GPU's RGB to NV12 conversion, which the Vulkan video tier
-//  records ahead of each tile's encode, gives the CPU tier's 4:2:0 (libyuv's J420, through tile_to_i420) byte for byte,
+//  records ahead of each tile's encode, gives the CPU tier's 4:2:0 (tile_to_i420) byte for byte,
 //  for a tile read in place at a word offset of a larger buffer, as the tile arena's base tiles are, in RGB and in RGBA.
-//  Measured equal in every byte on MoltenVK (macOS arm64, libyuv's NEON rows) and on the RTX 5070 (Windows x64, libyuv's
-//  x86 rows), 2026-12-17, so equality is required. It runs on a device made for compute alone, so it needs no video encoder: the Mac's MoltenVK, a GPU, or
-//  a software driver. Hidden from discovery and run by tests/CMakeLists.txt where IRIS_SLIDE_GPU_TESTS asks for the
-//  tests that need a Vulkan driver.
+//  Both are the same integer arithmetic, so equality is required. It runs on a device made for compute alone, so it
+//  needs no video encoder: the Mac's MoltenVK, a GPU, or a software driver. Hidden from discovery and run by
+//  tests/CMakeLists.txt where IRIS_SLIDE_GPU_TESTS asks for the tests that need a Vulkan driver.
 //
 #include "video-ext/IrisSlideVideoNv12.hpp"
 #include "IrisSlideAv1Tiles.hpp"
@@ -30,7 +29,8 @@ constexpr std::uint32_t LENGTH = IrisSlide::RECUT_TILE;
 constexpr std::size_t PIXELS = std::size_t {LENGTH} * LENGTH;
 constexpr std::uint32_t SOURCE_WORD = 17;   // the tile's first word in its buffer: not at the start, as an arena slot's
 
-/// A tile of smooth gradients under noise, so every 2 x 2 block's average and every coefficient is exercised.
+/// A tile of smooth gradients under noise, so every 2 x 2 block's average and every coefficient is exercised, with one
+/// block of pure red and one of pure blue.
 std::vector<std::uint8_t> tile_pixels (std::uint8_t bytes_per_pixel)
 {
     std::mt19937 random(20261217);
@@ -42,6 +42,11 @@ std::vector<std::uint8_t> tile_pixels (std::uint8_t bytes_per_pixel)
         for (std::size_t c = 0; c < bytes_per_pixel; ++c)
             pixels[p * bytes_per_pixel + c] = std::uint8_t(std::clamp(c < 3 ? rgb[c] : 255, 0, 255));
     }
+    // The first 2 x 2 block pure red and the next pure blue: red's V and blue's U round to 256, which is held to 255.
+    for (const std::size_t row : {std::size_t {0}, std::size_t {1}})
+        for (std::size_t x = 0; x < 4; ++x)
+            for (std::size_t c = 0; c < 3; ++c)
+                pixels[(row * LENGTH + x) * bytes_per_pixel + c] = c == (x < 2 ? 0 : 2) ? 255 : 0;
     return pixels;
 }
 

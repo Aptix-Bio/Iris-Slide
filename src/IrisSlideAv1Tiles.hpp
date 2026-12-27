@@ -99,9 +99,9 @@ constexpr ObuType obu_type_of (std::uint8_t header) noexcept
 }
 
 /// @p pixels (RECUT_TILE² pixels of @p format: FORMAT_R8G8B8A8, the pyramid's tiles, or FORMAT_R8G8B8, RTM Encode_35's
-/// tile arena slots) as 8-bit 4:2:0 with BT.601 coefficients at full range, the color D22 states: libyuv's ABGRToJ420
-/// for RGBA (libyuv's ABGR is R, G, B, A in memory) and RAWToJ420 for RGB (its RAW is R, G, B), which share their
-/// coefficients. Throws std::invalid_argument for another format, or when @p pixels is not a tile's size.
+/// tile arena slots) as 8-bit 4:2:0 with BT.601 coefficients at full range, the color D22 states, every level rounded to
+/// the nearest; an alpha is ignored. Throws std::invalid_argument for another format, or when @p pixels is not a tile's
+/// size.
 std::vector<std::uint8_t> tile_to_i420 (std::span<const std::uint8_t> pixels, Iris::Format format);
 
 /// A tile's focal planes as one bare AV1 stream (D9, D22), @p planes, each a tile of @p format (tile_to_i420's), in the

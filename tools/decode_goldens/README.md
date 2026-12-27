@@ -41,7 +41,8 @@ flowchart LR
   its pixels.
 - **The encodes.** Each source as JPEG and as AV1 (the stack as AV1 alone, which carries a tile's
   focal planes as one stream), at layer steps 2 (four layers, into `iris/`) and 4 (three layers,
-  into `iris/step4/`), with the encoder's defaults otherwise: quality 90, JPEG 4:2:2, AV1 4:2:0,
+  into `iris/step4/`), on the CPU (`--tier cpu`, since a GPU writes other AV1 bytes), with the
+  encoder's defaults otherwise: quality 90, JPEG 4:2:2, AV1 4:2:0,
   effort 0, every core (a file does not depend on its worker count, D24). The goldens are the
   encode of one build and CPU path, macOS arm64; other cells' encodes are pinned per cell in
   `tests/decode_goldens_pins.cmake`.

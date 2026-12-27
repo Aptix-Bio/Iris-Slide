@@ -229,10 +229,9 @@ if (IRIS_BUILD_ENCODER)
                                 "package found (${IrisHtj2k_DIR}) does not carry: its port's gpu feature builds them")
         endif()
     endif()
-    # RTM Encode_13: libaom encodes AV1 tiles and libyuv converts them to 4:2:0 (ARCHITECTURE D22).
+    # RTM Encode_13: libaom encodes AV1 tiles (ARCHITECTURE D22).
     find_package(AOM CONFIG REQUIRED)
-    find_package(libyuv CONFIG REQUIRED)
-    list(APPEND IrisSlideEncoderDependencies AOM::aom yuv)
+    list(APPEND IrisSlideEncoderDependencies AOM::aom)
     # RTM Encode_19, Encode_20 (OnnxThroughOnnx_45.20): ONNX's library writes the slide's model as its own ModelProto,
     # generated from onnx.proto, at IR 10 and the same bytes every run (src/IrisSlideModelGraph.cpp); ONNX Runtime reads,
     # checks and runs every model.
@@ -670,10 +669,12 @@ if(IRIS_BUILD_PYTHON)
                  COMMAND ${CMAKE_COMMAND} -DPYTHON=${Python_EXECUTABLE} -DSOURCE=${PROJECT_SOURCE_DIR}/python
                          -DOUT=${CMAKE_BINARY_DIR}/stubs -DREQUIREMENTS=${PROJECT_SOURCE_DIR}/python/requirements-ci.txt
                          -P ${PROJECT_SOURCE_DIR}/scripts/check_python_stubs.cmake)
+        # RTM Phantom_01: IRIS_SLIDE_REMOTE is the pinned set's own address, where the remote slides' tests read them.
+        include(${PROJECT_SOURCE_DIR}/tests/decode_goldens.cmake)
         # RTM Api_10: IRIS_SLIDE_CLINICAL names the IrisSlideClinical command, which appends the
         # clinical stream the tests read back, since the Python module writes none of its own.
         set_tests_properties(python_encoder PROPERTIES FIXTURES_REQUIRED python_goldens
-                             ENVIRONMENT "IRIS_SLIDE_GOLDENS=${CMAKE_BINARY_DIR}/goldens;IRIS_SLIDE_CLINICAL=$<TARGET_FILE:IrisSlideClinical>")
+                             ENVIRONMENT "IRIS_SLIDE_GOLDENS=${CMAKE_BINARY_DIR}/goldens;IRIS_SLIDE_REMOTE=${DECODE_GOLDENS_URL};IRIS_SLIDE_CLINICAL=$<TARGET_FILE:IrisSlideClinical>")
         iris_slide_cap_tests()
     endif()
 endif()

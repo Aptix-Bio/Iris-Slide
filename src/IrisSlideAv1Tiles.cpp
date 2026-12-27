@@ -4,19 +4,19 @@
 //  IrisSlideAv1Tiles.cpp
 //  Iris
 //
-//  Av1TileEncode_27 (ARCHITECTURE D22, D24): libyuv converts the tile, libaom encodes it. The
+//  Av1TileEncode_27 (ARCHITECTURE D22, D24): a tile is converted to 4:2:0 here, and libaom encodes it. The
 //  libaom calls live here alone, so the codec's C API, its status codes and its context's lifetime
 //  stay behind the two functions IrisSlideAv1Tiles.hpp declares.
 //
 #include "IrisSlideAv1Tiles.hpp"
 
+#include <algorithm>
+#include <array>
 #include <stdexcept>
 #include <string>
 
 #include <aom/aom_encoder.h>
 #include <aom/aomcx.h>
-#include <libyuv/convert.h>
-#include <libyuv/convert_from_argb.h>
 
 #include "IrisSlideEncoderOptions.hpp"
 
@@ -59,17 +59,56 @@ void drain (aom_codec_ctx_t& codec, std::vector<std::uint8_t>& stream)
     }
 }
 
-/// libyuv's converter to 4:2:0 for a tile layout, its name for the error, and the layout's bytes a pixel.
+/// BT.601's weights of red, green and blue in 256ths, at full range: Y's, all added; U's, blue less the other two; V's,
+/// red less the other two. rgb_to_nv12.comp has the same.
+constexpr std::array<int, 3> Y_WEIGHTS {77, 150, 29}, U_WEIGHTS {43, 85, 128}, V_WEIGHTS {128, 107, 21};
+
+// RTM Encode_13
+/// One tile's @p pixels, @p PixelBytes each, red, green and blue first, as BT.601 4:2:0 at full range in 8-bit weights:
+/// Y a pixel, and U and V of each 2 x 2 block's rounded average, every one rounded to the nearest level. libyuv's J420
+/// is this arithmetic but for U and V, which it rounds down, half a level low on average, a green cast once decoded.
+/// src/video-ext/rgb_to_nv12.comp is the same on the GPU, held to it byte for byte (tests/video_nv12_test.cpp).
+template <std::size_t PixelBytes>
+void convert_to_i420 (const std::uint8_t* pixels, std::uint8_t* i420)
+{
+    constexpr std::size_t ROW_BYTES = std::size_t{RECUT_TILE} * PixelBytes;
+    constexpr int HALF = 128;                  // of the weights' 256, which rounds
+    constexpr int NO_COLOR = 128 * 256;        // U and V of a gray, 128, in the weights' scale
+    constexpr int LEVEL_MOST = 255;            // pure blue's U and pure red's V come to 256
+    std::uint8_t* y = i420;
+    std::uint8_t* u = y + TILE_PIXELS;
+    std::uint8_t* v = u + std::size_t{CHROMA_SIDE} * CHROMA_SIDE;
+    for (std::size_t p = 0; p < TILE_PIXELS; ++p) {
+        const std::uint8_t* rgb = pixels + p * PixelBytes;
+        y[p] = std::uint8_t((Y_WEIGHTS[0] * rgb[0] + Y_WEIGHTS[1] * rgb[1] + Y_WEIGHTS[2] * rgb[2] + HALF) >> 8);
+    }
+    for (std::size_t row = 0; row < CHROMA_SIDE; ++row) {
+        const std::uint8_t* top = pixels + row * 2 * ROW_BYTES;
+        const std::uint8_t* bottom = top + ROW_BYTES;
+        for (std::size_t x = 0; x < CHROMA_SIDE; ++x) {
+            const auto average = [top, bottom, left = x * 2 * PixelBytes](std::size_t channel) {
+                const std::size_t a = left + channel, b = a + PixelBytes;
+                return (top[a] + top[b] + bottom[a] + bottom[b] + 2) >> 2;
+            };
+            const int red = average(0), green = average(1), blue = average(2);
+            const int blue_less = U_WEIGHTS[2] * blue - U_WEIGHTS[1] * green - U_WEIGHTS[0] * red;
+            const int red_less = V_WEIGHTS[0] * red - V_WEIGHTS[1] * green - V_WEIGHTS[2] * blue;
+            u[row * CHROMA_SIDE + x] = std::uint8_t(std::min((blue_less + NO_COLOR + HALF) >> 8, LEVEL_MOST));
+            v[row * CHROMA_SIDE + x] = std::uint8_t(std::min((red_less + NO_COLOR + HALF) >> 8, LEVEL_MOST));
+        }
+    }
+}
+
+/// The conversion of a tile layout, and the layout's bytes a pixel.
 struct Converter {
-    decltype(&libyuv::ABGRToJ420) convert;
-    const char*                   name;
-    std::size_t                   pixel_bytes;
+    decltype(&convert_to_i420<RGB_BYTES>) convert;
+    std::size_t                           pixel_bytes;
 };
 Converter converter_of (Iris::Format format)
 {
     switch (format) {
-        case Iris::FORMAT_R8G8B8A8: return {&libyuv::ABGRToJ420, "ABGRToJ420", RGBA_BYTES};
-        case Iris::FORMAT_R8G8B8:   return {&libyuv::RAWToJ420, "RAWToJ420", RGB_BYTES};
+        case Iris::FORMAT_R8G8B8A8: return {&convert_to_i420<RGBA_BYTES>, RGBA_BYTES};
+        case Iris::FORMAT_R8G8B8:   return {&convert_to_i420<RGB_BYTES>, RGB_BYTES};
         case Iris::FORMAT_UNDEFINED:
         case Iris::FORMAT_B8G8R8:
         case Iris::FORMAT_B8G8R8A8: break;
@@ -84,15 +123,10 @@ std::vector<std::uint8_t> tile_to_i420 (std::span<const std::uint8_t> pixels, Ir
     const Converter converter = converter_of(format);
     const std::size_t tile_bytes = TILE_PIXELS * converter.pixel_bytes;
     if (pixels.size() != tile_bytes)
-        throw std::invalid_argument("an AV1 tile takes " + std::to_string(tile_bytes) + " bytes for libyuv's " + converter.name +
-                                    "; this one has " + std::to_string(pixels.size()));
+        throw std::invalid_argument("an AV1 tile takes " + std::to_string(tile_bytes) + " bytes at " + std::to_string(converter.pixel_bytes) +
+                                    " a pixel; this one has " + std::to_string(pixels.size()));
     std::vector<std::uint8_t> i420(I420_TILE_BYTES);
-    std::uint8_t* y = i420.data();
-    std::uint8_t* u = y + TILE_PIXELS;
-    std::uint8_t* v = u + std::size_t{CHROMA_SIDE} * CHROMA_SIDE;
-    const int converted = converter.convert(pixels.data(), int(RECUT_TILE * converter.pixel_bytes), y, int(RECUT_TILE), u, int(CHROMA_SIDE),
-                                            v, int(CHROMA_SIDE), int(RECUT_TILE), int(RECUT_TILE));
-    if (converted != 0) throw std::runtime_error(std::string("libyuv: ") + converter.name + " failed (" + std::to_string(converted) + ")");
+    converter.convert(pixels.data(), i420.data());
     return i420;
 }
 

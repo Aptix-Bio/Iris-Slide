@@ -222,7 +222,7 @@ The slides are from *DICOM converted whole slide hematoxylin and eosin images of
 - C++ 20 Standard Library
 - On Windows, Visual Studio 2022 with its C++ Clang tools for Windows: libaom is compiled by Visual Studio's clang-cl, whichever compiler builds Iris-Slide ([development/PIPELINE.md](development/PIPELINE.md) rule 5)
 - [libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo), [dav1d](https://code.videolan.org/videolan/dav1d) for AV1 tiles, and [libavif](https://github.com/AOMediaCodec/libavif) for AVIF associated images
-- [libdicom](https://github.com/ImagingDataCommons/libdicom), [OpenJPEG](https://github.com/uclouvain/openjpeg), [libaom](https://aomedia.googlesource.com/aom) and [libyuv](https://chromium.googlesource.com/libyuv/libyuv) (for the encoder only)
+- [libdicom](https://github.com/ImagingDataCommons/libdicom), [OpenJPEG](https://github.com/uclouvain/openjpeg) and [libaom](https://aomedia.googlesource.com/aom) (for the encoder only)
 
 ## Building From Source
 
