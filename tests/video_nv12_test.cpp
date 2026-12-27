@@ -2,11 +2,10 @@
 //
 //  video_nv12_test.cpp
 //  RTM Encode_42 (ZeroCopyTiles_48.13, ARCHITECTURE D49): the GPU's RGB to NV12 conversion, which the Vulkan video tier
-//  records ahead of each tile's encode, gives the CPU tier's 4:2:0 (libyuv's J420, through tile_to_i420) byte for byte,
+//  records ahead of each tile's encode, gives the CPU tier's 4:2:0 (tile_to_i420) byte for byte,
 //  for a tile read in place at a word offset of a larger buffer, as the tile arena's base tiles are, in RGB and in RGBA.
-//  Measured equal in every byte on MoltenVK (macOS arm64, libyuv's NEON rows) and on the RTX 5070 (Windows x64, libyuv's
-//  x86 rows), 2026-12-17, so equality is required. It runs on a device made for compute alone, so it needs no video encoder: the Mac's MoltenVK, a GPU, or
-//  a software driver. Hidden from discovery and run by tests/CMakeLists.txt where IRIS_SLIDE_GPU_TESTS asks for the
+//  Both are the same integer arithmetic, so equality is required. It runs on a device made for compute alone, so it needs
+//  no video encoder: the Mac's MoltenVK, a GPU, or a software driver. Hidden from discovery and run by tests/CMakeLists.txt where IRIS_SLIDE_GPU_TESTS asks for the
 //  tests that need a Vulkan driver.
 //
 #include "video-ext/IrisSlideVideoNv12.hpp"

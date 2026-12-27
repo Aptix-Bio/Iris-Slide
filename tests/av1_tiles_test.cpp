@@ -614,6 +614,63 @@ TEST_CASE("The same planes and quality give the same AV1 bytes", "[Encode_12][En
     CHECK(IrisSlide::encode_av1_tile(spans_of(planes), QUALITY) == IrisSlide::encode_av1_tile(spans_of(planes), QUALITY));
 }
 
+TEST_CASE("A tile's 4:2:0 is BT.601's at full range, rounded to the nearest level: no plane is low or high on average", "[Encode_13]")
+{
+    // Gradients under noise that reach neither end of a channel, so no level is clamped and each mean is the rounding's own.
+    std::mt19937 random(20261226);
+    std::uniform_int_distribution<int> noise(-24, 24);
+    std::vector<std::uint8_t> tile(SIDE * SIDE * RGBA);
+    for (std::size_t p = 0; p < SIDE * SIDE; ++p) {
+        const int x = int(p % SIDE), y = int(p / SIDE);
+        tile[p * RGBA] = std::uint8_t(28 + x * 3 / 4 + noise(random));
+        tile[p * RGBA + 1] = std::uint8_t(28 + y * 3 / 4 + noise(random));
+        tile[p * RGBA + 2] = std::uint8_t(28 + (x + y) * 3 / 8 + noise(random));
+        tile[p * RGBA + 3] = 0xFF;
+    }
+    // BT.601's luma weights, and the spans of its color differences (Rec. ITU-R BT.601-7, 2.5.1 and 2.5.2).
+    constexpr double RED = 0.299, GREEN = 0.587, BLUE = 0.114, ZERO_CHROMA = 128.0, BLUE_SPAN = 1.772, RED_SPAN = 1.402;
+    const auto i420 = IrisSlide::tile_to_i420(tile, Iris::FORMAT_R8G8B8A8);
+    const std::size_t half = SIDE / 2, u_plane = SIDE * SIDE, v_plane = u_plane + half * half;
+    double luma_error = 0, u_error = 0, v_error = 0;
+    for (std::size_t block = 0; block < half * half; ++block) {
+        const std::size_t first = (block / half * SIDE + block % half) * 2;
+        double r = 0, g = 0, b = 0;
+        for (const std::size_t p : {first, first + 1, first + SIDE, first + SIDE + 1}) {
+            const auto* px = &tile[p * RGBA];
+            r += px[0] / 4.0;
+            g += px[1] / 4.0;
+            b += px[2] / 4.0;
+            luma_error += i420[p] - (RED * px[0] + GREEN * px[1] + BLUE * px[2]);
+        }
+        const double luma = RED * r + GREEN * g + BLUE * b;
+        u_error += i420[u_plane + block] - (ZERO_CHROMA + (b - luma) / BLUE_SPAN);
+        v_error += i420[v_plane + block] - (ZERO_CHROMA + (r - luma) / RED_SPAN);
+    }
+    constexpr double MEAN_ERROR_MOST = 0.1;   // in levels; rounded down, a plane is half a level low
+    const double blocks = double(half * half);
+    INFO("mean error in levels: Y " << luma_error / double(SIDE * SIDE) << ", U " << u_error / blocks << ", V " << v_error / blocks);
+    CHECK(std::abs(luma_error / double(SIDE * SIDE)) < MEAN_ERROR_MOST);
+    CHECK(std::abs(u_error / blocks) < MEAN_ERROR_MOST);
+    CHECK(std::abs(v_error / blocks) < MEAN_ERROR_MOST);
+}
+
+TEST_CASE("A tile of one pure color is 4:2:0 at that color's levels, and 256 is held to 255", "[Encode_13]")
+{
+    struct Color { std::array<std::uint8_t, 3> rgb; std::uint8_t y, u, v; };
+    // Y, U and V by BT.601 at full range in 8-bit weights: within a level of the exact ones. Red's V and blue's U are 256
+    // before they are held to a byte.
+    for (const Color& color : {Color {{0, 0, 0}, 0, 128, 128}, Color {{255, 255, 255}, 255, 128, 128}, Color {{255, 0, 0}, 77, 85, 255},
+                               Color {{0, 0, 255}, 29, 255, 107}, Color {{0, 255, 0}, 149, 43, 21}}) {
+        std::vector<std::uint8_t> tile(SIDE * SIDE * IrisSlide::RGB_BYTES);
+        for (std::size_t i = 0; i < tile.size(); ++i) tile[i] = color.rgb[i % IrisSlide::RGB_BYTES];
+        const auto i420 = IrisSlide::tile_to_i420(tile, Iris::FORMAT_R8G8B8);
+        INFO("RGB " << int(color.rgb[0]) << ", " << int(color.rgb[1]) << ", " << int(color.rgb[2]));
+        CHECK(int(i420.front()) == int(color.y));
+        CHECK(int(i420[SIDE * SIDE]) == int(color.u));
+        CHECK(int(i420.back()) == int(color.v));
+    }
+}
+
 TEST_CASE("An AV1 tile with no planes, a wrong-sized plane or a quality outside 1-100 is refused naming it", "[Encode_13]")
 {
     const auto tile = in_focus_tile();

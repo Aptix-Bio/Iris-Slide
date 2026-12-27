@@ -33,7 +33,6 @@ set(confined
     # the header returns is dav1d's types. tests/av1_tiles_test.cpp: it names dav1d's enumerations itself
     # (DAV1D_FRAME_TYPE_KEY, DAV1D_MC_BT601, DAV1D_PIXEL_LAYOUT_I420), the values its checks compare against.
     "dav1d~#include *[<\"]dav1d/~src/IrisSlideAv1Decode.cpp,tests/dav1d_support.hpp,tests/av1_tiles_test.cpp"
-    "libyuv~#include *[<\"]libyuv~src/IrisSlideAv1Tiles.cpp"
     # tests/openjpeg_frames_test.cpp and tests/htj2k_openjpeg_test.cpp each write their codestreams with OpenJPEG's
     # encoder (opj_create_compress), which src/IrisSlideOpenJpeg.cpp, a decoder, does not reach.
     "OpenJPEG~#include *[<\"](openjpeg|opj_)~src/IrisSlideOpenJpeg.cpp,tests/openjpeg_frames_test.cpp,tests/htj2k_openjpeg_test.cpp"

@@ -229,10 +229,9 @@ if (IRIS_BUILD_ENCODER)
                                 "package found (${IrisHtj2k_DIR}) does not carry: its port's gpu feature builds them")
         endif()
     endif()
-    # RTM Encode_13: libaom encodes AV1 tiles and libyuv converts them to 4:2:0 (ARCHITECTURE D22).
+    # RTM Encode_13: libaom encodes AV1 tiles (ARCHITECTURE D22).
     find_package(AOM CONFIG REQUIRED)
-    find_package(libyuv CONFIG REQUIRED)
-    list(APPEND IrisSlideEncoderDependencies AOM::aom yuv)
+    list(APPEND IrisSlideEncoderDependencies AOM::aom)
     # RTM Encode_19, Encode_20 (OnnxThroughOnnx_45.20): ONNX's library writes the slide's model as its own ModelProto,
     # generated from onnx.proto, at IR 10 and the same bytes every run (src/IrisSlideModelGraph.cpp); ONNX Runtime reads,
     # checks and runs every model.

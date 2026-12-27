@@ -4,9 +4,10 @@
 //  RTM Encode_42 (ZeroCopyTiles_48.13, ARCHITECTURE D49)
 //
 //  A tile's 8-bit RGB (3 bytes a pixel) or RGBA (4 bytes, the alpha ignored) as NV12, the 4:2:0 the Vulkan video encode
-//  reads: the Y plane, then U and V interleaved at half size. The color is D22's, BT.601 at full range, by libyuv's
-//  J420 arithmetic (its RGBToYJ, RGBToUJ and RGBToVJ, row_common.cc at the pinned libyuv, read 2026-12-17), each 2 x 2
-//  block's U and V taken from its rounded average, so the GPU's 4:2:0 is the CPU tier's within its SIMD rounding.
+//  reads: the Y plane, then U and V interleaved at half size. The color is D22's, BT.601 at full range, by the CPU
+//  tier's arithmetic (tile_to_i420, src/IrisSlideAv1Tiles.cpp), each 2 x 2 block's U and V taken from its rounded
+//  average and themselves rounded, so the GPU's 4:2:0 is the CPU's byte for byte (tests/video_nv12_test.cpp). A change
+//  to one is a change to both.
 //
 //  One invocation makes a 4 x 2 block: one word of Y in each of its two rows and one word of U and V, so no two
 //  invocations write the same word. The source is read where it lies, at a word offset into the bound buffer.
@@ -51,8 +52,9 @@ void main ()
         top |= (luma(a) | luma(b) << 8) << (16u * pair);
         bottom |= (luma(c) | luma(d) << 8) << (16u * pair);
         const uvec3 average = (a + b + c + d + 2u) >> 2;
-        const uint u = (128u * average.b + 0x8000u - 85u * average.g - 43u * average.r) >> 8;
-        const uint v = (128u * average.r + 0x8000u - 107u * average.g - 21u * average.b) >> 8;
+        // 0x8080 is 128, no color, and the half that rounds. Pure blue's U and pure red's V come to 256, held to a byte.
+        const uint u = min((128u * average.b + 0x8080u - 85u * average.g - 43u * average.r) >> 8, 255u);
+        const uint v = min((128u * average.r + 0x8080u - 107u * average.g - 21u * average.b) >> 8, 255u);
         chroma |= (u | v << 8) << (16u * pair);
     }
     const uint words_across = tile.side / 4u;

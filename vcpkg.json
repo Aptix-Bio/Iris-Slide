@@ -32,11 +32,10 @@
       ]
     },
     "encoder": {
-      "description": "IrisSlideEncoder and the Python encoder module (IRIS_BUILD_ENCODER=ON): libdicom, OpenJPEG for JPEG 2000 and HTJ2K source frames, libaom and libyuv for AV1 tiles (D22), and ONNX's library and protobuf, which write the slide's model and the log's SSIM graph as ONNX's own ModelProto (OnnxThroughOnnx_45.20)",
+      "description": "IrisSlideEncoder and the Python encoder module (IRIS_BUILD_ENCODER=ON): libdicom, OpenJPEG for JPEG 2000 and HTJ2K source frames, libaom for AV1 tiles (D22), and ONNX's library and protobuf, which write the slide's model and the log's SSIM graph as ONNX's own ModelProto (OnnxThroughOnnx_45.20)",
       "dependencies": [
         "aom",
         "libdicom",
-        "libyuv",
         "onnx",
         {
           "name": "openjpeg",
@@ -129,10 +128,6 @@
     {
       "name": "libpng",
       "version": "1.6.50"
-    },
-    {
-      "name": "libyuv",
-      "version": "1916"
     },
     {
       "name": "onnx",
