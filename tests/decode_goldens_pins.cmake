@@ -51,8 +51,8 @@ set(DECODE_GOLDEN_ENCODES
 # This build's AV1 tile streams of the sampled full-resolution source tiles (tiles 0, 27, 36 and 63),
 # encoded at the goldens' quality 90 and effort 0, concatenated and hashed: <platform>|<golden>|<SHA-256>.
 # On macOS arm64, which made the goldens, each equals the hash of the golden's own stored streams. Moved 2026-12-27
-# (ChromaRounded_50): macOS arm64's and Windows clang-cl's rows from their own encodes; the Linux cells' and MSVC's by
-# inference from the agreements noted below, until their next run confirms them.
+# (ChromaRounded_50): macOS arm64's and Windows clang-cl's rows from their own encodes, the Linux cells' and MSVC's by
+# inference from the agreements noted below, which every cell's CI run at d99fc3e confirmed.
 set(DECODE_GOLDEN_TILE_ENCODES
     "Darwin-arm64-AppleClang|iris/grid_8x8.av1.iris|b8eb7f7a0f3f9d3e4f7bbd0aab927d64d8e2c16e243cbb8c1c2eefd8edd22051"
     "Darwin-arm64-AppleClang|iris/grid_8x8_z5.av1.iris|60be7028f44603bc3a995b1df741f009be21440176d1a1f54bba6e0fb3568b5d"

@@ -36,9 +36,13 @@ uvec3 rgb_at (uint x, uint y)
     return uvec3(byte_at(first), byte_at(first + 1u), byte_at(first + 2u));
 }
 
+// BT.601's weights of red, green and blue in 256ths, at full range: Y's, all added; U's, blue less the other two; V's, red
+// less the other two. src/IrisSlideAv1Tiles.cpp has the same.
+const uvec3 Y_WEIGHTS = uvec3(77u, 150u, 29u), U_WEIGHTS = uvec3(43u, 85u, 128u), V_WEIGHTS = uvec3(128u, 107u, 21u);
+
 uint luma (uvec3 rgb)
 {
-    return (77u * rgb.r + 150u * rgb.g + 29u * rgb.b + 128u) >> 8;
+    return (Y_WEIGHTS.r * rgb.r + Y_WEIGHTS.g * rgb.g + Y_WEIGHTS.b * rgb.b + 128u) >> 8;
 }
 
 void main ()
@@ -53,8 +57,8 @@ void main ()
         bottom |= (luma(c) | luma(d) << 8) << (16u * pair);
         const uvec3 average = (a + b + c + d + 2u) >> 2;
         // 0x8080 is 128, no color, and the half that rounds. Pure blue's U and pure red's V come to 256, held to a byte.
-        const uint u = min((128u * average.b + 0x8080u - 85u * average.g - 43u * average.r) >> 8, 255u);
-        const uint v = min((128u * average.r + 0x8080u - 107u * average.g - 21u * average.b) >> 8, 255u);
+        const uint u = min((U_WEIGHTS.b * average.b + 0x8080u - U_WEIGHTS.g * average.g - U_WEIGHTS.r * average.r) >> 8, 255u);
+        const uint v = min((V_WEIGHTS.r * average.r + 0x8080u - V_WEIGHTS.g * average.g - V_WEIGHTS.b * average.b) >> 8, 255u);
         chroma |= (u | v << 8) << (16u * pair);
     }
     const uint words_across = tile.side / 4u;

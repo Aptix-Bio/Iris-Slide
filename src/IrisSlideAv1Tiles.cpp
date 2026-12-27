@@ -11,6 +11,7 @@
 #include "IrisSlideAv1Tiles.hpp"
 
 #include <algorithm>
+#include <array>
 #include <stdexcept>
 #include <string>
 
@@ -58,6 +59,11 @@ void drain (aom_codec_ctx_t& codec, std::vector<std::uint8_t>& stream)
     }
 }
 
+/// BT.601's weights of red, green and blue in 256ths, at full range: Y's, all added; U's, blue less the other two; V's,
+/// red less the other two. rgb_to_nv12.comp has the same.
+constexpr std::array<int, 3> Y_WEIGHTS {77, 150, 29}, U_WEIGHTS {43, 85, 128}, V_WEIGHTS {128, 107, 21};
+
+// RTM Encode_13
 /// One tile's @p pixels, @p PixelBytes each, red, green and blue first, as BT.601 4:2:0 at full range in 8-bit weights:
 /// Y a pixel, and U and V of each 2 x 2 block's rounded average, every one rounded to the nearest level. libyuv's J420
 /// is this arithmetic but for U and V, which it rounds down, half a level low on average, a green cast once decoded.
@@ -74,7 +80,7 @@ void convert_to_i420 (const std::uint8_t* pixels, std::uint8_t* i420)
     std::uint8_t* v = u + std::size_t{CHROMA_SIDE} * CHROMA_SIDE;
     for (std::size_t p = 0; p < TILE_PIXELS; ++p) {
         const std::uint8_t* rgb = pixels + p * PixelBytes;
-        y[p] = std::uint8_t((77 * rgb[0] + 150 * rgb[1] + 29 * rgb[2] + HALF) >> 8);
+        y[p] = std::uint8_t((Y_WEIGHTS[0] * rgb[0] + Y_WEIGHTS[1] * rgb[1] + Y_WEIGHTS[2] * rgb[2] + HALF) >> 8);
     }
     for (std::size_t row = 0; row < CHROMA_SIDE; ++row) {
         const std::uint8_t* top = pixels + row * 2 * ROW_BYTES;
@@ -85,8 +91,10 @@ void convert_to_i420 (const std::uint8_t* pixels, std::uint8_t* i420)
                 return (top[a] + top[b] + bottom[a] + bottom[b] + 2) >> 2;
             };
             const int red = average(0), green = average(1), blue = average(2);
-            u[row * CHROMA_SIDE + x] = std::uint8_t(std::min((128 * blue - 85 * green - 43 * red + NO_COLOR + HALF) >> 8, LEVEL_MOST));
-            v[row * CHROMA_SIDE + x] = std::uint8_t(std::min((128 * red - 107 * green - 21 * blue + NO_COLOR + HALF) >> 8, LEVEL_MOST));
+            const int blue_less = U_WEIGHTS[2] * blue - U_WEIGHTS[1] * green - U_WEIGHTS[0] * red;
+            const int red_less = V_WEIGHTS[0] * red - V_WEIGHTS[1] * green - V_WEIGHTS[2] * blue;
+            u[row * CHROMA_SIDE + x] = std::uint8_t(std::min((blue_less + NO_COLOR + HALF) >> 8, LEVEL_MOST));
+            v[row * CHROMA_SIDE + x] = std::uint8_t(std::min((red_less + NO_COLOR + HALF) >> 8, LEVEL_MOST));
         }
     }
 }
