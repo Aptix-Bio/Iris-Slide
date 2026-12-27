@@ -671,7 +671,7 @@ TEST_CASE("A tile of one pure color is 4:2:0 at that color's levels, and 256 is 
     }
 }
 
-TEST_CASE("An AV1 tile with no planes, a wrong-sized plane or a quality outside 1-100 is refused naming it", "[Encode_13]")
+TEST_CASE("An AV1 tile with no planes, a wrong-sized plane, a blue-first layout or a quality outside 1-100 is refused naming it", "[Encode_13]")
 {
     const auto tile = in_focus_tile();
     const std::vector<std::span<const std::uint8_t>> one {tile};
@@ -679,6 +679,8 @@ TEST_CASE("An AV1 tile with no planes, a wrong-sized plane or a quality outside 
     const std::vector<std::uint8_t> short_tile(100);
     const std::vector<std::span<const std::uint8_t>> wrong {short_tile};
     CHECK_THROWS_WITH(IrisSlide::encode_av1_tile(wrong, QUALITY), ContainsSubstring("this one has 100"));
+    for (const Iris::Format blue_first : {Iris::FORMAT_B8G8R8, Iris::FORMAT_B8G8R8A8})
+        CHECK_THROWS_WITH(IrisSlide::tile_to_i420(tile, blue_first), ContainsSubstring("is not FORMAT_R8G8B8A8 or FORMAT_R8G8B8"));
     CHECK_THROWS_WITH(IrisSlide::encode_av1_tile(one, 0), ContainsSubstring("quality 0"));
     CHECK_THROWS_WITH(IrisSlide::encode_av1_tile(one, 101), ContainsSubstring("quality 101"));
 }

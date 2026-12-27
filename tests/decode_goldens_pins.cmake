@@ -33,20 +33,15 @@ set(DECODE_GOLDEN_ENCODES
     "Windows-AMD64-MSVC|iris/step4/grid_8x8.jpeg.iris|0ee15c4ed827fc5ff9ee81128432ff2f9ad2c60b0e697d2d2bc321c943f3ad7b"
     "Windows-AMD64-Clang|iris/grid_8x8.jpeg.iris|5a989c380ceebc2511e87c99186b5325bceab5a7ad248a94b1b89c02bd9416d2"
     "Windows-AMD64-Clang|iris/step4/grid_8x8.jpeg.iris|0ee15c4ed827fc5ff9ee81128432ff2f9ad2c60b0e697d2d2bc321c943f3ad7b"
-    # The Windows cells' AV1 encodes, recorded from a Windows 11 x64 run (Ryzen 7 5800X) at a9aadc0,
-    # 2026-12-06; MSVC's and clang-cl's agree byte for byte, the single-plane files with macOS arm64's.
-    # The single-plane rows moved with the set regenerated 2026-12-07 to macOS arm64's hashes by
-    # inference from that agreement, until the Windows cells' next run confirms them. The Z-stacks'
-    # differ from macOS arm64's, and their rows return from that run, which until then fails naming
-    # the hashes.
+    # The Windows cells' AV1 encodes, moved with the set made again 2026-12-27 (ChromaRounded_50). clang-cl's are its own
+    # encode of that day (Windows 11 x64, Ryzen 7 5800X). MSVC's are clang-cl's by inference, since the two gave the same
+    # bytes for all four files on 2026-12-14 at e21ba78; its next run confirms them or fails naming the hashes. The
+    # one-plane files are macOS arm64's byte for byte.
     "Windows-AMD64-MSVC|iris/grid_8x8.av1.iris|53c12d51361b69d4f949e077192e07e2aaa9604f4f8e6bb3e02708991a37e48a"
     "Windows-AMD64-MSVC|iris/step4/grid_8x8.av1.iris|8531ff00f9aecdf73a3c8fc1a2fa43738c9305704de1ea042bdce815b234b2dd"
     "Windows-AMD64-Clang|iris/grid_8x8.av1.iris|53c12d51361b69d4f949e077192e07e2aaa9604f4f8e6bb3e02708991a37e48a"
     "Windows-AMD64-Clang|iris/step4/grid_8x8.av1.iris|8531ff00f9aecdf73a3c8fc1a2fa43738c9305704de1ea042bdce815b234b2dd"
-    # Every AV1 row moved with the set made again 2026-12-27 (ChromaRounded_50): macOS arm64's from its own encode,
-    # Windows clang-cl's from its own (Windows 11 x64), MSVC's by inference from their agreement until its next run.
-    # The Z-stacks', recorded from that run's successor, 2026-12-14 at e21ba78 (Windows 11 x64, Ryzen 7 5800X): MSVC's
-    # and clang-cl's the same bytes, and the single-plane rows above confirmed by both.
+    # The Z-stacks' differ from macOS arm64's.
     "Windows-AMD64-MSVC|iris/grid_8x8_z5.av1.iris|7fc049e775447af1e5794a9b9583c6180a904203cd93d6c26662d43c301dd885"
     "Windows-AMD64-MSVC|iris/step4/grid_8x8_z5.av1.iris|e571b07eb77e7bf6d78920bdb0bad491bb7a94fea19efeb4caa517d4fd25f4b4"
     "Windows-AMD64-Clang|iris/grid_8x8_z5.av1.iris|7fc049e775447af1e5794a9b9583c6180a904203cd93d6c26662d43c301dd885"

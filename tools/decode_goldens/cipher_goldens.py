@@ -101,8 +101,8 @@ def bundle_bytes() -> bytes:
 
 def cipher_arguments(executable: Path, folder: Path, golden: CipherGolden, work: Path) -> list[str]:
     """The encoder's command line that writes `golden` into `work` from the set's source in `folder`: on the
-    CPU, the reference model in fp16, named so that the goldens do not move with the encoder's default precision, and the log's SSIM, which the pins hold and the encoder scores only when asked
-    (ScoreOnce_45.5)."""
+    CPU, the reference model in fp16, named so that the goldens do not move with the encoder's default precision,
+    and the log's SSIM, which the pins hold and the encoder scores only when asked (ScoreOnce_45.5)."""
     arguments = [str(executable), "-s", str(folder / golden.source), "-o", str(work), "-e", str(golden.encoding),
                  "-q", str(GOLDEN_QUALITY), "--tier", "cpu", "--model", "reference", "--precision", "fp16", "--ssim", "on"]
     for key, value in I2S_PAIRS:
