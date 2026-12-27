@@ -6,10 +6,11 @@ decided 2026-11-29), against the installed module.
 
 The slides are the hosted decode goldens, which the Python build's python_goldens_fetch test fetches
 and names in IRIS_SLIDE_GOLDENS; a run without them fails naming the variable. Each full-resolution
-layer's pixels are hashed against the pin the C++ tests hold (tests/decode_goldens_pins.cmake).
+layer's pixels are hashed against the pin the C++ tests hold, read from tests/decode_goldens_pins.cmake.
 """
 import hashlib
 import os
+import re
 import threading
 import unittest
 from pathlib import Path
@@ -21,12 +22,17 @@ TILES = 64
 LENGTH = 256
 RGBA = 4
 STACK = 5
-# The full-resolution layer's RGB as read_slide_tile returns it, from DECODE_GOLDEN_PIXELS.
-PINNED = {
-    "iris/grid_8x8.jpeg.iris": "ec574d37c2418124b2b078c8c41e0c0c3f626519a0395a9b55e9605518b8b789",
-    "iris/grid_8x8.av1.iris": "127bf663bb8325959c9c88033bc128ae2ef71b6f192c3607261a7a6b6861954c",
-    "iris/grid_8x8_z5.av1.iris": "0eae92201b88bb2479a9f0619f30006d3a692b1e2c46a263e01950dccb5853b6",
-}
+PINS = Path(__file__).resolve().parents[2] / "tests" / "decode_goldens_pins.cmake"
+# The DECODE_GOLDEN_PIXELS rows of what read_slide_tile returns: a JPEG slide's own, an AV1 slide's `#read`.
+READS = ("iris/grid_8x8.jpeg.iris", "iris/grid_8x8.av1.iris#read", "iris/grid_8x8_z5.av1.iris#read")
+
+
+def pinned(row: str) -> str:
+    """The SHA-256 that the C++ tests' pins hold for the full-resolution layer of `row`."""
+    found = re.findall(rf'"{re.escape(row)}\|{TOP_LAYER}\|([0-9a-f]{{64}})"', PINS.read_text(encoding="utf-8"))
+    if len(found) != 1:
+        raise RuntimeError(f"{PINS} pins {row}, layer {TOP_LAYER}, {len(found)} times, not once")
+    return str(found[0])
 
 
 def goldens() -> Path:
@@ -41,9 +47,9 @@ class TileReadTest(unittest.TestCase):
         return Slide.open_slide(str(goldens() / name))
 
     def test_each_golden_reads_to_its_pinned_pixels(self) -> None:
-        for name, pin in PINNED.items():
-            with self.subTest(slide=name):
-                slide = self.open(name)
+        for row in READS:
+            with self.subTest(slide=row):
+                slide = self.open(row.removesuffix("#read"))
                 digest = hashlib.sha256()
                 for tile in range(TILES):
                     pixels, info = slide.read_tile(TOP_LAYER, tile)
@@ -51,7 +57,7 @@ class TileReadTest(unittest.TestCase):
                     self.assertEqual(info.length, LENGTH)
                     self.assertEqual(info.bytes, LENGTH * LENGTH * RGBA)
                     digest.update(pixels[..., :3].tobytes())
-                self.assertEqual(digest.hexdigest(), pin)
+                self.assertEqual(digest.hexdigest(), pinned(row))
 
     # RTM Api_08
     def test_a_cipher_golden_reads_corrected_by_default_and_decoded_when_asked(self) -> None:
