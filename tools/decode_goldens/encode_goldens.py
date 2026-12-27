@@ -4,7 +4,7 @@
 """The six goldens encoded from the set's sources by a built IrisSlideEncoder.
 
 DecodeGoldens_30 (GoldenRecipe_30.8). Each encode is the encoder's command line with the source, the output folder,
-the encoding, the quality (GOLDEN_QUALITY, 90) and the layer step, and its defaults otherwise (JPEG 4:2:2, AV1 4:2:0,
+the encoding, the quality (GOLDEN_QUALITY, 90), the layer step and the CPU tier, and its defaults otherwise (JPEG 4:2:2, AV1 4:2:0,
 effort 0, every core): a file does not depend on its worker count (ARCHITECTURE D24), and the
 goldens are the encode of one build and CPU path (tests/decode_goldens_pins.cmake). A golden left
 from an earlier run is removed first, as tests/encode_goldens_case.cmake does, so a failed encode
@@ -32,6 +32,7 @@ def encoder_arguments(executable: Path, folder: Path, encode: Encode) -> list[st
         "-q", str(GOLDEN_QUALITY),
         "--layer-step", str(encode.layer_step),
         "--model", "none",   # the goldens carry no cipher: their bytes are the tiles' alone, as pinned
+        "--tier", "cpu",     # as tests/encode_goldens_case.cmake: a GPU, where the build finds one, writes other AV1 bytes
     ]
 
 

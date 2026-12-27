@@ -348,7 +348,7 @@ TEST_CASE("The encoder reads an HTJ2K slide directly and writes every layer, its
     } while (progress.state == IrisSlide::EncoderState::ACTIVE);
     INFO(progress.error);
     REQUIRE(progress.state == IrisSlide::EncoderState::DONE);
-    CHECK(progress.file.filename() == htj2k.stem().string() + ".jpeg.iris");
+    CHECK(progress.file.filename() == htj2k.stem().string() + ".av1.iris");   // AV1: the desc names no encoding
 
     const auto slide = IrisSlide::open_slide({.filePath = progress.file.string()});
     REQUIRE(slide);

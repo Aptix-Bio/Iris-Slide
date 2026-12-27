@@ -74,7 +74,7 @@ class EncoderArguments(unittest.TestCase):
             "-e", "av1",
             "-q", "90",
             "--layer-step", "4",
-            "--model", "none",
+            "--model", "none", "--tier", "cpu",
         ])
 
 
